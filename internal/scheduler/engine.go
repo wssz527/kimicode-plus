@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +14,46 @@ import (
 	"enhancedkimi/internal/security"
 	"enhancedkimi/internal/storage"
 )
+
+func isAutoPermissionMode(mode string) bool {
+	return mode == "auto" || mode == "yolo"
+}
+
+func autoPermissionModeLabel(mode string) string {
+	switch mode {
+	case "auto":
+		return "完全自动"
+	case "yolo":
+		return "必要时询问"
+	default:
+		return mode
+	}
+}
+
+func gitWorktreeNeedsConfirm(status GitWorktreeStatus) bool {
+	return strings.TrimSpace(status.Error) != "" || (status.IsGitRepo && !status.Clean)
+}
+
+func worktreeRiskMessage(permissionMode string, status GitWorktreeStatus, forPreflight bool) string {
+	modeLabel := autoPermissionModeLabel(permissionMode)
+	var risk string
+	if errDetail := strings.TrimSpace(status.Error); errDetail != "" {
+		risk = fmt.Sprintf("无法确认 Git 工作区状态（%s）", errDetail)
+	} else {
+		risk = fmt.Sprintf("Git 工作区存在 %d 处未提交改动", max(1, status.DirtyCount))
+	}
+	if forPreflight {
+		return fmt.Sprintf("运行前校验失败：任务使用「%s」，但%s。可能修改或覆盖未提交文件，下一步：请先确认或清理工作区改动，或在编辑任务中勾选风险确认后保存。", modeLabel, risk)
+	}
+	return fmt.Sprintf("项目目录%s。使用「%s」可能修改或覆盖未提交文件，请先确认或清理工作区，或在勾选风险确认后再保存", risk, modeLabel)
+}
+
+type PromptAborter interface {
+	// AbortPrompt aborts a single scheduled prompt without stopping unrelated
+	// turns in a shared session. Host adapters implement this against
+	// POST /sessions/{session_id}/prompts/{prompt_id}:abort.
+	AbortPrompt(ctx context.Context, sessionID, promptID string) error
+}
 
 type Option func(*Engine)
 
@@ -513,7 +552,8 @@ func (e *Engine) SaveTask(ctx context.Context, pluginID string, input SaveTaskIn
 	}
 
 	sessionID := strings.TrimSpace(input.SessionID)
-	cwd := strings.TrimSpace(input.CWD)
+	rawCWD := strings.TrimSpace(input.CWD)
+	cwd := rawCWD
 	if mode == ModeBoundSession {
 		if sessionID == "" {
 			return TaskView{}, errors.New("绑定会话模式需要选择目标会话")
@@ -524,14 +564,14 @@ func (e *Engine) SaveTask(ctx context.Context, pluginID string, input SaveTaskIn
 				return TaskView{}, fmt.Errorf("无法读取绑定会话：%w", err)
 			}
 			if liveDir := strings.TrimSpace(sess.CWD); liveDir != "" {
-				if cwd != "" && filepath.Clean(cwd) != filepath.Clean(liveDir) {
-					input.ConfirmDirtyYolo = false
-				}
 				cwd = liveDir
 			}
 		}
 		if cwd == "" {
 			cwd = e.defaultCWD
+		}
+		if cwd != "" {
+			cwd = filepath.Clean(cwd)
 		}
 	} else {
 		sessionID = ""
@@ -547,6 +587,9 @@ func (e *Engine) SaveTask(ctx context.Context, pluginID string, input SaveTaskIn
 		}
 		cwd = filepath.Clean(cwd)
 	}
+	if rawCWD == "" || (cwd != "" && filepath.Clean(rawCWD) != cwd) {
+		input.ConfirmDirtyYolo = false
+	}
 
 	permissionMode := strings.TrimSpace(input.PermissionMode)
 	if permissionMode == "" {
@@ -557,11 +600,11 @@ func (e *Engine) SaveTask(ctx context.Context, pluginID string, input SaveTaskIn
 	}
 
 	allowDirtyYolo := false
-	if permissionMode == "yolo" && cwd != "" {
+	if isAutoPermissionMode(permissionMode) && cwd != "" {
 		gitStatus := e.gitChecker(ctx, cwd)
-		if gitStatus.IsGitRepo && !gitStatus.Clean {
+		if gitWorktreeNeedsConfirm(gitStatus) {
 			if !input.ConfirmDirtyYolo {
-				return TaskView{}, fmt.Errorf("项目目录是 Git 仓库且工作区存在 %d 处未提交改动。使用「始终允许（免审批）」可能修改或覆盖未提交文件，请先清理工作区，或在勾选风险确认后再保存", max(1, gitStatus.DirtyCount))
+				return TaskView{}, errors.New(worktreeRiskMessage(permissionMode, gitStatus, false))
 			}
 			allowDirtyYolo = true
 		} else if input.ConfirmDirtyYolo {
@@ -919,28 +962,8 @@ func (e *Engine) preflightCheck(ctx context.Context, task Task) (bool, string) {
 		return false, fmt.Sprintf("运行前校验失败：当前账号不可用（%s）。下一步：请打开「设置 → 账户」重新登录或切换至有效账号。", detail)
 	}
 
-	dirToCheck := strings.TrimSpace(task.CWD)
-	allowDirty := task.AllowDirtyYolo
-	if task.Mode == ModeBoundSession {
-		sess, err := e.exec.GetSession(ctx, task.SessionID)
-		if err != nil {
-			return false, fmt.Sprintf("运行前校验失败：绑定的会话（%s）不存在或无法读取（%s）。下一步：请编辑任务重新绑定会话，或改为「新开会话」模式。", task.SessionID, err.Error())
-		}
-		if liveDir := strings.TrimSpace(sess.CWD); liveDir != "" {
-			allowDirty = allowDirty && filepath.Clean(liveDir) == filepath.Clean(dirToCheck)
-			dirToCheck = liveDir
-		} else if task.PermissionMode == "yolo" {
-			return false, "运行前校验失败：无法确认绑定会话的项目目录，请重新绑定或切换为手动审批。"
-		}
-	}
-	if task.Mode == ModeNewSession || dirToCheck != "" {
-		if dirToCheck == "" || !filepath.IsAbs(dirToCheck) {
-			return false, "运行前校验失败：项目目录无效。下一步：请编辑该任务并选择有效的本机绝对目录。"
-		}
-		info, err := os.Stat(dirToCheck)
-		if err != nil || !info.IsDir() {
-			return false, fmt.Sprintf("运行前校验失败：项目目录「%s」不存在或不是文件夹。下一步：请恢复该目录，或编辑任务重新选择工作目录。", dirToCheck)
-		}
+	if ok, dirMsg := e.checkTaskDirectoryRisk(ctx, task, nil); !ok {
+		return false, dirMsg
 	}
 
 	if model := strings.TrimSpace(task.Model); model != "" {
@@ -960,13 +983,45 @@ func (e *Engine) preflightCheck(ctx context.Context, task Task) (bool, string) {
 		}
 	}
 
-	if task.PermissionMode == "yolo" && !allowDirty && dirToCheck != "" {
-		gitStatus := e.gitChecker(ctx, dirToCheck)
-		if gitStatus.IsGitRepo && !gitStatus.Clean {
-			return false, fmt.Sprintf("运行前校验失败：任务使用「始终允许（免审批）」，但 Git 工作区存在 %d 处未提交改动。下一步：请先提交或暂存工作区改动，或在编辑任务中勾选风险确认后保存。", max(1, gitStatus.DirtyCount))
+	return true, ""
+}
+
+func (e *Engine) checkTaskDirectoryRisk(ctx context.Context, task Task, liveSession *SessionInfo) (bool, string) {
+	dirToCheck := strings.TrimSpace(task.CWD)
+	allowDirty := task.AllowDirtyYolo
+	if task.Mode == ModeBoundSession {
+		var sess SessionInfo
+		if liveSession != nil {
+			sess = *liveSession
+		} else {
+			var err error
+			sess, err = e.exec.GetSession(ctx, task.SessionID)
+			if err != nil {
+				return false, fmt.Sprintf("运行前校验失败：绑定的会话（%s）不存在或无法读取（%s）。下一步：请编辑任务重新绑定会话，或改为「新开会话」模式。", task.SessionID, err.Error())
+			}
+		}
+		if liveDir := strings.TrimSpace(sess.CWD); liveDir != "" {
+			allowDirty = allowDirty && dirToCheck != "" && filepath.Clean(liveDir) == filepath.Clean(dirToCheck)
+			dirToCheck = liveDir
+		} else if isAutoPermissionMode(task.PermissionMode) {
+			return false, "运行前校验失败：无法确认绑定会话的项目目录，请重新绑定或切换为手动审批。"
 		}
 	}
-
+	if task.Mode == ModeNewSession || dirToCheck != "" {
+		if dirToCheck == "" || !filepath.IsAbs(dirToCheck) {
+			return false, "运行前校验失败：项目目录无效。下一步：请编辑该任务并选择有效的本机绝对目录。"
+		}
+		info, err := os.Stat(dirToCheck)
+		if err != nil || !info.IsDir() {
+			return false, fmt.Sprintf("运行前校验失败：项目目录「%s」不存在或不是文件夹。下一步：请恢复该目录，或编辑任务重新选择工作目录。", dirToCheck)
+		}
+	}
+	if isAutoPermissionMode(task.PermissionMode) && !allowDirty && dirToCheck != "" {
+		gitStatus := e.gitChecker(ctx, dirToCheck)
+		if gitWorktreeNeedsConfirm(gitStatus) {
+			return false, worktreeRiskMessage(task.PermissionMode, gitStatus, true)
+		}
+	}
 	return true, ""
 }
 
@@ -999,7 +1054,16 @@ func (e *Engine) executeRun(ctx context.Context, task Task, run RunRecord) {
 
 	prefs := e.store.GetPrefs(context.Background(), task.PluginID)
 	if prefs.MinQuotaPercent > 0 {
-		if rem, known, _, detail := e.exec.QuotaRemainingPercent(ctx); known && rem < float64(prefs.MinQuotaPercent) {
+		rem, known, _, detail := e.exec.QuotaRemainingPercent(ctx)
+		if !known {
+			msg := fmt.Sprintf("跳过（额度未知）：已设置最小剩余额度阈值 %d%%，但当前无法获取剩余额度，已保守跳过本次运行", prefs.MinQuotaPercent)
+			if strings.TrimSpace(detail) != "" {
+				msg += "（" + strings.TrimSpace(detail) + "）"
+			}
+			e.finishRun(task, run, RunSkipped, FailureQuotaInsufficient, msg, "")
+			return
+		}
+		if rem < float64(prefs.MinQuotaPercent) {
 			msg := fmt.Sprintf("跳过（额度不足）：当前剩余额度约 %.0f%%，低于阈值 %d%%", rem, prefs.MinQuotaPercent)
 			if strings.TrimSpace(detail) != "" {
 				msg += "（" + strings.TrimSpace(detail) + "）"
@@ -1037,7 +1101,7 @@ func (e *Engine) executeRun(ctx context.Context, task Task, run RunRecord) {
 		e.exec.RecordPluginActivity(context.Background(), task.PluginID, fmt.Sprintf("定时任务「%s」新建会话 %s", task.Name, sess.ID))
 		_ = e.store.UpdateRun(context.Background(), run)
 	} else {
-		ok, waitErr := e.waitForSessionIdle(execCtx, task, &run)
+		sess, ok, waitErr := e.waitForSessionIdle(execCtx, task, &run)
 		if !ok {
 			if errors.Is(execCtx.Err(), context.DeadlineExceeded) {
 				e.finishRun(task, run, RunFailed, FailureTimeout, fmt.Sprintf("运行超时（超过单次超时限制 %d 分钟）", timeoutMin), targetSessionID)
@@ -1054,9 +1118,22 @@ func (e *Engine) executeRun(ctx context.Context, task Task, run RunRecord) {
 			e.finishRun(task, run, RunSkipped, FailureBusyTimeout, fmt.Sprintf("绑定会话持续忙碌超过 %s，已跳过本次运行", formatDuration(e.busyWaitTimeout)), "")
 			return
 		}
+		if ok, dirMsg := e.checkTaskDirectoryRisk(execCtx, task, &sess); !ok {
+			if errors.Is(execCtx.Err(), context.DeadlineExceeded) {
+				e.finishRun(task, run, RunFailed, FailureTimeout, fmt.Sprintf("运行超时（超过单次超时限制 %d 分钟）", timeoutMin), targetSessionID)
+				return
+			}
+			if ctx.Err() != nil {
+				e.finishRun(task, run, RunSkipped, FailureCancelled, "任务已取消或插件已停用", targetSessionID)
+				return
+			}
+			e.finishRun(task, run, RunFailed, FailurePreflight, dirMsg, targetSessionID)
+			return
+		}
 	}
 
 	outcome := e.sessionBaseline(execCtx, targetSessionID)
+	outcome.mode = task.Mode
 
 	expandedPrompt := ExpandPrompt(task.Prompt, e.now(), e.loc, task.LastRunAt, task.LastSummary)
 	if ctx.Err() != nil || !e.isPluginEnabled(task.PluginID) {
@@ -1070,16 +1147,16 @@ func (e *Engine) executeRun(ctx context.Context, task Task, run RunRecord) {
 	receipt, err := e.exec.SendPrompt(execCtx, targetSessionID, expandedPrompt, task.Model, task.Effort, task.PermissionMode)
 	if err != nil {
 		if errors.Is(execCtx.Err(), context.DeadlineExceeded) {
-			e.abortRemoteSession(targetSessionID)
-			e.finishRun(task, run, RunFailed, FailureTimeout, fmt.Sprintf("运行超时（超过单次超时限制 %d 分钟），已尝试中止当前会话", timeoutMin), targetSessionID)
+			status, failureKind, msg := timeoutOutcome(timeoutMin, e.stopRemoteRun(targetSessionID, outcome, nil, task.MaxTurns))
+			e.finishRun(task, run, status, failureKind, msg, targetSessionID)
 			return
 		}
 		// StopPlugin, DeleteTask and safe mode cancel the run while the prompt is
 		// still being delivered. That is a cancellation, not an execution failure,
-		// and the remote session has to be told to stop as well.
+		// and the remote prompt has to be stopped when ownership can be verified.
 		if execCtx.Err() != nil || ctx.Err() != nil {
-			e.abortRemoteSession(targetSessionID)
-			e.finishRun(task, run, RunSkipped, FailureCancelled, "任务已取消或插件已停用", targetSessionID)
+			status, failureKind, msg := cancelOutcome(e.stopRemoteRun(targetSessionID, outcome, nil, task.MaxTurns))
+			e.finishRun(task, run, status, failureKind, msg, targetSessionID)
 			return
 		}
 		e.finishRun(task, run, RunFailed, FailureExecution, "发送提示词失败："+err.Error(), targetSessionID)
@@ -1092,20 +1169,20 @@ func (e *Engine) executeRun(ctx context.Context, task Task, run RunRecord) {
 	e.finishRun(task, run, status, failureKind, msg, targetSessionID)
 }
 
-func (e *Engine) waitForSessionIdle(ctx context.Context, task Task, run *RunRecord) (bool, error) {
+func (e *Engine) waitForSessionIdle(ctx context.Context, task Task, run *RunRecord) (SessionInfo, bool, error) {
 	deadline := e.now().Add(e.busyWaitTimeout)
 	waitedNotice := false
 	for {
 		sess, err := e.exec.GetSession(ctx, task.SessionID)
 		if err != nil {
-			return false, fmt.Errorf("无法读取绑定会话状态：%w", err)
+			return SessionInfo{}, false, fmt.Errorf("无法读取绑定会话状态：%w", err)
 		}
 		if sess.Title != "" {
 			run.SessionTitle = sess.Title
 		}
 		busy := sess.Busy || sess.MainTurnActive || (sess.PendingInteraction != "" && sess.PendingInteraction != "none")
 		if !busy {
-			return true, nil
+			return sess, true, nil
 		}
 		if !waitedNotice {
 			waitedNotice = true
@@ -1114,11 +1191,11 @@ func (e *Engine) waitForSessionIdle(ctx context.Context, task Task, run *RunReco
 			e.publishScheduleUpdate(task.PluginID, "run.waiting", run.ID)
 		}
 		if e.now().After(deadline) {
-			return false, nil
+			return SessionInfo{}, false, nil
 		}
 		select {
 		case <-ctx.Done():
-			return false, ctx.Err()
+			return SessionInfo{}, false, ctx.Err()
 		case <-time.After(e.pollInterval):
 		}
 	}
@@ -1128,6 +1205,7 @@ func (e *Engine) waitForSessionIdle(ctx context.Context, task Task, run *RunReco
 // The receipt's user_message_id comes from the official prompt ACK; a run may
 // only judge success or failure over turns it can prove are its own.
 type sendOutcome struct {
+	mode    string
 	receipt SendPromptReceipt
 	// anchor is the newest turn seen just before sending. It is only set when
 	// a baseline read succeeded; an empty pre-send session owns every turn.
@@ -1166,74 +1244,160 @@ func (e *Engine) sessionBaseline(ctx context.Context, sessionID string) sendOutc
 }
 
 // turnOwnership tracks which session turns belong to the current run. The
-// preferred anchor is the ACK's user_message_id; without it the pre-send
-// baseline turn marks the boundary. Turns that cannot be claimed are never
-// judged, so an unrelated concurrent turn can neither fail nor complete this
-// run, and an approval left in the session history stays ignored.
+// preferred anchor is the ACK's user_message_id; for dedicated new sessions
+// without an ACK, the pre-send baseline turn marks the boundary. Shared bound
+// sessions require an ACK receipt so a manual turn cannot be mistaken for the
+// scheduled run. Ownership stops before the next turn with a different
+// user_message_id, and refuses to speculate if the same turn contains another
+// user message or the page boundary scrolls out.
 type turnOwnership struct {
-	ackID     string
-	baseline  sendOutcome
-	resolved  bool
-	boundary  string
-	inclusive bool
-	justSet   bool
-	seen      map[string]bool
-	count     int
-	view      []TurnInfo
+	ackID              string
+	baseline           sendOutcome
+	resolved           bool
+	boundary           string
+	inclusive          bool
+	firstTurnID        string
+	ownerMsgIDs        map[string]bool
+	superseded         bool
+	endBoundary        string
+	unverifiable       bool
+	unverifiableReason string
+	counted            map[string]bool
+	count              int
+	view               []TurnInfo
+	hasOwned           bool
+	lastOwned          TurnInfo
 }
 
-func (o *turnOwnership) update(turns []TurnInfo, allowBaseline bool) {
-	if len(turns) == 0 {
+func (o *turnOwnership) update(turns []TurnInfo) {
+	if len(turns) == 0 || o.unverifiable {
 		return
 	}
-	if o.seen == nil {
-		o.seen = make(map[string]bool, len(turns))
-	}
 	if !o.resolved {
-		o.resolve(turns, allowBaseline)
+		o.resolve(turns)
 	}
-	if !o.resolved {
-		o.markSeen(turns)
+	if !o.resolved || o.unverifiable {
 		o.view = nil
 		return
 	}
 	start := 0
 	if o.boundary != "" {
-		if idx := indexOfTurnID(turns, o.boundary); idx >= 0 {
-			start = idx
-			if !o.inclusive {
-				start++
+		idx := indexOfTurnID(turns, o.boundary)
+		if idx < 0 {
+			if o.superseded && o.endBoundary != "" {
+				o.view = nil
+				return
 			}
+			o.markUnverifiable("会话历史页边界已丢失，无法确认归属")
+			return
 		}
-		// A boundary that scrolled out of the page leaves only newer turns
-		// visible, and every one of them belongs to this run.
+		start = idx
+		if !o.inclusive {
+			start++
+		}
 	}
-	o.view = turns[start:]
-	if o.justSet {
-		// Seeding from the whole view keeps turns that were watched before the
-		// boundary was found, for example one whose items stream in late.
+	if start >= len(turns) {
+		o.view = nil
+		return
+	}
+
+	end := len(turns)
+	if o.superseded {
+		if o.endBoundary != "" {
+			if idx := indexOfTurnID(turns, o.endBoundary); idx >= 0 {
+				end = idx
+			} else {
+				o.view = nil
+				return
+			}
+		} else {
+			o.view = nil
+			return
+		}
+	}
+	if end <= start {
+		o.view = nil
+		return
+	}
+
+	if o.firstTurnID == "" {
+		o.firstTurnID = turns[start].TurnID
+	} else if turns[start].TurnID != o.firstTurnID {
+		o.markUnverifiable("会话历史页边界已丢失，无法确认归属")
+		return
+	}
+
+	firstIDs := distinctUserMessageIDs(turns[start])
+	if o.ackID != "" {
+		if hasForeignUserMessageID(turns[start], o.ackID) {
+			o.markUnverifiable("同一回合包含其他用户消息，无法确认归属")
+			return
+		}
+	} else if len(o.ownerMsgIDs) == 0 {
+		if len(firstIDs) > 1 {
+			o.markUnverifiable("同一回合包含其他用户消息，无法确认归属")
+			return
+		}
+		if len(firstIDs) == 1 {
+			o.ownerMsgIDs = map[string]bool{firstIDs[0]: true}
+		}
+	} else if o.isForeignUserTurn(turns[start]) {
+		o.markUnverifiable("同一回合包含其他用户消息，无法确认归属")
+		return
+	}
+
+	for i := start + 1; i < end; i++ {
+		if o.isForeignUserTurn(turns[i]) {
+			o.superseded = true
+			o.endBoundary = turns[i].TurnID
+			end = i
+			break
+		}
+	}
+	if end <= start {
+		o.view = nil
+		return
+	}
+
+	o.view = turns[start:end]
+	if o.counted == nil {
+		o.counted = make(map[string]bool, len(o.view))
+	}
+	for _, turn := range o.view {
+		if turn.TurnID == "" {
+			continue
+		}
+		if !o.counted[turn.TurnID] {
+			o.counted[turn.TurnID] = true
+			o.count++
+		}
+	}
+	if o.count < len(o.view) {
 		o.count = len(o.view)
-		o.justSet = false
-	} else {
-		for _, turn := range o.view {
-			if !o.seen[turn.TurnID] {
-				o.count++
-			}
-		}
 	}
-	o.markSeen(turns)
+	o.hasOwned = true
+	o.lastOwned = o.view[len(o.view)-1]
 }
 
-func (o *turnOwnership) resolve(turns []TurnInfo, allowBaseline bool) {
+func (o *turnOwnership) resolve(turns []TurnInfo) {
 	if o.ackID != "" {
 		for i := len(turns) - 1; i >= 0; i-- {
-			if slices.Contains(turns[i].UserMessageIDs, o.ackID) {
+			if turnHasUserMessageID(turns[i], o.ackID) {
+				if hasForeignUserMessageID(turns[i], o.ackID) {
+					o.markUnverifiable("同一回合包含其他用户消息，无法确认归属")
+					return
+				}
+				o.ownerMsgIDs = map[string]bool{o.ackID: true}
 				o.setBoundary(turns[i].TurnID, true)
 				return
 			}
 		}
+		return
 	}
-	if !allowBaseline || !o.baseline.baselineKnown {
+	if o.baseline.mode == ModeBoundSession {
+		return
+	}
+	if !o.baseline.baselineKnown {
 		return
 	}
 	o.setBoundary(o.baseline.anchor, o.baseline.anchor == "")
@@ -1241,15 +1405,74 @@ func (o *turnOwnership) resolve(turns []TurnInfo, allowBaseline bool) {
 
 func (o *turnOwnership) setBoundary(boundary string, inclusive bool) {
 	o.resolved = true
-	o.justSet = true
 	o.boundary = boundary
 	o.inclusive = inclusive
 }
 
-func (o *turnOwnership) markSeen(turns []TurnInfo) {
-	for _, turn := range turns {
-		o.seen[turn.TurnID] = true
+func (o *turnOwnership) markUnverifiable(reason string) {
+	o.unverifiable = true
+	o.unverifiableReason = reason
+	o.view = nil
+	o.hasOwned = false
+	o.count = 0
+}
+
+func (o *turnOwnership) isForeignUserTurn(turn TurnInfo) bool {
+	hasAny := false
+	for _, raw := range turn.UserMessageIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		hasAny = true
+		if !o.ownerMsgIDs[id] {
+			return true
+		}
 	}
+	return hasAny && len(o.ownerMsgIDs) == 0
+}
+
+func (o *turnOwnership) canAbortSession() bool {
+	return o != nil && o.resolved && !o.superseded && !o.unverifiable && o.count > 0
+}
+
+func distinctUserMessageIDs(turn TurnInfo) []string {
+	var out []string
+	for _, raw := range turn.UserMessageIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		seen := false
+		for _, existing := range out {
+			if existing == id {
+				seen = true
+				break
+			}
+		}
+		if !seen {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func hasForeignUserMessageID(turn TurnInfo, allowed string) bool {
+	for _, raw := range turn.UserMessageIDs {
+		if id := strings.TrimSpace(raw); id != "" && id != allowed {
+			return true
+		}
+	}
+	return false
+}
+
+func turnHasUserMessageID(turn TurnInfo, target string) bool {
+	for _, raw := range turn.UserMessageIDs {
+		if strings.TrimSpace(raw) == target {
+			return true
+		}
+	}
+	return false
 }
 
 func indexOfTurnID(turns []TurnInfo, id string) int {
@@ -1275,44 +1498,51 @@ func observePageSize(maxTurns int) int {
 
 func (e *Engine) observeTurnOutcome(execCtx, parentCtx context.Context, sessionID string, outcome sendOutcome, timeoutMin, maxTurns int) (string, string, string) {
 	ackID := strings.TrimSpace(outcome.receipt.UserMessageID)
-	observedAt := e.now()
+	grace := e.turnEvidenceGrace
+	if grace <= 0 {
+		grace = 15 * time.Second
+	}
 	sawBusy := false
 	var idleWithoutProof time.Time
 	ownership := &turnOwnership{ackID: ackID, baseline: outcome}
 	unprovableMsg := "已发送提示词，但无法确认本次运行的执行结果（无官方消息回执且缺少可信基线），请打开会话查看实际执行情况"
+	if ackID != "" {
+		unprovableMsg = "已发送提示词，但无法确认本次运行的执行结果（未在会话历史中观测到对应回执回合），请打开会话查看实际执行情况"
+	} else if outcome.mode == ModeBoundSession {
+		unprovableMsg = "已发送提示词，但无法确认本次运行的执行结果（绑定会话缺少官方消息回执，无法验证回合归属），请打开会话查看实际执行情况"
+	}
 	for {
 		if errors.Is(execCtx.Err(), context.DeadlineExceeded) {
-			e.abortRemoteSession(sessionID)
-			return RunFailed, FailureTimeout, fmt.Sprintf("运行超时（超过单次超时限制 %d 分钟），已尝试中止当前会话", timeoutMin)
+			return timeoutOutcome(timeoutMin, e.stopRemoteRun(sessionID, outcome, ownership, maxTurns))
 		}
 		if parentCtx.Err() != nil {
-			e.abortRemoteSession(sessionID)
-			return RunSkipped, FailureCancelled, "任务已取消或插件已停用"
+			return cancelOutcome(e.stopRemoteRun(sessionID, outcome, ownership, maxTurns))
 		}
 
 		sess, err := e.exec.GetSession(execCtx, sessionID)
 		if err != nil {
 			if errors.Is(execCtx.Err(), context.DeadlineExceeded) {
-				e.abortRemoteSession(sessionID)
-				return RunFailed, FailureTimeout, fmt.Sprintf("运行超时（超过单次超时限制 %d 分钟），已尝试中止当前会话", timeoutMin)
+				return timeoutOutcome(timeoutMin, e.stopRemoteRun(sessionID, outcome, ownership, maxTurns))
 			}
 			if parentCtx.Err() != nil {
-				e.abortRemoteSession(sessionID)
-				return RunSkipped, FailureCancelled, "任务已取消或插件已停用"
+				return cancelOutcome(e.stopRemoteRun(sessionID, outcome, ownership, maxTurns))
 			}
 			return RunFailed, FailureExecution, "读取会话执行状态失败：" + err.Error()
 		}
-		// While the ACK turn has not surfaced yet, baseline attribution is held
-		// back briefly so a concurrent user's turn is not judged as ours.
-		allowBaseline := ackID == "" || e.now().Sub(observedAt) > e.turnEvidenceGrace
 		turns, tErr := e.exec.GetSessionTurns(execCtx, sessionID, observePageSize(maxTurns))
 		if tErr == nil {
-			ownership.update(turns, allowBaseline)
+			ownership.update(turns)
+		}
+		if ownership.unverifiable {
+			msg := unprovableMsg
+			if ownership.unverifiableReason != "" {
+				msg = fmt.Sprintf("已发送提示词，但无法确认本次运行的执行结果（%s），请打开会话查看实际执行情况", ownership.unverifiableReason)
+			}
+			return RunFailed, FailureExecution, msg
 		}
 		if ownership.count > 0 {
 			if maxTurns > 0 && ownership.count > maxTurns {
-				e.abortRemoteSession(sessionID)
-				return RunFailed, FailureMaxTurns, fmt.Sprintf("已超过单次最大回合数限制（%d 回合），已尝试中止本次运行", maxTurns)
+				return maxTurnsOutcome(maxTurns, e.stopRemoteRun(sessionID, outcome, ownership, maxTurns))
 			}
 			for _, turn := range ownership.view {
 				if turn.HasApproval {
@@ -1324,30 +1554,38 @@ func (e *Engine) observeTurnOutcome(execCtx, parentCtx context.Context, sessionI
 				}
 			}
 		}
-		if sess.PendingInteraction != "" && sess.PendingInteraction != "none" {
+		if ownership.superseded {
+			if ownership.hasOwned {
+				if latestErr := ownership.lastOwned.ErrorMessage; latestErr != "" {
+					return RunFailed, FailureExecution, "执行失败：" + latestErr
+				}
+				return RunCompleted, FailureNone, "已完成"
+			}
+			return RunFailed, FailureExecution, unprovableMsg
+		}
+		if (ownership.count > 0 || outcome.mode == ModeNewSession) && sess.PendingInteraction != "" && sess.PendingInteraction != "none" {
 			return RunAwaitingApproval, FailureNone, fmt.Sprintf("会话处于等待交互状态（%s），无人值守模式不会自动批准，请打开会话处理", sess.PendingInteraction)
 		}
 		if sess.Busy || sess.MainTurnActive {
 			sawBusy = true
-		} else if len(ownership.view) > 0 {
+			idleWithoutProof = time.Time{}
+		} else if ownership.hasOwned {
 			// Idle over turns this run owns: their outcome is real evidence.
-			if latestErr := ownership.view[len(ownership.view)-1].ErrorMessage; latestErr != "" {
+			if latestErr := ownership.lastOwned.ErrorMessage; latestErr != "" {
 				return RunFailed, FailureExecution, "执行失败：" + latestErr
 			}
 			return RunCompleted, FailureNone, "已完成"
-		} else if sawBusy {
-			// Idle but nothing provably ours yet. A busy/idle cycle alone is
-			// not success evidence, so give the session history a short grace
-			// period to catch up before declaring the run unverifiable.
+		} else {
+			// Idle without provable owned turns. Give the session history a
+			// bounded grace period to catch up (including when idle from the
+			// first poll) before declaring the run unverifiable.
 			if idleWithoutProof.IsZero() {
 				idleWithoutProof = e.now()
 			}
 			waitMore := false
 			switch {
-			case ownership.resolved:
-				waitMore = e.now().Sub(idleWithoutProof) <= e.turnEvidenceGrace
-			case ackID != "" && e.now().Sub(observedAt) <= e.turnEvidenceGrace:
-				waitMore = true
+			case ownership.resolved, ackID != "", !sawBusy:
+				waitMore = e.now().Sub(idleWithoutProof) <= grace
 			}
 			if !waitMore {
 				return RunFailed, FailureExecution, unprovableMsg
@@ -1357,28 +1595,123 @@ func (e *Engine) observeTurnOutcome(execCtx, parentCtx context.Context, sessionI
 		select {
 		case <-execCtx.Done():
 			if errors.Is(execCtx.Err(), context.DeadlineExceeded) {
-				e.abortRemoteSession(sessionID)
-				return RunFailed, FailureTimeout, fmt.Sprintf("运行超时（超过单次超时限制 %d 分钟），已尝试中止当前会话", timeoutMin)
+				return timeoutOutcome(timeoutMin, e.stopRemoteRun(sessionID, outcome, ownership, maxTurns))
 			}
 			// StopPlugin, DeleteTask and safe mode cancel the run context. The
-			// prompt is already sent, so the remote session must be told to stop
-			// with an independent context: this one is already cancelled.
-			e.abortRemoteSession(sessionID)
-			return RunSkipped, FailureCancelled, "任务已取消或插件已停用"
+			// prompt is already sent, so the remote run must be stopped with an
+			// independent context: this one is already cancelled.
+			return cancelOutcome(e.stopRemoteRun(sessionID, outcome, ownership, maxTurns))
 		case <-time.After(e.pollInterval):
 		}
 	}
 }
 
-// abortRemoteSession stops a session after the run was cancelled. It uses a
-// short independent context because the run context is already done.
-func (e *Engine) abortRemoteSession(sessionID string) {
-	if strings.TrimSpace(sessionID) == "" {
-		return
+type stopResult struct {
+	stopped    bool
+	superseded bool
+	unverified bool
+	err        error
+}
+
+// stopRemoteRun stops the scheduled prompt or session after timeout, max-turns,
+// or cancellation. It prefers single-prompt abort when available and refuses to
+// abort a whole session when turn attribution cannot be verified or a different
+// follow-up prompt has already taken over.
+func (e *Engine) stopRemoteRun(sessionID string, outcome sendOutcome, ownership *turnOwnership, maxTurns int) stopResult {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return stopResult{unverified: true}
 	}
+	if ownership != nil && ownership.superseded {
+		return stopResult{superseded: true}
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = e.exec.AbortSession(ctx, sessionID)
+
+	ackID := strings.TrimSpace(outcome.receipt.UserMessageID)
+	if promptID := strings.TrimSpace(outcome.receipt.PromptID); promptID != "" {
+		if aborter, ok := e.exec.(PromptAborter); ok {
+			if err := aborter.AbortPrompt(ctx, sessionID, promptID); err != nil {
+				return stopResult{err: err}
+			}
+			return stopResult{stopped: true}
+		}
+	}
+
+	// A shared session can receive a manual prompt between the history read and
+	// cancellation. Never escalate an unavailable prompt abort to session cancel.
+	if outcome.mode != ModeNewSession {
+		return stopResult{unverified: true}
+	}
+	if ownership == nil {
+		ownership = &turnOwnership{ackID: ackID, baseline: outcome}
+	}
+	turns, err := e.exec.GetSessionTurns(ctx, sessionID, observePageSize(maxTurns))
+	if err != nil {
+		return stopResult{unverified: true, err: fmt.Errorf("无法验证会话归属：%w", err)}
+	}
+	ownership.update(turns)
+	if ownership.superseded {
+		return stopResult{superseded: true}
+	}
+	if !ownership.canAbortSession() || len(ownership.view) == 0 || len(turns) == 0 {
+		return stopResult{unverified: true}
+	}
+	if err := e.exec.AbortSession(ctx, sessionID); err != nil {
+		return stopResult{err: err}
+	}
+	return stopResult{stopped: true}
+}
+
+func timeoutOutcome(timeoutMin int, stop stopResult) (string, string, string) {
+	base := fmt.Sprintf("运行超时（超过单次超时限制 %d 分钟）", timeoutMin)
+	switch {
+	case stop.err != nil:
+		if stop.unverified {
+			return RunFailed, FailureTimeout, fmt.Sprintf("%s，且停止远端运行失败（%s），未整会话停止，请打开会话确认", base, stop.err.Error())
+		}
+		return RunFailed, FailureTimeout, fmt.Sprintf("%s，但停止远端运行失败（%s），请打开会话确认是否仍在执行", base, stop.err.Error())
+	case stop.superseded:
+		return RunFailed, FailureTimeout, fmt.Sprintf("%s，因会话已进入新的后续对话未整会话停止，请打开会话确认", base)
+	case stop.unverified:
+		return RunFailed, FailureTimeout, fmt.Sprintf("%s，因无法验证回合归属未整会话停止，请打开会话确认", base)
+	default:
+		return RunFailed, FailureTimeout, fmt.Sprintf("%s，已中止本次运行", base)
+	}
+}
+
+func maxTurnsOutcome(maxTurns int, stop stopResult) (string, string, string) {
+	base := fmt.Sprintf("已超过单次最大回合数限制（%d 回合）", maxTurns)
+	switch {
+	case stop.err != nil:
+		if stop.unverified {
+			return RunFailed, FailureMaxTurns, fmt.Sprintf("%s，且停止远端运行失败（%s），未整会话停止，请打开会话确认", base, stop.err.Error())
+		}
+		return RunFailed, FailureMaxTurns, fmt.Sprintf("%s，但停止远端运行失败（%s），请打开会话确认是否仍在执行", base, stop.err.Error())
+	case stop.superseded:
+		return RunFailed, FailureMaxTurns, fmt.Sprintf("%s，因会话已进入新的后续对话未整会话停止，请打开会话确认", base)
+	case stop.unverified:
+		return RunFailed, FailureMaxTurns, fmt.Sprintf("%s，因无法验证回合归属未整会话停止，请打开会话确认", base)
+	default:
+		return RunFailed, FailureMaxTurns, fmt.Sprintf("%s，已中止本次运行", base)
+	}
+}
+
+func cancelOutcome(stop stopResult) (string, string, string) {
+	switch {
+	case stop.err != nil:
+		if stop.unverified {
+			return RunFailed, FailureCancelled, fmt.Sprintf("任务已取消或插件已停用，但停止远端运行失败（%s），未整会话停止，请打开会话确认", stop.err.Error())
+		}
+		return RunFailed, FailureCancelled, fmt.Sprintf("任务已取消或插件已停用，但停止远端运行失败（%s），请打开会话确认是否仍在执行", stop.err.Error())
+	case stop.superseded:
+		return RunSkipped, FailureCancelled, "任务已取消或插件已停用（会话已进入新的后续对话，未中止后续任务）"
+	case stop.unverified:
+		return RunFailed, FailureCancelled, "任务已取消或插件已停用，因无法验证回合归属未整会话停止，请打开会话确认是否仍在执行"
+	default:
+		return RunSkipped, FailureCancelled, "任务已取消或插件已停用"
+	}
 }
 
 func (e *Engine) finishRun(task Task, run RunRecord, status, failureKind, message, sessionID string) {
@@ -1465,6 +1798,9 @@ func (e *Engine) SchedulerAction(ctx context.Context, pluginID, action string, p
 
 func (e *Engine) Action(ctx context.Context, pluginID, action string, payload json.RawMessage) (any, error) {
 	switch action {
+	case "schedule.summary":
+		// This cross-plugin view never accepts an owner, a filter or any run details from the caller.
+		return e.store.UnreadSessionless(ctx, "kimicode-plus.scheduler")
 	case "schedule.status":
 		connected, reason := e.exec.KAPConnected(ctx)
 		unread, err := e.store.UnreadCount(ctx, pluginID)

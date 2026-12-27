@@ -3,9 +3,11 @@ package desktop
 import (
 	"context"
 	"crypto/ed25519"
+	"fmt"
 	"os"
 
 	"enhancedkimi/internal/desktop/hostui"
+	"enhancedkimi/internal/webassets"
 )
 
 func init() {
@@ -41,6 +43,13 @@ func SetDefaultHostUIKeys(keys map[string]ed25519.PublicKey) {
 
 func DefaultHostUIKeys() map[string]ed25519.PublicKey {
 	return hostui.DefaultKeys()
+}
+
+func checkHostUIAttachVersion(coreVersion string) error {
+	if !hostui.CoreCompatible(coreVersion, webassets.MinHostUICoreVersion) {
+		return fmt.Errorf("当前界面需要 %s 或更高版本的增强核心，请先更新并重启核心", webassets.MinHostUICoreVersion)
+	}
+	return nil
 }
 
 func ResolveHostUIAssets(dataDir, coreVersion string, keys map[string]ed25519.PublicKey) (HostUIAssets, error) {

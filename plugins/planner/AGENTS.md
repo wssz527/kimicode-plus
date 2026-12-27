@@ -2,7 +2,7 @@
 
 ## 身份与发布
 
-- `kimicode-plus.planner`，方案规划，`1.0.14`。按需签名安装，支持独立热更，沿用签名清单 `plugins` 分段。
+- `kimicode-plus.planner`，方案规划，`1.0.15`。按需签名安装，支持独立热更，沿用签名清单 `plugins` 分段。
 - `apiVersion: 2`，inline，`minCoreVersion: 0.2.15`，`hostVersions: ["1.*"]`。运行时包包含 `plugin.json`、`renderer.js`、`LICENSE`。`entry.renderer` 指向 `renderer.js`。
 - 维持默认启动激活（不声明非 `onStartup` 的 `activationEvents`），避免 `v0.2.15` 核心热更新在右栏未展开时停留在 `pending_activation` 阻塞后续更新；待核心将懒激活与热更新确认解耦后再启用按入口/槽位懒加载。入口由 `activate` 注册。
 - 维护本发行包及 `plugins/planner-src/`。核心目录、Host UI、其他插件由各自所有者维护。改版按[五项同步](../AGENTS.md#插件改版的五项同步)交接。`AGENTS.md` 和 `RELEASE_NOTES.md` 不参与运行时内容摘要。
@@ -28,3 +28,7 @@ node plugins/planner-src/build/bundle.mjs --check
 (cd web && npm run typecheck && npm run test:build && node --test .test-build/web/tests/plugin-planner-v2.test.js .test-build/web/tests/planner-plugin.test.js .test-build/web/tests/coscreen-native-ui.test.js .test-build/web/tests/entry-mount.test.js .test-build/web/tests/plugin-w1d-fixes.test.js .test-build/web/tests/ux-polish.test.js)
 go test ./internal/plugins ./internal/chat -run 'Test(BundledPlanner|Planner)' -count=1
 ```
+
+## 1.0.15 维护要点
+
+网页与本地方案预览可导出 Markdown，仅包含当前编辑的交接正文。保留草稿、历史和原有交接入口。由用户直接激活下载链接，禁止模拟点击。下载不可用时选中正文并提示手动复制。

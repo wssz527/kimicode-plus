@@ -36,11 +36,11 @@ function initialWeights(count: number) {
   catch { return readPaneWeights(null, count); }
 }
 
-type SessionGridProps = { host: NativeHost; initialExtraIds: string[]; onNativeRestore: () => void };
+type SessionGridProps = { bindBeside?: (add?: (id: string) => void) => void; host: NativeHost; initialExtraIds: string[]; onNativeRestore: () => void };
 export function SessionGrid(props: SessionGridProps) {
   return <SessionInputProvider><SessionGridBody {...props} /></SessionInputProvider>;
 }
-function SessionGridBody({ host, initialExtraIds, onNativeRestore }: SessionGridProps) {
+function SessionGridBody({ host, initialExtraIds, onNativeRestore, bindBeside }: SessionGridProps) {
   const { boot, error, reload } = useNativeBootstrap(host);
   const [{ ids, weights }, setLayout] = useState(() => {
     const ids = [...new Set([host.activeSession(), ...initialExtraIds.slice(0, 2)].filter(Boolean))];
@@ -114,6 +114,20 @@ function SessionGridBody({ host, initialExtraIds, onNativeRestore }: SessionGrid
     } finally { addingRef.current = false; setAdding(false); }
   }, [host, refreshSessions, setIds]);
   useEffect(() => host.onAddSession?.(() => { void add(); }), [host, add]);
+
+  useEffect(() => {
+    if (!bindBeside || !boot || error) return;
+    bindBeside(id => {
+      if (idsRef.current.includes(id)) return;
+      if (addingRef.current) throw new Error("正在选择会话，请稍后再试");
+      if (idsRef.current.length >= 3) throw new Error("最多并排 3 个会话，请先关闭一栏");
+      // Reserve the pane synchronously so two clicks cannot claim the last slot.
+      idsRef.current = [...idsRef.current, id];
+      setIds(current => current.includes(id) || current.length >= 3 ? current : [...current, id]);
+      void refreshSessions();
+    });
+    return () => bindBeside();
+  }, [bindBeside, boot, error, refreshSessions, setIds]);
 
   function beginResize(event: React.PointerEvent<HTMLDivElement>, index: number) {
     event.preventDefault();

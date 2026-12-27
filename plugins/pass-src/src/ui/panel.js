@@ -17,23 +17,14 @@ export function createPanel({ ctx, state, styleRegistry, themedRoots, countdownV
     const isExpiring = remainingMs <= EXPIRING_SOON_MS;
 
     const autoRuleTags = [];
-    const manualRuleTags = [];
     for (const pid of pass.presets) {
       const preset = PRESETS[pid];
-      if (!preset) continue;
-      if (preset.requiresConfirmation) {
-        manualRuleTags.push(el(doc, "span", {
-          class: "ekdp-ps-tag is-warning",
-          "data-ekdp-pass-manual-rule": pid,
-          text: `${preset.label}（不自动放行）`,
-        }));
-      } else {
-        autoRuleTags.push(el(doc, "span", {
-          class: "ekdp-ps-tag is-success",
-          "data-ekdp-pass-auto-rule": pid,
-          text: preset.label,
-        }));
-      }
+      if (!preset || preset.requiresConfirmation) continue;
+      autoRuleTags.push(el(doc, "span", {
+        class: "ekdp-ps-tag is-success",
+        "data-ekdp-pass-auto-rule": pid,
+        text: preset.label,
+      }));
     }
     for (const prefix of pass.customPrefixes) {
       autoRuleTags.push(el(doc, "span", {
@@ -109,17 +100,11 @@ export function createPanel({ ctx, state, styleRegistry, themedRoots, countdownV
           el(doc, "span", { class: "ekdp-ps-meta-label", text: "生效规则" }),
           el(doc, "div", { class: "ekdp-ps-tags", "data-ekdp-pass-active-rules": "true" }, autoRuleTags),
         ]),
-        ...(manualRuleTags.length > 0 ? [
-          el(doc, "div", { class: "ekdp-ps-meta-row" }, [
-            el(doc, "span", { class: "ekdp-ps-meta-label", text: "仍需手动确认" }),
-            el(doc, "div", { class: "ekdp-ps-tags", "data-ekdp-pass-manual-rules": "true" }, manualRuleTags),
-          ]),
-        ] : []),
       ]),
       el(doc, "div", { class: "ekdp-ps-scope-box" }, [
         el(doc, "span", { class: "ekdp-ps-scope-icon" }, [svgIcon(doc, SHIELD_ICON_PATH, 14)]),
         el(doc, "div", {}, [
-          "仅对当前会话有效，到期自动失效，不修改全局配置。Shell 链式/管道/重定向、高危命令、写文件工具及越界路径一律硬熔断并交回人工审批。",
+          "仅对当前对话有效，到期自动关闭，不改全局设置。组合命令、危险参数、写文件和目录外路径仍需你确认。",
         ]),
       ]),
     ]);
@@ -150,34 +135,33 @@ export function createPanel({ ctx, state, styleRegistry, themedRoots, countdownV
         update();
       },
     });
-    const presets = PRESET_ORDER.map(id => {
+    const presets = PRESET_ORDER.filter(id => PRESETS[id] && !PRESETS[id].requiresConfirmation).map(id => {
       const preset = PRESETS[id];
-      const manualOnly = Boolean(preset.requiresConfirmation);
-      const input = el(doc, "input", { type: "checkbox", onChange: event => {
-        if (event.target.checked) state.form.presets.add(id);
-        else state.form.presets.delete(id);
-        void persistFormPrefs();
-        notifyPanels();
-      } });
-      const label = el(doc, "label", {
-        class: `ekdp-ps-preset-item${manualOnly ? " is-manual-only" : ""}`,
-        "data-ekdp-pass-preset": id,
-        ...(manualOnly ? { "data-ekdp-pass-manual-only": "true" } : {}),
-      }, [input,
-        el(doc, "div", { class: "ekdp-ps-preset-body" }, [
-          el(doc, "div", { class: "ekdp-ps-preset-top" }, [
-            el(doc, "span", { class: "ekdp-ps-preset-name", text: preset.label }),
-            ...(manualOnly
-              ? [el(doc, "span", { class: "ekdp-ps-tag is-warning", text: "仅作范围记录 · 不会自动放行" })]
-              : [el(doc, "span", { class: "ekdp-ps-tag is-success", text: "自动放行" })]),
-          ]),
-          el(doc, "span", { class: "ekdp-ps-preset-desc", text: preset.summary }),
+      const isSwitch = id === "readonly";
+      const input = el(doc, "input", {
+        type: "checkbox",
+        ...(isSwitch ? { class: "ekdp-p-switch", role: "switch" } : {}),
+        onChange: event => {
+          if (event.target.checked) state.form.presets.add(id);
+          else state.form.presets.delete(id);
+          void persistFormPrefs();
+          notifyPanels();
+        },
+      });
+      const body = el(doc, "div", { class: "ekdp-ps-preset-body" }, [
+        el(doc, "div", { class: "ekdp-ps-preset-top" }, [
+          el(doc, "span", { class: "ekdp-ps-preset-name", text: preset.label }),
+          el(doc, "span", { class: "ekdp-ps-tag is-success", text: "自动放行" }),
         ]),
+        el(doc, "span", { class: "ekdp-ps-preset-desc", text: preset.summary }),
       ]);
-      return { id, manualOnly, input, label };
+      const label = el(doc, "label", {
+        class: `ekdp-ps-preset-item${isSwitch ? " is-switch-row" : ""}`,
+        "data-ekdp-pass-preset": id,
+      }, isSwitch ? [body, input] : [input, body]);
+      return { id, input, label };
     });
-    const autoPresetNodes = presets.filter(item => !item.manualOnly).map(item => item.label);
-    const manualPresetNodes = presets.filter(item => item.manualOnly).map(item => item.label);
+    const autoPresetNodes = presets.map(item => item.label);
     const durations = DURATION_OPTIONS.map(mins => ({ mins, button: el(doc, "button", {
       type: "button", class: "ekdp-ps-dur-btn", text: `${mins} 分钟`, onClick: () => {
         state.form.durationMinutes = mins;
@@ -196,8 +180,6 @@ export function createPanel({ ctx, state, styleRegistry, themedRoots, countdownV
       el(doc, "div", { class: "ekdp-ps-card", "data-ekdp-pass-form": "true" }, [
         el(doc, "p", { class: "ekdp-ps-field-label", text: "可自动放行（只读范围）" }),
         el(doc, "div", { class: "ekdp-ps-preset-list", "data-ekdp-pass-auto-presets": "true" }, autoPresetNodes),
-        el(doc, "p", { class: "ekdp-ps-field-label", text: "仅作范围记录 · 仍需逐次确认（不会自动放行）" }),
-        el(doc, "div", { class: "ekdp-ps-preset-list", "data-ekdp-pass-manual-presets": "true" }, manualPresetNodes),
         el(doc, "p", { class: "ekdp-ps-field-label", text: "自定义只读前缀（可选）" }), customTextarea, feedback,
         el(doc, "p", { class: "ekdp-ps-field-label", text: "通行证有效期" }),
         el(doc, "div", { class: "ekdp-ps-dur-grid" }, durations.map(duration => duration.button)), scope, issue,
@@ -227,7 +209,7 @@ export function createPanel({ ctx, state, styleRegistry, themedRoots, countdownV
       issue.disabled = storageStatus() !== "ready" || editing || busy || !hasScope || !sessionId || !isAbsolutePath(meta?.cwd) || isRootPath(normalizePath(meta?.cwd));
       issueLabel.textContent = busy ? "签发中…" : `开启临时免确认（${state.form.durationMinutes} 分钟）`;
       scope.textContent = [readonly && "文件查看、代码搜索和 Git 只读查询", valid.length && `自定义 ${valid.length} 条只读前缀`,
-        "测试和构建可能执行项目脚本，仍需逐次确认。"].filter(Boolean).join(" · ");
+        "其他命令仍需手动确认。"].filter(Boolean).join(" · ");
     }
     return { node, update, dispose: () => clearTimeout(debounceTimer) };
   }
@@ -295,7 +277,7 @@ export function createPanel({ ctx, state, styleRegistry, themedRoots, countdownV
         if (pending.tombstone.sessionId !== sid || !pending.failed) continue;
         bodyChildren.push(
           el(doc, "div", { class: "ekdp-ps-notice is-danger" }, [
-            el(doc, "span", { text: "撤销未写入共享存储" }),
+            el(doc, "span", { text: "关闭未同步" }),
             el(doc, "button", {
               type: "button",
               class: "ekdp-ps-btn is-xs is-danger",
@@ -335,8 +317,8 @@ export function createPanel({ ctx, state, styleRegistry, themedRoots, countdownV
 
       if (storageStatus() !== "ready" || storeUncertain()) {
         const text = storageStatus() === "unsupported"
-          ? `${state.legacyPass ? "发现旧版通行证。" : ""}当前宿主缺少存储 CAS。请升级宿主，审批先在聊天中手动完成。`
-          : "共享存储状态未确认，自动放行已暂停。请重试刷新或在聊天中手动审批。";
+          ? `${state.legacyPass ? "检测到旧版通行证。" : ""}当前版本暂不支持免确认，请更新应用，暂在聊天中手动确认。`
+          : "无法确认当前状态，已暂停免确认。请刷新重试，或在聊天中手动确认。";
         bodyChildren.push(el(doc, "div", { class: "ekdp-ps-notice is-danger", role: "status", text }));
       }
       heading.replaceChildren(head);

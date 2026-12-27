@@ -128,6 +128,44 @@ func assertDarwinState(t *testing.T, world *fakeDarwinProxy, want map[string]dar
 	}
 }
 
+func TestDarwinOtherDataDirectoryCannotReleaseOwner(t *testing.T) {
+	ctx := context.Background()
+	profile := KimiCodeProfile()
+	owner := t.TempDir()
+	other := t.TempDir()
+	leasePath := filepath.Join(t.TempDir(), "lease.json")
+	pac := "http://127.0.0.1:28767" + profile.CanonicalPACPath
+	initial := map[string]darwinServiceSetting{"Wi-Fi": {url: "https://office.invalid/auto.pac", enabled: false}, "Ethernet": {}}
+	world := newFakeDarwinProxy([]string{"Wi-Fi", "Ethernet"}, cloneDarwinState(initial))
+	if err := applySystemProxyAt(ctx, profile, owner, pac, leasePath, world.runtime()); err != nil {
+		t.Fatal(err)
+	}
+	before := cloneDarwinState(world.state)
+	// An older installation may have a backup but no scoped takeover record.
+	if err := writeSysProxyBackup(other, sysProxyBackup{DarwinServices: []darwinServicePACBackup{{Service: "Wi-Fi"}}}); err != nil {
+		t.Fatal(err)
+	}
+	lease, ok := ReadSharedLease(leasePath)
+	if !ok || lease.Owner == nil {
+		t.Fatal("missing active owner")
+	}
+	world.commands = nil
+	if err := restoreSystemProxyAt(ctx, profile, other, leasePath, world.runtime()); err != nil {
+		t.Fatal(err)
+	}
+	if len(world.commands) != 0 {
+		t.Fatalf("unrelated instance attempted %d network changes", len(world.commands))
+	}
+	assertDarwinState(t, world, before)
+	if current, ok := ReadSharedLease(leasePath); !ok || !reflect.DeepEqual(current, lease) {
+		t.Fatal("unrelated cleanup removed another instance's lease or backup")
+	}
+	if err := restoreSystemProxyAt(ctx, profile, owner, leasePath, world.runtime()); err != nil {
+		t.Fatal(err)
+	}
+	assertDarwinState(t, world, map[string]darwinServiceSetting{"Wi-Fi": initial["Wi-Fi"], "Ethernet": {url: pac, enabled: false}})
+}
+
 func TestDarwinReadFailureDoesNotWrite(t *testing.T) {
 	profile := KimiCodeProfile()
 	pacURL := "http://127.0.0.1:28767" + profile.CanonicalPACPath

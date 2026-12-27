@@ -318,6 +318,8 @@ func TestKeepAliveDurationDerivationPinnedListAndRecoveryPriority(t *testing.T) 
 			writeNativeTestEnvelope(w, map[string]any{"userId": "subscriber"})
 		case strings.HasSuffix(r.URL.Path, "/turns"):
 			writeNativeTestEnvelope(w, map[string]any{"turns": []NativeTurn{{TurnID: "turn-user-1", Status: "completed"}}})
+		case strings.HasSuffix(r.URL.Path, "/goal"):
+			writeNativeTestEnvelope(w, nil)
 		case strings.HasSuffix(r.URL.Path, ":compact"):
 			compactions = append(compactions, strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/sessions/"), ":compact"))
 			writeNativeTestEnvelope(w, map[string]any{"ok": true})

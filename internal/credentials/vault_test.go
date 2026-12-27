@@ -530,7 +530,7 @@ func TestAutoUnlockReusesStoredKeyForNewVault(t *testing.T) {
 	}
 }
 
-func TestAutoUnlockCreatesFreshKeyWhenStoreCannotBeRead(t *testing.T) {
+func TestAutoUnlockWaitsForReadableKeyStoreBeforeCreatingVault(t *testing.T) {
 	ctx := context.Background()
 	store := newFakeKeyStore()
 	store.loadErr = errors.New("keychain locked")
@@ -538,8 +538,15 @@ func TestAutoUnlockCreatesFreshKeyWhenStoreCannotBeRead(t *testing.T) {
 	if err := v.AutoUnlock(ctx); err != nil {
 		t.Fatalf("auto unlock with unreadable key store: %v", err)
 	}
-	if !v.Unlocked() || len(store.storedSecret(t)) != 64 {
-		t.Fatal("unreadable key store did not produce a fresh OS-managed vault")
+	if v.Unlocked() || store.saveCount() != 0 || !v.Status(ctx).OSKeychainRetryable {
+		t.Fatal("unreadable key store must not be overwritten")
+	}
+	if err := v.Unlock(ctx, "synthetic-manual-password"); !errors.Is(err, ErrLocked) || store.saveCount() != 0 {
+		t.Fatal("manual initialization overwrote an unreadable item")
+	}
+	store.loadErr = nil
+	if err := v.AutoUnlock(ctx); err != nil || !v.Unlocked() || len(store.storedSecret(t)) != 64 {
+		t.Fatal("fresh setup did not recover")
 	}
 }
 
@@ -600,7 +607,7 @@ func TestAutoUnlockLeavesLegacyPasswordVaultLocked(t *testing.T) {
 	}
 }
 
-func TestAutoUnlockTreatsKeyStoreReadFailureAsManualVault(t *testing.T) {
+func TestAutoUnlockDefersManualRecoveryUntilKeyStoreReadSucceeds(t *testing.T) {
 	ctx := context.Background()
 	db := vaultDB(t)
 	openVault(t, db, "legacy-manual-password")
@@ -614,8 +621,12 @@ func TestAutoUnlockTreatsKeyStoreReadFailureAsManualVault(t *testing.T) {
 	if v.Unlocked() {
 		t.Fatal("key store read failure unlocked the vault")
 	}
-	if !v.Status(ctx).LegacyPasswordVault {
-		t.Fatal("read failure did not fall back to the password path")
+	if st := v.Status(ctx); st.LegacyPasswordVault || !st.OSKeychainRetryable || store.saveCount() != 0 {
+		t.Fatalf("temporary read failure misidentified: %+v", st)
+	}
+	store.loadErr = nil
+	if err := v.AutoUnlock(ctx); err != nil || !v.Status(ctx).LegacyPasswordVault {
+		t.Fatal("confirmed missing item must allow manual recovery")
 	}
 }
 

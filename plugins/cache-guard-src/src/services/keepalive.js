@@ -20,7 +20,7 @@ export function createKeepAliveService(ctx) {
   }
 
   function publish(id, view) {
-    if (disposed || !id || !view || typeof view !== "object" || (view.sessionId && view.sessionId !== id)) return;
+    if (disposed || !id || !view || typeof view !== "object" || view.sessionId !== id || typeof view.effectiveEnabled !== "boolean") return;
     const now = Date.now();
     prune(now);
     views.delete(id);
@@ -101,7 +101,7 @@ export function createKeepAliveService(ctx) {
       if (opts.pinnedDurationMinutes !== undefined) payload.pinnedDurationMinutes = opts.pinnedDurationMinutes;
       const previous = views.get(id);
       const view = await coreRequest(ctx, "keepalive.session.set", payload, controller.signal);
-      if (disposed || writeGenerations.get(id) !== gen) return peek(id);
+      if (disposed || writeGenerations.get(id) !== gen) return;
       const latest = views.get(id);
       if (latest && latest !== previous && matchesKeepAliveLeaseView(latest.view, view, payload)) {
         return latest.view;
@@ -113,6 +113,9 @@ export function createKeepAliveService(ctx) {
   }
 
   function invalidateAll() {
+    // An old account can still deliver a late write after cancellation.
+    writeGenerations.clear();
+    for (const controller of writes) controller.abort();
     for (const { controller } of reads.values()) controller.abort();
     reads.clear();
     if (listRead) {

@@ -31,9 +31,20 @@ var READONLY_TEMPLATES = [
 ];
 var PERMISSION_MODES = [
   { value: "manual", label: "始终询问", note: "工具执行与文件修改前需人工批准" },
-  { value: "auto", label: "自动判断", note: "常规操作自动放行，高风险操作仍需人工批准" },
-  { value: "yolo", label: "始终允许（免审批）", note: "读写文件与终端命令自动执行，仅交互式提问时暂停" }
+  { value: "auto", label: "完全自动", note: "工具执行与文件修改无需逐项批准。运行前会检查 Git 工作区。" },
+  { value: "yolo", label: "必要时询问", note: "常规操作自动执行，需要批准时会暂停。运行前会检查 Git 工作区。" }
 ];
+function getPermissionMode(permissionMode) {
+  return PERMISSION_MODES.find((item) => item.value === permissionMode) || null;
+}
+function requiresWorkspaceProtection(permissionMode) {
+  return permissionMode === "auto" || permissionMode === "yolo";
+}
+function permissionModeBadgeText(permissionMode, allowDirty = false) {
+  if (!requiresWorkspaceProtection(permissionMode)) return "";
+  const label = getPermissionMode(permissionMode)?.label || permissionMode;
+  return allowDirty ? `${label}·允许脏工作区` : label;
+}
 var RUN_STATUS_LABELS = {
   queued: "排队中",
   running: "运行中",
@@ -500,7 +511,7 @@ function estimateNextRun(draft = {}, now = /* @__PURE__ */ new Date()) {
 }
 
 // plugins/scheduler-src/src/styles/dialog.css
-var dialog_default = '.ekd-sched-dialog{\n  position:fixed; z-index:9999; -webkit-app-region:no-drag; width:min(660px,calc(100vw - 36px));\n  max-height:min(860px,calc(100vh - 48px)); padding:0; border:1px solid var(--ekdp-line); border-radius:12px;\n  background:var(--ekdp-bg); color:var(--ekdp-text); font:13.5px/1.5 var(--ekdp-font-ui);\n  box-shadow:0 24px 64px rgba(0,0,0,.32);\n}\n.ekd-sched-dialog::backdrop{background:rgba(0,0,0,.44);}\n.ekd-sched-dialog button,.ekd-sched-dialog input,.ekd-sched-dialog select,.ekd-sched-dialog textarea{\n  -webkit-app-region:no-drag; position:relative; z-index:1;\n}\n.ekd-sd-head{\n  display:flex; align-items:flex-start; gap:12px; padding:16px 20px 12px;\n  border-bottom:1px solid var(--ekdp-line);\n}\n.ekd-sd-head h2{margin:0; font-size:16px; font-weight:600;}\n.ekd-sd-head p{margin:3px 0 0; font-size:12px; color:var(--ekdp-text-muted);}\n.ekd-sd-close{\n  margin-left:auto; flex:none; width:28px; height:28px; border:0; border-radius:6px; background:transparent;\n  color:inherit; cursor:pointer; display:inline-flex; align-items:center; justify-content:center;\n}\n.ekd-sd-close:hover{background:var(--ekdp-hover);}\n.ekd-sd-body{display:flex; flex-direction:column; gap:14px; padding:16px 20px; overflow-y:auto; max-height:min(68vh,620px);}\n.ekd-sd-field{display:flex; flex-direction:column; gap:5px;}\n.ekd-sd-label{display:flex; align-items:baseline; justify-content:space-between; gap:8px; font-size:12.5px;}\n.ekd-sd-label strong{font-weight:600;}\n.ekd-sd-hint{font-size:12px; color:var(--ekdp-text-muted); margin:0; line-height:1.45;}\n.ekd-sd-input,.ekd-sd-select,.ekd-sd-textarea{\n  width:100%; padding:7px 10px; border:1px solid var(--ekdp-line); border-radius:7px; background:var(--ekdp-bg);\n  color:var(--ekdp-text); font:inherit;\n}\n.ekd-sd-textarea{min-height:84px; resize:vertical; line-height:1.5;}\n.ekd-sd-row{display:flex; flex-wrap:wrap; gap:8px; align-items:center;}\n.ekd-sd-grid2{display:grid; grid-template-columns:1fr 1fr; gap:10px;}\n.ekd-sd-path-row{display:flex; align-items:center; gap:8px;}\n.ekd-sd-path-row .ekd-sd-input{flex:1 1 auto; min-width:0;}\n.ekd-sd-pick-btn{\n  display:inline-flex; align-items:center; gap:6px; height:34px; padding:0 12px;\n  border:1px solid var(--ekdp-line); border-radius:7px; background:var(--ekdp-bg-secondary);\n  color:var(--ekdp-text); font:inherit; font-size:12.5px; font-weight:500; cursor:pointer; white-space:nowrap;\n  flex:none;\n}\n.ekd-sd-pick-btn:hover:not([disabled]){background:var(--ekdp-hover);}\n.ekd-sd-pick-btn[disabled]{opacity:.55; cursor:not-allowed;}\n.ekd-sd-chips{display:flex; flex-wrap:wrap; gap:6px;}\n.ekd-sd-chip{\n  height:26px; padding:0 11px; border:1px solid var(--ekdp-line); border-radius:999px;\n  background:var(--ekdp-bg); color:inherit; font:inherit; font-size:12px; cursor:pointer;\n  font-variant-numeric:tabular-nums;\n}\n.ekd-sd-chip:hover{background:var(--ekdp-hover);}\n.ekd-sd-chip[aria-pressed="true"]{\n  border-color:var(--ekdp-accent); background:color-mix(in srgb, var(--ekdp-accent) 14%, transparent);\n  color:var(--ekdp-accent); font-weight:600;\n}\n.ekd-sd-seg{\n  display:inline-flex; gap:2px; padding:2px; border-radius:999px; background:var(--ekdp-bg-secondary);\n  width:fit-content;\n}\n.ekd-sd-seg button{\n  height:26px; padding:0 12px; border:0; border-radius:999px; background:transparent; color:inherit;\n  font:inherit; font-size:12.5px; cursor:pointer;\n}\n.ekd-sd-seg button[aria-pressed="true"]{background:var(--ekdp-bg); font-weight:600; box-shadow:0 0 0 1px var(--ekdp-line);}\n.ekd-sd-sched-card{\n  display:flex; flex-direction:column; gap:12px; padding:13px 14px; border:1px solid var(--ekdp-line);\n  border-radius:10px; background:color-mix(in srgb, var(--ekdp-bg-secondary) 70%, transparent);\n}\n.ekd-sd-preview{\n  display:flex; align-items:flex-start; gap:8px; padding:9px 11px; border-radius:8px;\n  border:1px solid color-mix(in srgb, var(--ekdp-accent) 30%, var(--ekdp-line));\n  background:color-mix(in srgb, var(--ekdp-accent) 14%, transparent); color:var(--ekdp-text); font-size:12.5px;\n  font-weight:500; line-height:1.45; font-variant-numeric:tabular-nums;\n}\n.ekd-sd-preview svg{flex:none; margin-top:2px; color:var(--ekdp-accent);}\n.ekd-sd-freq-seg{\n  display:flex; flex-wrap:wrap; gap:4px; padding:3px; border-radius:9px; background:var(--ekdp-bg-secondary);\n  border:1px solid var(--ekdp-line);\n}\n.ekd-sd-freq-btn{\n  flex:1 1 auto; min-width:72px; height:29px; padding:0 10px; border:0; border-radius:6px;\n  background:transparent; color:var(--ekdp-text-muted); font:inherit; font-size:12.5px; cursor:pointer;\n  white-space:nowrap;\n}\n.ekd-sd-freq-btn:hover{color:var(--ekdp-text);}\n.ekd-sd-freq-btn[aria-pressed="true"]{\n  background:var(--ekdp-bg); color:var(--ekdp-text); font-weight:600;\n  box-shadow:0 1px 2px rgba(0,0,0,.08),0 0 0 1px var(--ekdp-line);\n}\n.ekd-sd-subblock{display:flex; flex-direction:column; gap:7px;}\n.ekd-sd-sublabel{font-size:12px; font-weight:600; color:var(--ekdp-text);}\n.ekd-sd-time-row{display:flex; align-items:center; flex-wrap:wrap; gap:8px;}\n.ekd-sd-time-picker{\n  display:inline-flex; align-items:center; gap:2px; padding:2px 6px; border:1px solid var(--ekdp-line);\n  border-radius:8px; background:var(--ekdp-bg);\n}\n.ekd-sd-time-seg{\n  width:58px; height:28px; padding:0 4px; border:0; border-radius:5px; background:transparent;\n  color:var(--ekdp-text); font:inherit; font-size:13px; font-weight:500; font-variant-numeric:tabular-nums;\n  text-align:center; cursor:pointer;\n}\n.ekd-sd-time-colon{font-weight:600; color:var(--ekdp-text-muted); font-variant-numeric:tabular-nums; user-select:none;}\n.ekd-sd-day-row{display:flex; align-items:center; flex-wrap:wrap; gap:8px;}\n.ekd-sd-days{display:inline-flex; align-items:center; gap:5px; flex-wrap:wrap;}\n.ekd-sd-day-btn{\n  width:31px; height:31px; padding:0; border:1px solid var(--ekdp-line); border-radius:999px;\n  background:var(--ekdp-bg); color:var(--ekdp-text); font:inherit; font-size:12px; font-weight:500;\n  cursor:pointer; display:inline-flex; align-items:center; justify-content:center;\n}\n.ekd-sd-day-btn:hover{background:var(--ekdp-hover);}\n.ekd-sd-day-btn[aria-pressed="true"]{\n  border-color:var(--ekdp-accent); background:var(--ekdp-accent); color:var(--color-text-on-accent,#fff);\n  font-weight:600;\n}\n.ekd-sd-times-list{display:flex; flex-wrap:wrap; gap:6px;}\n.ekd-sd-time-tag{\n  display:inline-flex; align-items:center; gap:5px; height:27px; padding:0 6px 0 10px;\n  border:1px solid color-mix(in srgb, var(--ekdp-accent) 32%, var(--ekdp-line)); border-radius:999px;\n  background:var(--ekdp-bg); font-size:12.5px; font-weight:500; font-variant-numeric:tabular-nums;\n}\n.ekd-sd-time-remove{\n  width:18px; height:18px; padding:0; border:0; border-radius:999px; background:transparent;\n  color:var(--ekdp-text-muted); cursor:pointer; display:inline-flex; align-items:center; justify-content:center;\n  font-size:13px; line-height:1;\n}\n.ekd-sd-time-remove:hover{background:var(--ekdp-hover); color:var(--ekdp-danger);}\n.ekd-sd-validity{display:flex; flex-direction:column; gap:8px; padding-top:10px; border-top:1px solid var(--ekdp-line);}\n.ekd-sd-date-wrap{display:flex; align-items:center; gap:6px;}\n.ekd-sd-date-wrap .ekd-sd-input{flex:1 1 auto; min-width:0;}\n.ekd-sd-mini-btn{\n  height:26px; padding:0 9px; border:1px solid var(--ekdp-line); border-radius:6px; background:var(--ekdp-bg);\n  color:var(--ekdp-text-muted); font:inherit; font-size:11.5px; cursor:pointer; white-space:nowrap; flex:none;\n}\n.ekd-sd-mini-btn:hover{background:var(--ekdp-hover); color:var(--ekdp-text);}\n.ekd-sd-error{\n  padding:8px 10px; border-radius:7px; background:color-mix(in srgb, var(--ekdp-danger) 12%, transparent);\n  color:var(--ekdp-danger); font-size:12.5px;\n}\n.ekd-sd-var-bar{display:flex; align-items:center; flex-wrap:wrap; gap:6px;}\n.ekd-sd-var-preview{\n  padding:8px 10px; border:1px solid var(--ekdp-line); border-radius:7px; background:var(--ekdp-bg-secondary);\n  font-size:12px; line-height:1.5; color:var(--ekdp-text); white-space:pre-wrap; word-break:break-word;\n  max-height:110px; overflow-y:auto;\n}\n.ekd-sd-var-preview.empty{color:var(--ekdp-text-muted);}\n.ekd-sd-warn{\n  display:flex; flex-direction:column; gap:6px; padding:9px 11px;\n  border:1px solid color-mix(in srgb, var(--ekdp-warning) 45%, transparent); border-radius:8px;\n  background:color-mix(in srgb, var(--ekdp-warning) 12%, transparent); color:var(--ekdp-text); font-size:12px;\n  line-height:1.5;\n}\n.ekd-sd-warn-sample{\n  margin:0; padding:6px 8px; border-radius:6px; background:color-mix(in srgb, var(--ekdp-bg) 70%, transparent);\n  font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:11px; white-space:pre-wrap;\n  color:var(--ekdp-text-muted);\n}\n.ekd-sd-ok-hint{font-size:12px; color:var(--ekdp-success); margin:0;}\n.ekd-sd-check{\n  display:inline-flex; align-items:flex-start; gap:7px; font-size:12.5px; line-height:1.45;\n  color:var(--ekdp-text); cursor:pointer;\n}\n.ekd-sd-check input{margin-top:2px; flex:none;}\n.ekd-sd-foot{\n  display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:12px 20px 16px;\n  border-top:1px solid var(--ekdp-line);\n}\n.ekd-sd-foot-note{margin-right:auto; font-size:11.5px; color:var(--ekdp-text-muted);}\n.ekd-sd-btn{\n  height:30px; padding:0 14px; border:1px solid var(--ekdp-line); border-radius:6px; background:transparent;\n  color:inherit; font:inherit; font-size:12.5px; cursor:pointer; white-space:nowrap;\n}\n.ekd-sd-btn:hover:not([disabled]){background:var(--ekdp-hover);}\n.ekd-sd-btn[disabled]{opacity:.5; cursor:not-allowed;}\n.ekd-sd-btn.primary{\n  border-color:transparent; background:var(--ekdp-accent); color:var(--color-text-on-accent,#fff);\n  font-weight:600;\n}\n';
+var dialog_default = '.ekd-sched-dialog{\n  position:fixed; z-index:9999; -webkit-app-region:no-drag; width:min(660px,calc(100vw - 36px));\n  max-height:min(860px,calc(100vh - 48px)); padding:0; border:1px solid var(--ekdp-line); border-radius:12px;\n  background:var(--ekdp-bg); color:var(--ekdp-text); font:13.5px/1.5 var(--ekdp-font-ui);\n  box-shadow:0 24px 64px rgba(0,0,0,.32);\n}\n.ekd-sched-dialog::backdrop{background:rgba(0,0,0,.44);}\n.ekd-sched-dialog button,.ekd-sched-dialog input,.ekd-sched-dialog select,.ekd-sched-dialog textarea{\n  -webkit-app-region:no-drag; position:relative; z-index:1;\n}\n.ekd-sd-head{\n  display:flex; align-items:flex-start; gap:12px; padding:16px 20px 12px;\n  border-bottom:1px solid var(--ekdp-line);\n}\n.ekd-sd-head h2{margin:0; font-size:16px; font-weight:600;}\n.ekd-sd-head p{margin:3px 0 0; font-size:12px; color:var(--ekdp-text-muted);}\n.ekd-sd-close{\n  margin-left:auto; flex:none; width:28px; height:28px; border:0; border-radius:6px; background:transparent;\n  color:inherit; cursor:pointer; display:inline-flex; align-items:center; justify-content:center;\n}\n.ekd-sd-close:hover{background:var(--ekdp-hover);}\n.ekd-sd-body{display:flex; flex-direction:column; gap:14px; padding:16px 20px; overflow-y:auto; max-height:min(68vh,620px);}\n.ekd-sd-field{display:flex; flex-direction:column; gap:5px;}\n.ekd-sd-label{display:flex; align-items:baseline; justify-content:space-between; gap:8px; font-size:12.5px;}\n.ekd-sd-label strong{font-weight:600;}\n.ekd-sd-hint{font-size:12px; color:var(--ekdp-text-muted); margin:0; line-height:1.45;}\n.ekd-sd-input,.ekd-sd-select,.ekd-sd-textarea{\n  width:100%; min-width:0; padding:7px 12px; border:1px solid var(--color-line-strong,var(--ekdp-border)); border-radius:var(--ekdp-radius-md); background:transparent;\n  color:var(--ekdp-text); font:inherit;\n}\n.ekd-sd-textarea{min-height:84px; resize:vertical; line-height:1.5;}\n.ekd-sd-row{display:flex; flex-wrap:wrap; gap:8px; align-items:center;}\n.ekd-sd-grid2{display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px;}\n.ekd-sd-path-row{display:flex; align-items:center; gap:8px;}\n.ekd-sd-path-row .ekd-sd-input{flex:1 1 auto; min-width:0;}\n.ekd-sd-pick-btn{\n  display:inline-flex; align-items:center; gap:6px; height:34px; padding:0 12px;\n  border:1px solid var(--ekdp-line); border-radius:7px; background:var(--ekdp-bg-secondary);\n  color:var(--ekdp-text); font:inherit; font-size:12.5px; font-weight:500; cursor:pointer; white-space:nowrap;\n  flex:none;\n}\n.ekd-sd-pick-btn:hover:not([disabled]){background:var(--ekdp-hover);}\n.ekd-sd-pick-btn[disabled]{opacity:.55; cursor:not-allowed;}\n.ekd-sd-chips{display:flex; flex-wrap:wrap; gap:6px;}\n.ekd-sd-chip{\n  height:26px; padding:0 11px; border:1px solid var(--ekdp-line); border-radius:999px;\n  background:var(--ekdp-bg); color:inherit; font:inherit; font-size:12px; cursor:pointer;\n  font-variant-numeric:tabular-nums;\n}\n.ekd-sd-chip:hover{background:var(--ekdp-hover);}\n.ekd-sd-chip[aria-pressed="true"]{\n  border-color:var(--ekdp-accent); background:color-mix(in srgb, var(--ekdp-accent) 14%, transparent);\n  color:var(--ekdp-accent); font-weight:600;\n}\n.ekd-sd-seg{\n  display:inline-flex; gap:2px; padding:2px; border:1px solid var(--ekdp-line); border-radius:var(--ekdp-radius-md); background:var(--ekdp-bg);\n  width:fit-content;\n}\n.ekd-sd-seg button{\n  min-height:23px; padding:5px 12px; border:0; border-radius:var(--ekdp-radius-sm); background:transparent; color:var(--ekdp-text-muted);\n  font:500 var(--ekdp-text-sm)/1 var(--ekdp-font-ui); cursor:pointer;\n}\n.ekd-sd-seg button[aria-pressed="true"]{background:var(--color-surface-raised,var(--ekdp-active)); color:var(--ekdp-text);}\n.ekd-sd-sched-card{\n  display:flex; flex-direction:column; gap:12px; padding:14px 16px;\n  border-radius:var(--radius-xl,16px); background:var(--color-surface,var(--ekdp-bg-secondary));\n}\n.ekd-sd-preview{\n  display:flex; align-items:flex-start; gap:8px; padding:9px 11px; border-radius:8px;\n  border:1px solid color-mix(in srgb, var(--ekdp-accent) 30%, var(--ekdp-line));\n  background:color-mix(in srgb, var(--ekdp-accent) 14%, transparent); color:var(--ekdp-text); font-size:12.5px;\n  font-weight:500; line-height:1.45; font-variant-numeric:tabular-nums;\n}\n.ekd-sd-preview svg{flex:none; margin-top:2px; color:var(--ekdp-accent);}\n.ekd-sd-freq-seg{\n  display:flex; flex-wrap:wrap; gap:2px; padding:2px; border-radius:var(--ekdp-radius-md); background:var(--ekdp-bg);\n  border:1px solid var(--ekdp-line);\n}\n.ekd-sd-freq-btn{\n  flex:1 1 auto; min-width:72px; min-height:23px; padding:5px 12px; border:0; border-radius:var(--ekdp-radius-sm);\n  background:transparent; color:var(--ekdp-text-muted); font:500 var(--ekdp-text-sm)/1 var(--ekdp-font-ui); cursor:pointer;\n  white-space:nowrap;\n}\n.ekd-sd-freq-btn:hover{color:var(--ekdp-text);}\n.ekd-sd-freq-btn[aria-pressed="true"]{\n  background:var(--color-surface-raised,var(--ekdp-active)); color:var(--ekdp-text);\n}\n.ekd-sd-subblock{display:flex; flex-direction:column; gap:7px;}\n.ekd-sd-sublabel{font-size:12px; font-weight:600; color:var(--ekdp-text);}\n.ekd-sd-time-row{display:flex; align-items:center; flex-wrap:wrap; gap:8px;}\n.ekd-sd-time-picker{\n  display:inline-flex; align-items:center; gap:2px; padding:2px 6px; border:1px solid var(--ekdp-line);\n  border-radius:8px; background:var(--ekdp-bg);\n}\n.ekd-sd-time-seg{\n  width:58px; height:28px; padding:0 4px; border:0; border-radius:5px; background:transparent;\n  color:var(--ekdp-text); font:inherit; font-size:13px; font-weight:500; font-variant-numeric:tabular-nums;\n  text-align:center; cursor:pointer;\n}\n.ekd-sd-time-colon{font-weight:600; color:var(--ekdp-text-muted); font-variant-numeric:tabular-nums; user-select:none;}\n.ekd-sd-day-row{display:flex; align-items:center; flex-wrap:wrap; gap:8px;}\n.ekd-sd-days{display:inline-flex; align-items:center; gap:5px; flex-wrap:wrap;}\n.ekd-sd-day-btn{\n  width:31px; height:31px; padding:0; border:1px solid var(--ekdp-line); border-radius:999px;\n  background:var(--ekdp-bg); color:var(--ekdp-text); font:inherit; font-size:12px; font-weight:500;\n  cursor:pointer; display:inline-flex; align-items:center; justify-content:center;\n}\n.ekd-sd-day-btn:hover{background:var(--ekdp-hover);}\n.ekd-sd-day-btn[aria-pressed="true"]{\n  border-color:var(--ekdp-accent); background:var(--ekdp-accent); color:var(--color-text-on-accent,#fff);\n  font-weight:600;\n}\n.ekd-sd-times-list{display:flex; flex-wrap:wrap; gap:6px;}\n.ekd-sd-time-tag{\n  display:inline-flex; align-items:center; gap:5px; height:27px; padding:0 6px 0 10px;\n  border:1px solid color-mix(in srgb, var(--ekdp-accent) 32%, var(--ekdp-line)); border-radius:999px;\n  background:var(--ekdp-bg); font-size:12.5px; font-weight:500; font-variant-numeric:tabular-nums;\n}\n.ekd-sd-time-remove{\n  width:18px; height:18px; padding:0; border:0; border-radius:999px; background:transparent;\n  color:var(--ekdp-text-muted); cursor:pointer; display:inline-flex; align-items:center; justify-content:center;\n  font-size:13px; line-height:1;\n}\n.ekd-sd-time-remove:hover{background:var(--ekdp-hover); color:var(--ekdp-danger);}\n.ekd-sd-validity{display:flex; flex-direction:column; gap:8px; padding-top:10px; border-top:1px solid var(--ekdp-line);}\n.ekd-sd-date-wrap{display:flex; align-items:center; gap:6px;}\n.ekd-sd-date-wrap .ekd-sd-input{flex:1 1 auto; min-width:0;}\n.ekd-sd-mini-btn{\n  height:26px; padding:0 9px; border:1px solid var(--ekdp-line); border-radius:6px; background:var(--ekdp-bg);\n  color:var(--ekdp-text-muted); font:inherit; font-size:11.5px; cursor:pointer; white-space:nowrap; flex:none;\n}\n.ekd-sd-mini-btn:hover{background:var(--ekdp-hover); color:var(--ekdp-text);}\n.ekd-sd-error{\n  padding:8px 10px; border-radius:7px; background:color-mix(in srgb, var(--ekdp-danger) 12%, transparent);\n  color:var(--ekdp-danger); font-size:12.5px;\n}\n.ekd-sd-var-bar{display:flex; align-items:center; flex-wrap:wrap; gap:6px;}\n.ekd-sd-var-preview{\n  padding:8px 10px; border:1px solid var(--ekdp-line); border-radius:7px; background:var(--ekdp-bg-secondary);\n  font-size:12px; line-height:1.5; color:var(--ekdp-text); white-space:pre-wrap; word-break:break-word;\n  max-height:110px; overflow-y:auto;\n}\n.ekd-sd-var-preview.empty{color:var(--ekdp-text-muted);}\n.ekd-sd-warn{\n  display:flex; flex-direction:column; gap:6px; padding:9px 11px;\n  border:1px solid color-mix(in srgb, var(--ekdp-warning) 45%, transparent); border-radius:8px;\n  background:color-mix(in srgb, var(--ekdp-warning) 12%, transparent); color:var(--ekdp-text); font-size:12px;\n  line-height:1.5;\n}\n.ekd-sd-warn-sample{\n  margin:0; padding:6px 8px; border-radius:6px; background:color-mix(in srgb, var(--ekdp-bg) 70%, transparent);\n  font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:11px; white-space:pre-wrap;\n  color:var(--ekdp-text-muted);\n}\n.ekd-sd-ok-hint{font-size:12px; color:var(--ekdp-success); margin:0;}\n.ekd-sd-check{\n  display:inline-flex; align-items:flex-start; gap:7px; font-size:12.5px; line-height:1.45;\n  color:var(--ekdp-text); cursor:pointer;\n}\n.ekd-sd-check input{margin-top:2px; flex:none;}\n.ekd-sched-dialog label:has(> .ekdp-p-switch){display:flex; align-items:center; justify-content:space-between; gap:12px; font-size:var(--ekdp-text-sm); cursor:pointer;}\n.ekd-sched-dialog label > .ekdp-p-switch{order:1;}\n.ekd-sd-foot{\n  display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:12px 20px 16px;\n  border-top:1px solid var(--ekdp-line);\n}\n.ekd-sd-foot-note{margin-right:auto; font-size:11.5px; color:var(--ekdp-text-muted);}\n.ekd-sd-btn{\n  height:32px; padding:0 10px; border:1px solid transparent; border-radius:var(--radius-button,10px); background:var(--ekdp-hover);\n  color:inherit; font:inherit; font-size:12.5px; cursor:pointer; white-space:nowrap;\n}\n.ekd-sd-btn:not(.primary):hover:not([disabled]){background:var(--ekdp-active);}\n.ekd-sd-btn[disabled]{opacity:.5; cursor:not-allowed;}\n.ekd-sd-btn.primary{\n  border-color:transparent; background:var(--ekdp-accent); color:var(--color-text-on-accent,#fff);\n  font-weight:600;\n}\n';
 
 // plugins/scheduler-src/src/services/workspace.js
 var GIT_CHECK_TIMEOUT_MS = 6500;
@@ -596,7 +607,7 @@ function observeTheme(ctx, root, applyScheme = () => {
 }
 
 // plugins/scheduler-src/src/styles/scheduler.css
-var scheduler_default = ':host{\n  display:flex; flex-direction:column; flex:1 1 auto; min-width:0; min-height:0; height:100%;\n  color:var(--ekdp-text); font:13.5px/1.5 var(--ekdp-font-ui);\n}\n*{box-sizing:border-box;}\n.sched-shell{\n  display:flex; flex-direction:column; flex:1 1 auto; min-height:0; background:var(--ekdp-bg);\n  -webkit-app-region:no-drag; position:relative; z-index:1;\n}\nbutton,input,select,textarea,.sched-tab{-webkit-app-region:no-drag; position:relative; z-index:1;}\n.sched-head{\n  display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px 16px;\n  padding:14px 20px 12px; border-bottom:1px solid var(--ekdp-line); background:var(--ekdp-bg);\n  -webkit-app-region:no-drag; position:relative; z-index:1;\n}\n.sched-head-main{display:flex; flex-direction:column; gap:2px; min-width:0; flex:1 1 220px;}\n.sched-head-title-row{display:flex; align-items:center; gap:8px; flex-wrap:wrap; min-width:0;}\n.sched-title{margin:0; font-size:16px; font-weight:600; letter-spacing:-0.01em;}\n.sched-subtitle{margin:0; font-size:12px; color:var(--ekdp-text-muted); line-height:1.45;}\n.sched-head-actions{\n  margin-left:auto; display:flex; align-items:center; gap:8px; flex-wrap:wrap; flex-shrink:0;\n  -webkit-app-region:no-drag; position:relative; z-index:1;\n}\n.sched-shell.compact .sched-head{padding:12px 14px 10px; gap:8px 10px;}\n.sched-shell.compact .sched-title{font-size:14.5px;}\n.sched-shell.compact .sched-tabs{padding:8px 14px 0;}\n.sched-shell.compact .sched-banner{margin:10px 14px 0;}\n.sched-shell.compact .sched-body{padding:12px 14px 18px;}\n.sched-tabs{display:flex; align-items:center; gap:6px; padding:8px 20px 0; border-bottom:1px solid var(--ekdp-line);}\n.sched-tab{\n  position:relative; z-index:1; -webkit-app-region:no-drag; display:inline-flex; align-items:center; gap:6px;\n  padding:7px 12px 9px; border:0; border-bottom:2px solid transparent; background:transparent;\n  color:var(--ekdp-text-muted); font:inherit; font-size:13px; cursor:pointer;\n}\n.sched-tab:hover{color:var(--ekdp-text);}\n.sched-tab[aria-selected="true"]{color:var(--ekdp-text); font-weight:600; border-bottom-color:var(--ekdp-accent);}\n.sched-badge{\n  display:inline-flex; align-items:center; justify-content:center; min-width:18px; height:18px; padding:0 5px;\n  border-radius:999px; background:var(--ekdp-bg-secondary); color:var(--ekdp-text-muted); font-size:11px;\n  font-variant-numeric:tabular-nums;\n}\n.sched-badge.unread{background:var(--ekdp-accent); color:var(--color-text-on-accent, #fff);}\n.sched-banner{\n  margin:10px 20px 0; padding:9px 12px; border-radius:8px; border:1px solid var(--ekdp-line);\n  background:var(--ekdp-bg-secondary); font-size:12.5px; line-height:1.5; color:var(--ekdp-text-muted);\n}\n.sched-banner.warn{\n  border-color:color-mix(in srgb, var(--ekdp-warning) 42%, transparent);\n  background:color-mix(in srgb, var(--ekdp-warning) 12%, transparent); color:var(--ekdp-text);\n}\n.sched-banner.error{\n  border-color:color-mix(in srgb, var(--ekdp-danger) 42%, transparent);\n  background:color-mix(in srgb, var(--ekdp-danger) 12%, transparent); color:var(--ekdp-danger);\n}\n.sched-body{\n  flex:1 1 auto; min-height:0; overflow-y:auto; padding:14px 20px 20px; display:flex; flex-direction:column;\n  gap:10px;\n}\n.sched-toolbar{display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; padding-bottom:6px;}\n.sched-card{\n  display:flex; flex-direction:column; gap:8px; padding:12px 14px; border:1px solid var(--ekdp-line);\n  border-radius:10px; background:var(--ekdp-bg-secondary);\n}\n.sched-card.unread{border-color:var(--ekdp-accent);}\n.sched-card-top{display:flex; align-items:center; gap:8px; min-width:0; flex-wrap:wrap;}\n.sched-card-title{\n  font-weight:600; font-size:13.5px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;\n}\n.sched-pill{\n  display:inline-flex; align-items:center; gap:4px; height:20px; padding:0 7px; border-radius:999px;\n  font-size:11px; background:var(--ekdp-bg-secondary); color:var(--ekdp-text-muted); flex:none;\n}\n.sched-pill.ok{background:color-mix(in srgb, var(--ekdp-success) 15%, transparent); color:var(--ekdp-success);}\n.sched-pill.warn{background:color-mix(in srgb, var(--ekdp-warning) 16%, transparent); color:var(--ekdp-warning);}\n.sched-pill.danger{background:color-mix(in srgb, var(--ekdp-danger) 16%, transparent); color:var(--ekdp-danger);}\n.sched-pill.accent{background:color-mix(in srgb, var(--ekdp-accent) 14%, transparent); color:var(--ekdp-accent);}\n.sched-meta{display:flex; flex-direction:column; gap:3px; font-size:12px; color:var(--ekdp-text-muted);}\n.sched-meta strong{color:var(--ekdp-text); font-weight:500;}\n.sched-actions{display:flex; align-items:center; gap:6px; flex-wrap:wrap; padding-top:2px;}\n.sched-btn{\n  display:inline-flex; align-items:center; justify-content:center; gap:5px; height:30px; padding:0 11px;\n  border:1px solid var(--ekdp-line); border-radius:7px; background:transparent; color:var(--ekdp-text);\n  font:inherit; font-size:12.5px; font-weight:500; white-space:nowrap; flex-shrink:0; cursor:pointer;\n}\n.sched-shell.compact .sched-btn{height:27px; padding:0 9px; font-size:12px;}\n.sched-btn:hover:not([disabled]){background:var(--ekdp-hover);}\n.sched-btn[disabled]{opacity:.48; cursor:not-allowed;}\n.sched-btn.primary{\n  border-color:transparent; background:var(--ekdp-accent); color:var(--color-text-on-accent, #fff);\n  font-weight:600;\n}\n.sched-btn.primary:hover:not([disabled]){filter:brightness(1.06);}\n.sched-btn.danger{color:var(--ekdp-danger);}\n.sched-btn.quiet{border-color:transparent; background:var(--ekdp-bg-secondary); color:var(--ekdp-text-muted);}\n.sched-btn.quiet:hover:not([disabled]){background:var(--ekdp-hover); color:var(--ekdp-text);}\n.sched-select,.sched-input{\n  height:30px; padding:0 9px; border:1px solid var(--ekdp-line); border-radius:7px; background:var(--ekdp-bg);\n  color:var(--ekdp-text); font:inherit; font-size:12.5px;\n}\n.sched-empty{\n  padding:24px 16px; border:1px dashed var(--ekdp-line); border-radius:10px; text-align:center; display:flex;\n  flex-direction:column; align-items:center; gap:10px; color:var(--ekdp-text-muted);\n}\n.sched-empty p{margin:0; font-size:12.5px; max-width:360px; line-height:1.55;}\n.sched-tpl-row{display:flex; flex-wrap:wrap; gap:6px; justify-content:center;}\n.sched-unread-dot{width:7px; height:7px; border-radius:50%; background:var(--ekdp-accent); flex:none;}\n.sched-check{display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--ekdp-text-muted); cursor:pointer;}\n.sched-switch{\n  margin-left:auto; display:inline-flex; align-items:center; gap:5px; padding:3px 9px; border-radius:999px;\n  border:1px solid var(--ekdp-line); background:transparent; color:inherit; font:inherit; font-size:11.5px;\n  cursor:pointer;\n}\n.sched-switch[aria-pressed="true"]{\n  border-color:var(--ekdp-accent); background:color-mix(in srgb, var(--ekdp-accent) 14%, transparent);\n}\n.sched-banner-row{display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;}\n.sched-info-strip{\n  margin:10px 20px 0; padding:8px 12px; border-radius:8px; border:1px solid var(--ekdp-line);\n  background:var(--ekdp-bg-secondary); display:flex; align-items:center; justify-content:space-between;\n  gap:10px; flex-wrap:wrap; font-size:12px; line-height:1.5; color:var(--ekdp-text-muted);\n}\n.sched-shell.compact .sched-info-strip{margin:10px 14px 0;}\n.sched-link-btn{\n  border:0; padding:0; background:transparent; color:var(--ekdp-accent); font:inherit; font-size:12px;\n  font-weight:500; cursor:pointer; white-space:nowrap;\n}\n.sched-link-btn:hover{text-decoration:underline;}\n.sched-guardrails-bar{\n  display:flex; align-items:center; justify-content:space-between; gap:10px 14px; flex-wrap:wrap;\n  padding:9px 12px; border:1px solid var(--ekdp-line); border-radius:10px; background:var(--ekdp-bg-secondary);\n  font-size:12px; color:var(--ekdp-text-muted);\n}\n.sched-guardrails-group{display:flex; align-items:center; gap:8px 14px; flex-wrap:wrap;}\n.sched-guardrail-item{display:inline-flex; align-items:center; gap:6px;}\n.sched-guardrail-item input{width:64px; height:27px; padding:0 7px; font-variant-numeric:tabular-nums;}\n.sched-card.highlighted{\n  border-color:var(--ekdp-accent); box-shadow:0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 14%, transparent);\n}\n.sched-meta-warn{color:var(--ekdp-warning); font-weight:500;}\n\n.sched-guardrails-title{color:var(--ekdp-text);font-weight:600;}\n.sched-prefs-notice{color:var(--ekdp-success);}\n';
+var scheduler_default = ':host{\n  display:flex; flex-direction:column; flex:1 1 auto; min-width:0; min-height:0; height:100%;\n  color:var(--ekdp-text); font:13.5px/1.5 var(--ekdp-font-ui);\n}\n*{box-sizing:border-box;}\n.sched-shell{\n  display:flex; flex-direction:column; flex:1 1 auto; min-height:0; background:var(--ekdp-bg);\n  -webkit-app-region:no-drag; position:relative; z-index:1;\n}\nbutton,input,select,textarea,.sched-tab{-webkit-app-region:no-drag; position:relative; z-index:1;}\n.sched-head{\n  display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px 16px;\n  padding:14px 20px 12px; border-bottom:1px solid var(--ekdp-line); background:var(--ekdp-bg);\n  -webkit-app-region:no-drag; position:relative; z-index:1;\n}\n.sched-head-main{display:flex; flex-direction:column; gap:2px; min-width:0; flex:1 1 220px;}\n.sched-head-title-row{display:flex; align-items:center; gap:8px; flex-wrap:wrap; min-width:0;}\n.sched-title{margin:0; font-size:16px; font-weight:600; letter-spacing:-0.01em;}\n.sched-subtitle{margin:0; font-size:12px; color:var(--ekdp-text-muted); line-height:1.45;}\n.sched-head-actions{\n  margin-left:auto; display:flex; align-items:center; gap:8px; flex-wrap:wrap; flex-shrink:0;\n  -webkit-app-region:no-drag; position:relative; z-index:1;\n}\n.sched-shell.compact .sched-head{padding:12px 14px 10px; gap:8px 10px;}\n.sched-shell.compact .sched-title{font-size:14.5px;}\n.sched-shell.compact .sched-tabs{padding:8px 14px 0;}\n.sched-shell.compact .sched-banner{margin:10px 14px 0;}\n.sched-shell.compact .sched-body{padding:12px 14px 18px;}\n.sched-tabs{display:flex; align-items:center; gap:6px; padding:8px 20px 0; border-bottom:1px solid var(--ekdp-line);}\n.sched-tab{\n  position:relative; z-index:1; -webkit-app-region:no-drag; display:inline-flex; align-items:center; gap:6px;\n  padding:7px 12px 9px; border:0; border-bottom:2px solid transparent; background:transparent;\n  color:var(--ekdp-text-muted); font:inherit; font-size:13px; cursor:pointer;\n}\n.sched-tab:hover{color:var(--ekdp-text);}\n.sched-tab[aria-selected="true"]{color:var(--ekdp-text); font-weight:600; border-bottom-color:var(--ekdp-accent);}\n.sched-badge{\n  display:inline-flex; align-items:center; justify-content:center; min-width:18px; height:18px; padding:0 5px;\n  border-radius:999px; background:var(--ekdp-bg-secondary); color:var(--ekdp-text-muted); font-size:11px;\n  font-variant-numeric:tabular-nums;\n}\n.sched-badge.unread{background:var(--ekdp-accent); color:var(--color-text-on-accent, #fff);}\n.sched-banner{\n  margin:10px 20px 0; padding:9px 12px; border-radius:8px; border:1px solid var(--ekdp-line);\n  background:var(--ekdp-bg-secondary); font-size:12.5px; line-height:1.5; color:var(--ekdp-text-muted);\n}\n.sched-banner.warn{\n  border-color:color-mix(in srgb, var(--ekdp-warning) 42%, transparent);\n  background:color-mix(in srgb, var(--ekdp-warning) 12%, transparent); color:var(--ekdp-text);\n}\n.sched-banner.error{\n  border-color:color-mix(in srgb, var(--ekdp-danger) 42%, transparent);\n  background:color-mix(in srgb, var(--ekdp-danger) 12%, transparent); color:var(--ekdp-danger);\n}\n.sched-body{\n  flex:1 1 auto; min-height:0; overflow-y:auto; padding:14px 20px 20px; display:flex; flex-direction:column;\n  gap:10px;\n}\n.sched-toolbar{display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; padding-bottom:6px;}\n.sched-card{\n  display:flex; flex-direction:column; gap:8px; padding:12px 14px; border:1px solid var(--ekdp-line);\n  border-radius:10px; background:var(--ekdp-bg-secondary);\n}\n.sched-card.unread{border-color:var(--ekdp-accent);}\n.sched-card-top{display:flex; align-items:center; gap:8px; min-width:0; flex-wrap:wrap;}\n.sched-card-title{\n  font-weight:600; font-size:13.5px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;\n}\n.sched-pill{\n  display:inline-flex; align-items:center; gap:4px; height:20px; padding:0 7px; border-radius:999px;\n  font-size:11px; background:var(--ekdp-bg-secondary); color:var(--ekdp-text-muted); flex:none;\n}\n.sched-pill.ok{background:color-mix(in srgb, var(--ekdp-success) 15%, transparent); color:var(--ekdp-success);}\n.sched-pill.warn{background:color-mix(in srgb, var(--ekdp-warning) 16%, transparent); color:var(--ekdp-warning);}\n.sched-pill.danger{background:color-mix(in srgb, var(--ekdp-danger) 16%, transparent); color:var(--ekdp-danger);}\n.sched-pill.accent{background:color-mix(in srgb, var(--ekdp-accent) 14%, transparent); color:var(--ekdp-accent);}\n.sched-meta{display:flex; flex-direction:column; gap:3px; font-size:12px; color:var(--ekdp-text-muted);}\n.sched-meta strong{color:var(--ekdp-text); font-weight:500;}\n.sched-actions{display:flex; align-items:center; gap:6px; flex-wrap:wrap; padding-top:2px;}\n.sched-btn{\n  display:inline-flex; align-items:center; justify-content:center; gap:5px; height:32px; padding:0 10px;\n  border:1px solid transparent; border-radius:var(--radius-button,10px); background:var(--ekdp-hover); color:var(--ekdp-text);\n  font:inherit; font-size:12.5px; font-weight:500; white-space:nowrap; flex-shrink:0; cursor:pointer;\n}\n.sched-shell.compact .sched-btn{height:27px; padding:0 9px; font-size:12px;}\n.sched-btn:not(.primary):hover:not([disabled]){background:var(--ekdp-active);}\n.sched-btn[disabled]{opacity:.48; cursor:not-allowed;}\n.sched-btn.primary{\n  border-color:transparent; background:var(--ekdp-accent); color:var(--color-text-on-accent, #fff);\n  font-weight:600;\n}\n.sched-btn.primary:hover:not([disabled]){filter:brightness(1.06);}\n.sched-btn.danger{color:var(--ekdp-danger);}\n.sched-btn.quiet{border-color:transparent; background:var(--ekdp-bg-secondary); color:var(--ekdp-text-muted);}\n.sched-btn.quiet:hover:not([disabled]){background:var(--ekdp-hover); color:var(--ekdp-text);}\n.sched-select,.sched-input{\n  height:32px; padding:0 10px; border:1px solid var(--color-line-strong,var(--ekdp-border)); border-radius:var(--ekdp-radius-md); background:transparent;\n  color:var(--ekdp-text); font:inherit; font-size:12.5px;\n}\n.sched-empty{\n  padding:24px 16px; border:1px dashed var(--ekdp-line); border-radius:10px; text-align:center; display:flex;\n  flex-direction:column; align-items:center; gap:10px; color:var(--ekdp-text-muted);\n}\n.sched-empty p{margin:0; font-size:12.5px; max-width:360px; line-height:1.55;}\n.sched-tpl-row{display:flex; flex-wrap:wrap; gap:6px; justify-content:center;}\n.sched-unread-dot{width:7px; height:7px; border-radius:50%; background:var(--ekdp-accent); flex:none;}\ninput.ekdp-p-switch[type="checkbox"] {\n  appearance:none; position:relative; flex:none; box-sizing:border-box; width:32px; height:18px;\n  min-width:32px; min-height:18px; margin:0; padding:0; border:0; border-radius:var(--radius-full,999px);\n  background:color-mix(in srgb,var(--ekdp-text) 17%,transparent); cursor:pointer; vertical-align:middle;\n}\ninput.ekdp-p-switch::after {\n  content:""; position:absolute; top:2px; left:2px; width:14px; height:14px; border-radius:50%;\n  background:#fff; box-shadow:var(--ekdp-shadow-sm);\n}\ninput.ekdp-p-switch:checked { background:var(--ekdp-accent) }\ninput.ekdp-p-switch:checked::after { transform:translateX(14px) }\ninput.ekdp-p-switch:focus-visible { outline:2px solid var(--ekdp-accent); outline-offset:2px }\ninput.ekdp-p-switch:disabled { opacity:.5; cursor:not-allowed }\n@media (prefers-reduced-motion:no-preference) {\n  input.ekdp-p-switch::after { transition:transform .14s ease }\n}\n@media (forced-colors:active) {\n  input.ekdp-p-switch[type="checkbox"] { appearance:auto }\n  input.ekdp-p-switch::after { content:none }\n}\n.sched-check > .ekdp-p-switch{order:1;}\n.sched-check{display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--ekdp-text-muted); cursor:pointer;}\n.sched-switch{\n  margin-left:auto; display:inline-flex; align-items:center; gap:5px; padding:3px 9px; border-radius:999px;\n  border:1px solid var(--ekdp-line); background:transparent; color:inherit; font:inherit; font-size:11.5px;\n  cursor:pointer;\n}\n.sched-switch[aria-pressed="true"]{\n  border-color:var(--ekdp-accent); background:color-mix(in srgb, var(--ekdp-accent) 14%, transparent);\n}\n.sched-banner-row{display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;}\n.sched-info-strip{\n  margin:10px 20px 0; padding:8px 12px; border-radius:8px; border:1px solid var(--ekdp-line);\n  background:var(--ekdp-bg-secondary); display:flex; align-items:center; justify-content:space-between;\n  gap:10px; flex-wrap:wrap; font-size:12px; line-height:1.5; color:var(--ekdp-text-muted);\n}\n.sched-shell.compact .sched-info-strip{margin:10px 14px 0;}\n.sched-link-btn{\n  border:0; padding:0; background:transparent; color:var(--ekdp-accent); font:inherit; font-size:12px;\n  font-weight:500; cursor:pointer; white-space:nowrap;\n}\n.sched-link-btn:hover{text-decoration:underline;}\n.sched-guardrails-bar{\n  display:flex; align-items:center; justify-content:space-between; gap:10px 14px; flex-wrap:wrap;\n  padding:9px 12px; border:1px solid var(--ekdp-line); border-radius:10px; background:var(--ekdp-bg-secondary);\n  font-size:12px; color:var(--ekdp-text-muted);\n}\n.sched-guardrails-group{display:flex; align-items:center; gap:8px 14px; flex-wrap:wrap;}\n.sched-guardrail-item{display:inline-flex; align-items:center; gap:6px;}\n.sched-guardrail-item input{width:64px; height:27px; padding:0 7px; font-variant-numeric:tabular-nums;}\n.sched-card.highlighted{\n  border-color:var(--ekdp-accent); box-shadow:0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 14%, transparent);\n}\n.sched-meta-warn{color:var(--ekdp-warning); font-weight:500;}\n\n.sched-guardrails-title{color:var(--ekdp-text);font-weight:600;}\n.sched-prefs-notice{color:var(--ekdp-success);}\n';
 
 // plugins/scheduler-src/src/ui/dom.js
 var FOLDER_ICON = "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z";
@@ -738,10 +749,28 @@ function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refreshMode
       }
       return String(draft.cwd || "").trim();
     }
+    function clearWorkspaceConfirmation() {
+      confirmedWorkspace = null;
+      draft.confirmDirtyYolo = false;
+    }
+    function currentConfirmationScope() {
+      return {
+        permissionMode: draft.permissionMode,
+        mode: draft.mode,
+        sessionId: draft.mode === "bound_session" ? draft.sessionId : "",
+        cwd: effectiveYoloCwd()
+      };
+    }
+    function isWorkspaceConfirmed(scope, status) {
+      if (!confirmedWorkspace || !requiresWorkspaceProtection(scope.permissionMode) || !status) return false;
+      return confirmedWorkspace.permissionMode === scope.permissionMode && confirmedWorkspace.mode === scope.mode && confirmedWorkspace.sessionId === scope.sessionId && confirmedWorkspace.cwd === scope.cwd && confirmedWorkspace.risk === workspaceRiskKey(status);
+    }
     function scheduleGitCheck(immediate = false) {
-      const cwd = effectiveYoloCwd();
-      if (confirmedWorkspace?.cwd !== cwd) confirmedWorkspace = null;
-      workspace.schedule(draft.permissionMode === "yolo" ? cwd : null, immediate ? 0 : 320);
+      const scope = currentConfirmationScope();
+      if (confirmedWorkspace && (confirmedWorkspace.permissionMode !== scope.permissionMode || confirmedWorkspace.mode !== scope.mode || confirmedWorkspace.sessionId !== scope.sessionId || confirmedWorkspace.cwd !== scope.cwd)) {
+        clearWorkspaceConfirmation();
+      }
+      workspace.schedule(requiresWorkspaceProtection(scope.permissionMode) ? scope.cwd : null, immediate ? 0 : 320);
     }
     const dialog = doc.createElement("dialog");
     let dialogBody = null;
@@ -885,8 +914,10 @@ function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refreshMode
             onClick: () => {
               draft.name = tpl.name;
               draft.prompt = tpl.prompt;
+              if (draft.permissionMode !== "manual") clearWorkspaceConfirmation();
               draft.permissionMode = "manual";
               renderDialog();
+              scheduleGitCheck(true);
             }
           })
         ));
@@ -984,6 +1015,7 @@ function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refreshMode
           text: "新开会话",
           "aria-pressed": draft.mode === "new_session" ? "true" : "false",
           onClick: () => {
+            if (draft.mode !== "new_session") clearWorkspaceConfirmation();
             draft.mode = "new_session";
             if (!draft.cwd) {
               draft.cwd = resolveDefaultCwd("", state.sessions, draft.sessionId, activeSessionId);
@@ -997,6 +1029,7 @@ function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refreshMode
           text: "绑定已有会话",
           "aria-pressed": draft.mode === "bound_session" ? "true" : "false",
           onClick: () => {
+            if (draft.mode !== "bound_session") clearWorkspaceConfirmation();
             draft.mode = "bound_session";
             renderDialog();
             scheduleGitCheck(true);
@@ -1020,7 +1053,7 @@ function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refreshMode
           onInput: (e) => {
             const nextCwd = e.target.value;
             if (nextCwd.trim() !== draft.cwd.trim()) {
-              draft.confirmDirtyYolo = false;
+              clearWorkspaceConfirmation();
             }
             cwdEditRevision += 1;
             draft.cwd = nextCwd;
@@ -1045,7 +1078,7 @@ function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refreshMode
               if (!isMounted() || revision !== cwdEditRevision) return;
               if (typeof picked === "string" && picked.trim()) {
                 if (picked.trim() !== draft.cwd.trim()) {
-                  draft.confirmDirtyYolo = false;
+                  clearWorkspaceConfirmation();
                 }
                 draft.cwd = picked.trim();
               }
@@ -1082,6 +1115,8 @@ function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refreshMode
           el(doc, "label", { class: "ekd-sd-check" }, [
             el(doc, "input", {
               type: "checkbox",
+              role: "switch",
+              class: "ekdp-p-switch",
               checked: draft.archiveOnRead,
               onChange: (e) => {
                 draft.archiveOnRead = e.target.checked;
@@ -1092,7 +1127,7 @@ function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refreshMode
           ]),
           el(doc, "p", {
             class: "ekd-sd-hint",
-            text: "新开会话标题将自动加上「[定时] 」前缀；不需要自动归档时可取消勾选。"
+            text: "新开会话标题将自动加上「[定时] 」前缀；可随时关闭自动归档。"
           }),
           archiveHint
         ]));
@@ -1100,15 +1135,14 @@ function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refreshMode
         const sessSelect = el(doc, "select", {
           class: "ekd-sd-select",
           onChange: (e) => {
-            if (draft.sessionId !== e.target.value) confirmedWorkspace = null;
-            draft.sessionId = e.target.value;
-            const found = state.sessions.find((s) => s.id === draft.sessionId);
-            if (found?.cwd) {
-              if (found.cwd.trim() !== draft.cwd.trim()) {
-                draft.confirmDirtyYolo = false;
-              }
+            const nextSessionId = e.target.value;
+            const found = state.sessions.find((s) => s.id === nextSessionId);
+            const nextCwd = found?.cwd || "";
+            if (draft.sessionId !== nextSessionId || nextCwd.trim() !== draft.cwd.trim()) {
+              clearWorkspaceConfirmation();
             }
-            draft.cwd = found?.cwd || "";
+            draft.sessionId = nextSessionId;
+            draft.cwd = nextCwd;
             scheduleGitCheck(true);
           }
         }, [
@@ -1133,7 +1167,7 @@ function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refreshMode
         bodyChildren.push(el(doc, "div", { class: "ekd-sd-field" }, [
           el(doc, "label", { class: "ekd-sd-label" }, [el(doc, "strong", { text: "绑定会话" })]),
           sessSelect,
-          el(doc, "p", { class: "ekd-sd-hint", text: "若到点时该会话正忙，调度器最多等待 10 分钟；超时将记为跳过。" })
+          el(doc, "p", { class: "ekd-sd-hint", text: "到点时该会话若正忙，最多等待 10 分钟，超时记为跳过。" })
         ]));
       }
       const modelSelect = el(doc, "select", {
@@ -1210,42 +1244,45 @@ function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refreshMode
       const permSelect = el(doc, "select", {
         class: "ekd-sd-select",
         onChange: (e) => {
-          draft.permissionMode = e.target.value;
-          if (draft.permissionMode !== "yolo") {
-            draft.confirmDirtyYolo = false;
+          const nextPermissionMode = e.target.value;
+          if (nextPermissionMode !== draft.permissionMode) {
+            clearWorkspaceConfirmation();
           }
+          draft.permissionMode = nextPermissionMode;
           renderDialog();
           scheduleGitCheck(true);
         }
       }, PERMISSION_MODES.map((m) => el(doc, "option", { value: m.value, text: m.label })));
       permSelect.value = draft.permissionMode;
-      const permNote = PERMISSION_MODES.find((m) => m.value === draft.permissionMode)?.note || "";
+      const permNote = getPermissionMode(draft.permissionMode)?.note || "";
       const buildYoloNodes = () => {
-        if (draft.permissionMode !== "yolo") return [];
+        if (!requiresWorkspaceProtection(draft.permissionMode)) return [];
         if (workspace.pending()) return [el(doc, "p", { class: "ekd-sd-hint", text: "正在检查项目目录的 Git 工作区状态…" })];
         const status = workspace.status();
         if (!status) return [];
-        if (status.kind === "clean") return [el(doc, "p", { class: "ekd-sd-ok-hint", text: "Git 工作区干净，可以使用免审批模式。" })];
+        const scope = currentConfirmationScope();
+        const modeLabel = `${getPermissionMode(scope.permissionMode)?.label || scope.permissionMode}模式`;
+        if (status.kind === "clean") return [];
         if (status.kind === "outside-git") return [el(doc, "p", { class: "ekd-sd-hint", text: "当前目录未检测到 Git 工作区。" })];
         const dirty = status.kind === "dirty";
         const sample = Array.isArray(status.sample) ? status.sample.join("\n") : "";
-        const cwd = effectiveYoloCwd();
         return [el(doc, "div", { class: "ekd-sd-warn", "data-ekd-yolo-dirty": "true", role: "alert" }, [
-          el(doc, "div", { text: dirty ? `项目目录是 Git 仓库，且当前存在 ${Math.max(1, Number(status.dirtyCount || 0))} 处未提交改动。免审批模式可能修改或覆盖这些文件。` : `未知工作区状态。${status.error || "无法确认目录状态"}，请核对目录并确认风险。` }),
+          el(doc, "div", { text: dirty ? `项目目录是 Git 仓库，且当前存在 ${Math.max(1, Number(status.dirtyCount || 0))} 处未提交改动。${modeLabel}可能修改或覆盖这些文件。` : `未知工作区状态。${status.error || "无法确认目录状态"}，请核对目录并确认风险。` }),
           sample ? el(doc, "pre", { class: "ekd-sd-warn-sample", text: sample }) : null,
           el(doc, "label", { class: "ekd-sd-check" }, [
             el(doc, "input", {
               type: "checkbox",
-              checked: confirmedWorkspace?.cwd === cwd && confirmedWorkspace?.risk === workspaceRiskKey(status),
+              checked: isWorkspaceConfirmed(scope, status),
               "data-ekd-confirm-dirty-yolo": "true",
               onChange: (e) => {
-                confirmedWorkspace = e.target.checked ? { cwd, risk: workspaceRiskKey(status) } : null;
+                confirmedWorkspace = e.target.checked ? { ...scope, risk: workspaceRiskKey(status) } : null;
+                draft.confirmDirtyYolo = Boolean(e.target.checked);
                 errorMsg = "";
                 errorNode.textContent = "";
                 errorNode.hidden = true;
               }
             }),
-            dirty ? "确认在有未提交改动的目录中使用免审批模式" : "确认在未知工作区状态下使用免审批模式"
+            dirty ? `确认在有未提交改动的目录中使用${modeLabel}` : `确认在未知工作区状态下使用${modeLabel}`
           ])
         ])];
       };
@@ -1325,7 +1362,7 @@ function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refreshMode
         const rule = buildScheduleRule(value);
         const next = estimateNextRun({ ...value, times: rule.times, daysOfMonth: rule.daysOfMonth });
         if (!next) return value.scheduleKind === "once" && value.date ? "这次执行时间已过或日期无效，请选择将来的时间。" : "当前计划没有下一次执行，请检查时间与有效期。";
-        return `预计下次执行：${formatDateTime(next.toISOString())}（估算，保存后以核心排程为准）`;
+        return `预计下次执行 ${formatDateTime(next.toISOString())}（估算，保存后按实际计划为准）`;
       }
       const previewBar = el(doc, "div", { class: "ekd-sd-preview", role: "status", "aria-live": "polite" }, [
         makeSvg(doc, SCHEDULER_ICON, 15),
@@ -1344,7 +1381,7 @@ function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refreshMode
       if (LEGACY_SCHEDULE_LABELS[draft.scheduleKind]) {
         tabItems.push({ value: draft.scheduleKind, label: LEGACY_SCHEDULE_LABELS[draft.scheduleKind] });
       }
-      const freqTabs = el(doc, "div", { class: "ekd-sd-freq-seg", role: "group", "aria-label": "调度频率" }, tabItems.map(
+      const freqTabs = el(doc, "div", { class: "ekd-sd-freq-seg", role: "group", "aria-label": "执行频率" }, tabItems.map(
         (item) => el(doc, "button", {
           type: "button",
           class: "ekd-sd-freq-btn",
@@ -1527,6 +1564,8 @@ function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refreshMode
           el(doc, "label", { class: "sched-check" }, [
             el(doc, "input", {
               type: "checkbox",
+              role: "switch",
+              class: "ekdp-p-switch",
               checked: draft.testMode,
               onChange: (e) => {
                 draft.testMode = e.target.checked;
@@ -1637,6 +1676,8 @@ function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refreshMode
           el(doc, "label", { class: "sched-check" }, [
             el(doc, "input", {
               type: "checkbox",
+              role: "switch",
+              class: "ekdp-p-switch",
               checked: draft.lastDay,
               onChange: (e) => {
                 draft.lastDay = e.target.checked;
@@ -1732,7 +1773,7 @@ function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refreshMode
         ]));
       }
       bodyChildren.push(el(doc, "div", { class: "ekd-sd-field" }, [
-        el(doc, "div", { class: "ekd-sd-label" }, [el(doc, "strong", { text: "调度频率（按本机时区计算）" })]),
+        el(doc, "div", { class: "ekd-sd-label" }, [el(doc, "strong", { text: "执行频率（按本机时区计算）" })]),
         el(doc, "div", { class: "ekd-sd-sched-card" }, [
           previewBar,
           freqTabs,
@@ -1775,17 +1816,20 @@ function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refreshMode
         if (busy) return;
         busy = true;
         errorMsg = "";
-        const checkedCwd = effectiveYoloCwd();
-        const permissionMode = draft.permissionMode;
+        const scope = currentConfirmationScope();
+        const checkedCwd = scope.cwd;
+        const permissionMode = scope.permissionMode;
+        const needsWorkspaceCheck = requiresWorkspaceProtection(permissionMode);
         let startingRun = false;
         try {
-          const result = permissionMode === "yolo" ? await workspace.ensure(checkedCwd, { revalidate: true }) : null;
+          const result = needsWorkspaceCheck ? await workspace.ensure(checkedCwd, { revalidate: true }) : null;
           if (!isMounted()) return;
-          if (permissionMode !== draft.permissionMode || permissionMode === "yolo" && (!result || result.cwd !== effectiveYoloCwd())) {
+          const nextScope = currentConfirmationScope();
+          if (scope.permissionMode !== nextScope.permissionMode || scope.mode !== nextScope.mode || scope.sessionId !== nextScope.sessionId || needsWorkspaceCheck && (!result || result.cwd !== nextScope.cwd)) {
             throw new Error("项目目录或权限在检查期间发生变化，请再次保存。");
           }
           const needsConfirmation = requiresWorkspaceConfirmation(result?.status);
-          const confirmed = needsConfirmation && confirmedWorkspace?.cwd === result.cwd && confirmedWorkspace.risk === workspaceRiskKey(result.status);
+          const confirmed = needsConfirmation && isWorkspaceConfirmed(scope, result.status);
           if (needsConfirmation && !confirmed) {
             throw new Error(result.status.kind === "dirty" ? "项目目录存在未提交的 Git 改动，请先清理工作区或勾选上方风险确认后再保存。" : "未知工作区状态，请勾选上方风险确认后再保存或试运行。");
           }
@@ -1796,7 +1840,7 @@ function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refreshMode
             id: draft.id || void 0,
             name: draft.name,
             prompt: draft.prompt,
-            cwd: draft.permissionMode === "yolo" ? checkedCwd : draft.cwd,
+            cwd: needsWorkspaceCheck ? checkedCwd : draft.cwd,
             mode: draft.mode,
             sessionId: draft.mode === "bound_session" ? draft.sessionId : "",
             model: draft.model,
@@ -1814,7 +1858,7 @@ function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refreshMode
           if (saved?.id) draft.id = saved.id;
           if (!isMounted()) return;
           if (andRunNow) {
-            if (!saved?.id) throw new Error("任务已保存，但核心没有返回任务 id，无法立即试运行。");
+            if (!saved?.id) throw new Error("任务已保存，但未取得任务编号，无法立即试运行。");
             startingRun = true;
             await ctx.core.request("schedule.runNow", { id: saved.id });
             state.activeTab = "runs";
@@ -1833,7 +1877,7 @@ function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refreshMode
       const head = el(doc, "div", { class: "ekd-sd-head" }, [
         el(doc, "div", {}, [
           el(doc, "h2", { text: draft.id ? "编辑定时任务" : "新建定时任务" }),
-          el(doc, "p", { text: "任务由 KimiCode+ 核心持久调度，仅在官方客户端 KAP 连通时执行。" })
+          el(doc, "p", { text: "仅在官方客户端已打开并连接时自动执行。" })
         ]),
         el(doc, "button", {
           type: "button",
@@ -1845,7 +1889,7 @@ function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refreshMode
       const foot = el(doc, "div", { class: "ekd-sd-foot" }, [
         el(doc, "span", {
           class: "ekd-sd-foot-note",
-          text: state.kapConnected ? "建议先用低频配置「立即试运行」一次，确认输出与权限符合预期。" : "KAP 未连接：可以先保存任务，等官方客户端连通后再试运行。"
+          text: state.kapConnected ? "建议先用低频配置「立即试运行」一次，确认输出与权限符合预期。" : "客户端未连接，可先保存任务。打开官方客户端并保持登录后再试运行。"
         }),
         el(doc, "button", { type: "button", class: "ekd-sd-btn", text: "取消", disabled: busy, onClick: closeDialog }),
         el(doc, "button", {
@@ -1855,7 +1899,7 @@ function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refreshMode
           // 核心只在 KAP 连通时执行任务；离线状态下点了也只会失败，
           // 所以直接禁用并把原因写在提示里。
           disabled: busy || !state.kapConnected,
-          title: state.kapConnected ? "" : "KAP 未连接时无法执行任务；打开官方客户端并保持登录后再试运行。",
+          title: state.kapConnected ? "" : "客户端未连接，无法执行任务。请打开官方客户端并保持登录后再试运行。",
           onClick: () => void submit(true)
         }),
         el(doc, "button", {
@@ -1887,7 +1931,7 @@ function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refreshMode
     } else {
       dialog.setAttribute("open", "true");
     }
-    if (draft.permissionMode === "yolo") scheduleGitCheck(true);
+    if (requiresWorkspaceProtection(draft.permissionMode)) scheduleGitCheck(true);
     const originalCwd = effectiveYoloCwd();
     void Promise.all([refreshSessions(), refreshModels()]).finally(() => {
       catalogPending = false;
@@ -1993,6 +2037,12 @@ function renderTaskList(cards, tasks, createCard) {
 }
 
 // plugins/scheduler-src/src/ui/run-card.js
+var openingRunsByState = /* @__PURE__ */ new WeakMap();
+var getOpeningRuns = (state) => openingRunsByState.get(state) || openingRunsByState.set(state, /* @__PURE__ */ new Set()).get(state);
+var formatErr = (err) => (err instanceof Error ? err.message : typeof err === "string" ? err : typeof err?.message === "string" ? err.message : "").trim();
+var getFailure = (res) => res === false ? "返回失败" : res && typeof res === "object" && (res.ok === false || res.success === false || res.error) ? formatErr(res.error) || formatErr(res) || "返回失败" : "";
+var openErr = (err, unread) => `无法打开会话${err ? `（${err}）` : ""}${unread ? "，已保留未读状态" : ""}，请查看运行记录。`;
+var markReadErr = (err) => `会话已打开，但标记已读失败${err ? `（${err}）` : ""}，未读状态可能尚未更新，请查看运行记录。`;
 function renderRunCard(doc, run, { ctx, state, refreshAll, notify, closeMainArea }) {
   const statusLabel = RUN_STATUS_LABELS[run.status] || run.status;
   let pillClass = "sched-pill";
@@ -2026,22 +2076,48 @@ function renderRunCard(doc, run, { ctx, state, refreshAll, notify, closeMainArea
   if (run.status === "awaiting_approval") {
     meta.push(el(doc, "div", { class: "sched-meta-warn", text: "等待人工批准：请点击「打开会话」前往处理。" }));
   }
+  const openingRuns = getOpeningRuns(state);
   const actions = [];
   if (run.sessionId) {
     actions.push(el(doc, "button", {
       type: "button",
       class: "sched-btn primary",
       text: "打开会话",
-      onClick: async () => {
+      disabled: openingRuns.has(run.id),
+      onClick: async (event) => {
+        if (openingRuns.has(run.id)) return;
+        openingRuns.add(run.id);
+        const btn = event?.currentTarget;
+        if (btn) btn.disabled = true;
+        let errorText = "";
+        let opened = false;
         try {
-          if (run.unread) {
-            await ctx.core.request("schedule.markRead", { id: run.id, read: true, archive: false });
+          if (typeof ctx?.sessions?.open !== "function") errorText = openErr("打开功能不可用", run.unread);
+          else {
+            const fail = getFailure(await ctx.sessions.open(run.sessionId));
+            if (fail) errorText = openErr(fail, run.unread);
+            else opened = true;
           }
-          closeMainArea();
-          await ctx.sessions?.open(run.sessionId);
-          await refreshAll();
+          if (opened && run.unread) {
+            try {
+              const fail = getFailure(await ctx.core.request("schedule.markRead", { id: run.id, read: true, archive: false }));
+              if (fail) errorText = markReadErr(fail);
+            } catch (error) {
+              errorText = markReadErr(formatErr(error));
+            }
+          }
+          if (opened && !errorText) {
+            closeMainArea();
+            await refreshAll();
+          }
         } catch (error) {
-          state.error = error instanceof Error ? error.message : String(error);
+          errorText = opened ? formatErr(error) || String(error) : openErr(formatErr(error), run.unread);
+        } finally {
+          openingRuns.delete(run.id);
+          if (btn) btn.disabled = false;
+        }
+        if (errorText) {
+          state.error = errorText;
           notify();
         }
       }
@@ -2116,11 +2192,7 @@ function renderMainArea(element, { ctx, state, notify, listeners, card, refreshS
     const head = el(doc, "div", { class: "sched-head" }, [
       el(doc, "div", { class: "sched-head-main" }, [
         el(doc, "div", { class: "sched-head-title-row" }, [
-          el(doc, "h2", { class: "sched-title", text: "定时任务" }),
-          el(doc, "span", {
-            class: `sched-pill ${state.kapConnected ? "ok" : "warn"}`,
-            text: state.kapConnected ? "KAP 已连接" : "KAP 未连接"
-          })
+          el(doc, "h2", { class: "sched-title", text: "定时任务" })
         ]),
         el(doc, "p", {
           class: "sched-subtitle",
@@ -2156,7 +2228,7 @@ function renderMainArea(element, { ctx, state, notify, listeners, card, refreshS
         }
       }, [
         "任务",
-        el(doc, "span", { class: "sched-badge", text: String(state.tasks.length) })
+        state.loading ? null : el(doc, "span", { class: "sched-badge", text: String(state.tasks.length) })
       ]),
       el(doc, "button", {
         type: "button",
@@ -2173,13 +2245,13 @@ function renderMainArea(element, { ctx, state, notify, listeners, card, refreshS
       ])
     ]);
     const banners = [];
-    if (!state.kapConnected) {
+    if (!state.loading && state.kapConnected === false) {
       banners.push(el(doc, "div", {
         class: "sched-banner warn",
-        text: "官方客户端当前未连接。定时任务会在恢复连接后，按每个任务的「错过的运行」设置自动补跑一次或跳过。"
+        text: "请打开官方客户端并保持登录。恢复连接后，任务会按「错过的运行」设置补跑一次或跳过。"
       }));
     }
-    if (state.autoAttach && state.autoAttach.available !== false && !state.autoAttach.enabled) {
+    if (!state.loading && state.tasks.some((task) => task.enabled === true) && state.autoAttach && state.autoAttach.available !== false && !state.autoAttach.enabled) {
       banners.push(el(doc, "div", { class: "sched-banner warn", "data-ekd-autoattach-banner": "true" }, [
         el(doc, "div", { class: "sched-banner-row" }, [
           el(doc, "span", {
@@ -2265,6 +2337,8 @@ function renderMainArea(element, { ctx, state, notify, listeners, card, refreshS
         el(doc, "label", { class: "sched-check" }, [
           el(doc, "input", {
             type: "checkbox",
+            role: "switch",
+            class: "ekdp-p-switch",
             checked: Boolean(state.prefs?.autoMarkRead),
             onChange: async (e) => {
               try {
@@ -2479,7 +2553,7 @@ function createTaskCard(doc, initialTask, options, { ctx, state, actionFor, noti
     const revision = taskRevision(current);
     const stillCurrent = () => !isDisposed() && state.tasks.some((candidate) => candidate.id === current.id && taskRevision(candidate) === revision);
     action.runWarning = null;
-    if (current.permissionMode === "yolo" && !current.allowDirtyYolo) {
+    if (requiresWorkspaceProtection(current.permissionMode) && !current.allowDirtyYolo) {
       const sessions = current.mode === "bound_session" ? await service.sessions() : [];
       const cwd = String(sessions.find((session) => session.id === current.sessionId)?.cwd || current.cwd || "").trim();
       if (!stillCurrent()) return;
@@ -2542,8 +2616,9 @@ function createTaskCard(doc, initialTask, options, { ctx, state, actionFor, noti
     if (!warning) action.runWarning = null;
     title.textContent = task.name;
     mode.textContent = task.mode === "bound_session" ? "绑定会话" : "新开会话";
-    yolo.hidden = task.permissionMode !== "yolo";
-    yolo.textContent = task.allowDirtyYolo ? "免审批·允许脏工作区" : "免审批";
+    const showPermBadge = requiresWorkspaceProtection(task.permissionMode);
+    yolo.hidden = !showPermBadge;
+    yolo.textContent = showPermBadge ? permissionModeBadgeText(task.permissionMode, task.allowDirtyYolo) : "";
     status.className = `sched-pill${running ? " accent" : task.enabled ? " ok" : ""}`;
     status.textContent = running ? "运行中" : task.enabled ? "已启用" : "已暂停";
     toggle.textContent = task.enabled ? "启用中" : "已暂停";
@@ -2563,8 +2638,9 @@ function createTaskCard(doc, initialTask, options, { ctx, state, actionFor, noti
     cancel.disabled = action.busy;
     deleteHint.hidden = !action.confirmingDelete;
     deleteHint.textContent = `删除「${task.name}」后其运行记录也会一并移除，且无法恢复。`;
+    const permLabel = permissionModeBadgeText(task.permissionMode, false);
     runHint.hidden = !warning;
-    runHint.textContent = warning ? warning.result.kind === "unknown" ? `未知工作区状态（${warning.result.error}），且该任务未开启「允许脏工作区」。请核对目录或前往编辑任务确认风险并保存后再运行。` : "目录存在未提交改动，且该任务未开启「允许脏工作区」，核心会拒绝直接运行。请先清理改动，或前往编辑任务勾选风险确认并保存后再运行。" : "";
+    runHint.textContent = warning ? warning.result.kind === "unknown" ? `未知工作区状态（${warning.result.error}），且当前「${permLabel}」任务未开启「允许脏工作区」。请核对目录或前往编辑任务确认风险并保存后再运行。` : `目录存在未提交改动，且当前「${permLabel}」任务未开启「允许脏工作区」，核心会拒绝直接运行。请先清理改动，或前往编辑任务勾选风险确认并保存后再运行。` : "";
     const rows = [
       ["调度：", task.scheduleSummary || "—"],
       ["下次运行：", task.enabled ? task.nextRunAt ? formatDateTime(task.nextRunAt) : "无后续计划" : "已暂停"]

@@ -8,6 +8,10 @@ interface Subscriber {
   dispose(): void;
 }
 
+const MAX_INFLIGHT_POLLS = 3;
+const LONG_POLL_WAIT_MS = 10000;
+const SHORT_POLL_WAIT_MS = 1000;
+
 interface Group<Origin> {
   id: string;
   token: string;
@@ -20,6 +24,7 @@ interface Group<Origin> {
   scopeOffset?: number;
   failures: number;
   retryAt: number;
+  lastTurn: number;
   job?: PollJob<Origin>;
 }
 
@@ -27,6 +32,8 @@ interface PollJob<Origin> {
   leader: Group<Origin>;
   members: Group<Origin>[];
   controller: AbortController;
+  startedAt: number;
+  waitMs: number;
 }
 
 interface PollPage {
@@ -55,6 +62,8 @@ export function createEventPump<Origin>(
 ) {
   const groups = new Map<string, Group<Origin>>();
   const jobs = new Set<PollJob<Origin>>();
+  let inFlight = 0;
+  let turn = 0;
   let stopped = false;
   let batchUnsupported = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -125,30 +134,30 @@ export function createEventPump<Origin>(
     }
   }
 
-  async function poll(job: PollJob<Origin>, wanted: string[]) {
-    const { leader, members, controller } = job;
-    const peers = members.slice(1);
-    const interests = members.map(group => scopesFor(group));
-    const rotate = wanted.length > 32;
-    if (rotate) {
-      // Oversized subscribers poll alone. Advance only the cursors in this page.
-      const start = (leader.scopeOffset ?? 0) % wanted.length;
-      leader.scopeOffset = start + 32 >= wanted.length ? 0 : start + 32;
-      wanted = wanted.slice(start, start + 32);
-      interests[0] = wanted;
-    }
-    const after = Math.min(...members.flatMap((group, index) => interests[index]!.map(scope => group.cursor.get(scope) ?? 0)));
-    const started = Date.now();
-    const waitMs = rotate ? 1000 : 10000;
-    const deadline = setTimeout(() => {
-      if (!jobs.has(job)) return;
-      fail(leader, new PluginError(503, "PLUGIN_EVENTS_UNAVAILABLE", "事件通道暂不可用"));
-      interrupt(job);
-      schedule();
-    }, waitMs + 1000);
-    controller.signal.addEventListener("abort", () => clearTimeout(deadline), { once: true });
-    (deadline as unknown as { unref?: () => void } | undefined)?.unref?.();
+  async function poll(job: PollJob<Origin>, wanted: string[], previousTurns: number[]) {
+    let deadline: ReturnType<typeof setTimeout> | undefined;
     try {
+      const { leader, members, controller, waitMs } = job;
+      const peers = members.slice(1);
+      const interests = members.map(group => scopesFor(group));
+      const rotate = wanted.length > 32;
+      if (rotate) {
+        // Oversized subscribers poll alone. Advance only the cursors in this page.
+        const start = (leader.scopeOffset ?? 0) % wanted.length;
+        leader.scopeOffset = start + 32 >= wanted.length ? 0 : start + 32;
+        wanted = wanted.slice(start, start + 32);
+        interests[0] = wanted;
+      }
+      const after = Math.min(...members.flatMap((group, index) => interests[index]!.map(scope => group.cursor.get(scope) ?? 0)));
+      const started = job.startedAt;
+      deadline = setTimeout(() => {
+        if (!jobs.has(job)) return;
+        fail(leader, new PluginError(503, "PLUGIN_EVENTS_UNAVAILABLE", "事件通道暂不可用"));
+        interrupt(job);
+        schedule();
+      }, waitMs + 1000);
+      controller.signal.addEventListener("abort", () => clearTimeout(deadline), { once: true });
+      (deadline as unknown as { unref?: () => void } | undefined)?.unref?.();
       const page = await leader.bridge.call<PollPage>("events.poll", {
         after, scopes: wanted, waitMs,
         ...(peers.length ? { peerTokens: peers.map(peer => peer.token) } : {}),
@@ -169,7 +178,10 @@ export function createEventPump<Origin>(
       for (const [index, group] of members.entries()) {
         if (!live(group)) continue;
         const granted = index ? page.peerScopes?.[index - 1] : wanted;
-        if (index && batchUnsupported) continue;
+        if (index && batchUnsupported) {
+          group.lastTurn = previousTurns[index]!;
+          continue;
+        }
         if (!Array.isArray(granted) || (index && !interests[index]!.every(scope => granted.includes(scope)))) {
           fail(group, new PluginError(403, "PLUGIN_CAPABILITY_DENIED", "插件没有事件订阅权限"));
           continue;
@@ -195,8 +207,9 @@ export function createEventPump<Origin>(
         if (page.reset) restore(group, subscribed);
       }
     } catch (error) {
-      if (jobs.has(job)) fail(leader, error);
+      if (jobs.has(job)) fail(job.leader, error);
     } finally {
+      inFlight--;
       if (deadline !== undefined) clearTimeout(deadline);
       detach(job);
       schedule();
@@ -212,28 +225,88 @@ export function createEventPump<Origin>(
     const ready = available.filter(group => group.retryAt <= now).map(group => ({ group, wanted: scopesFor(group) }));
     const canShare = (leader: Group<Origin>, wanted: string[]) =>
       !wanted.some(scope => scope.startsWith("planner:")) && wanted.every(leader.allowsScope);
-    const coverage = (group: Group<Origin>) => ready.filter(peer => canShare(group, peer.wanted)).length;
-    const ranked = ready.map(candidate => ({ ...candidate, coverage: coverage(candidate.group) }));
-    ranked.sort((a, b) => b.coverage - a.coverage || b.wanted.length - a.wanted.length);
-    for (const { group, wanted } of ranked) {
-      if (group.job) continue;
-      const scopes = new Set(wanted);
-      const members = [group];
-      if (!batchUnsupported && wanted.length <= 32 && canShare(group, wanted)) {
-        for (const peer of ready) {
-          if (peer.group.job || peer.group === group || !canShare(group, peer.wanted)) continue;
-          if (scopes.size + peer.wanted.filter(scope => !scopes.has(scope)).length > 32) continue;
-          members.push(peer.group);
-          for (const scope of peer.wanted) scopes.add(scope);
-          if (members.length === 33) break;
+    const packBatches = (candidates: Array<{ group: Group<Origin>; wanted: string[] }>) => {
+      const coverage = (group: Group<Origin>) => candidates.filter(peer => canShare(group, peer.wanted)).length;
+      const ranked = candidates.map(candidate => ({ ...candidate, coverage: coverage(candidate.group) }));
+      ranked.sort((a, b) => b.coverage - a.coverage || b.wanted.length - a.wanted.length || a.group.lastTurn - b.group.lastTurn);
+      const peersByFairness = [...candidates].sort((a, b) => a.group.lastTurn - b.group.lastTurn);
+      const used = new Set<Group<Origin>>();
+      const batches: Array<{ leader: Group<Origin>; members: Group<Origin>[]; scopes: string[]; priority: number }> = [];
+      for (const { group, wanted } of ranked) {
+        if (used.has(group)) continue;
+        used.add(group);
+        const scopes = new Set(wanted);
+        const members = [group];
+        if (!batchUnsupported && wanted.length <= 32 && canShare(group, wanted)) {
+          for (const peer of peersByFairness) {
+            if (used.has(peer.group) || !canShare(group, peer.wanted)) continue;
+            if (scopes.size + peer.wanted.filter(scope => !scopes.has(scope)).length > 32) continue;
+            used.add(peer.group);
+            members.push(peer.group);
+            for (const scope of peer.wanted) scopes.add(scope);
+            if (members.length === 33) break;
+          }
+        }
+        const priority = Math.min(...members.map(member => member.lastTurn));
+        batches.push({ leader: group, members, scopes: [...scopes], priority });
+      }
+      batches.sort((a, b) => a.priority - b.priority || b.members.length - a.members.length || b.scopes.length - a.scopes.length);
+      return batches;
+    };
+    const readyBatches = ready.length ? packBatches(ready) : [];
+    const soon = readyBatches.length
+      ? available.filter(group => group.retryAt > now && group.retryAt - now <= SHORT_POLL_WAIT_MS)
+      : [];
+    const crowded = readyBatches.length > 0 && (
+      jobs.size + readyBatches.length > MAX_INFLIGHT_POLLS
+      || (soon.length > 0 && jobs.size + packBatches([...ready, ...soon.map(group => ({ group, wanted: scopesFor(group) }))]).length > MAX_INFLIGHT_POLLS)
+    );
+    let dispatched = 0;
+    for (const batch of readyBatches) {
+      if (inFlight >= MAX_INFLIGHT_POLLS) break;
+      const currentTurn = ++turn;
+      const previousTurns = batch.members.map(member => member.lastTurn);
+      const job: PollJob<Origin> = {
+        leader: batch.leader,
+        members: batch.members,
+        controller: new AbortController(),
+        startedAt: now,
+        waitMs: batch.scopes.length > 32 || crowded ? SHORT_POLL_WAIT_MS : LONG_POLL_WAIT_MS,
+      };
+      for (const member of batch.members) {
+        member.job = job;
+        member.lastTurn = currentTurn;
+      }
+      jobs.add(job);
+      inFlight++;
+      dispatched++;
+      void poll(job, batch.scopes, previousTurns);
+    }
+    const waiting = readyBatches.length - dispatched;
+    let yieldAt = Infinity;
+    if (waiting > 0 && inFlight >= MAX_INFLIGHT_POLLS) {
+      let needed = Math.min(waiting, MAX_INFLIGHT_POLLS) - (inFlight - jobs.size);
+      if (needed > 0) {
+        const longJobs = [...jobs]
+          .filter(job => job.waitMs > SHORT_POLL_WAIT_MS)
+          .sort((a, b) => a.startedAt - b.startedAt);
+        for (const job of longJobs) {
+          if (needed <= 0) break;
+          const due = job.startedAt + SHORT_POLL_WAIT_MS;
+          if (due <= now) {
+            interrupt(job);
+            needed--;
+          } else {
+            yieldAt = due;
+            break;
+          }
         }
       }
-      const job: PollJob<Origin> = { leader: group, members, controller: new AbortController() };
-      for (const member of members) member.job = job;
-      jobs.add(job);
-      void poll(job, [...scopes]);
     }
-    const retryAt = Math.min(...available.filter(group => !group.job).map(group => group.retryAt));
+    const retryAt = Math.min(
+      yieldAt,
+      ...available.filter(group => !group.job && group.retryAt > now).map(group => group.retryAt),
+    );
     if (Number.isFinite(retryAt)) {
       timer = setTimeout(dispatch, Math.max(0, retryAt - Date.now()));
       (timer as unknown as { unref?: () => void }).unref?.();
@@ -253,7 +326,7 @@ export function createEventPump<Origin>(
       let group = groups.get(id);
       if (!group || group.origin !== origin) {
         release(id);
-        group = { id, token, bridge, origin, allowsScope, subscriptions: new Set(), cursor: new Map(), failures: 0, retryAt: 0 };
+        group = { id, token, bridge, origin, allowsScope, subscriptions: new Set(), cursor: new Map(), failures: 0, retryAt: 0, lastTurn: 0 };
         groups.set(id, group);
       }
       const current = group;

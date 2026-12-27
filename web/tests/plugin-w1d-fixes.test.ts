@@ -289,5 +289,9 @@ test("diagnostics, ledger and notifier tabs scroll in one row and keep their sel
     "font-weight": "600",
   });
   assert.equal(rule(ledger, ".ekl-tab.is-active").background, "var(--ekdp-surface-elevated)");
-  assert.equal(rule(notifier, ':where(.ekdp-notifier-host) .nt-tab[aria-selected="true"]').background, "var(--ekdp-bg-secondary)");
+  const selected = rule(notifier, ':where(.ekdp-notifier-host) .nt-tab[aria-selected="true"]');
+  assert.equal(selected.background, "var(--color-surface-raised, var(--ekdp-active))");
+  assert.equal(selected.color, "var(--ekdp-text)");
+  assert.equal(selected["font-weight"], "500");
+  assert.equal(rule(notifier, ".ekdp-notifier-host .nt-tabs")["border-radius"], "8px");
 });

@@ -64,6 +64,7 @@ const CAPABILITY_LABELS: Record<string, { title: string; detail: string }> = {
   handoff: { title: "向会话交接内容", detail: "可把内容提交给已有会话或创建新的会话。" },
   commands: { title: "注册和调用增强插件命令", detail: "可注册自己的命令并调用其他增强插件公开的命令。" },
   "models:read": { title: "读取可用模型列表", detail: "读取官方已配置的模型与推理强度选项。" },
+  "schedule:summary": { title: "查看定时任务异常数量", detail: "仅统计尚未关联会话的未读失败与跳过记录，不读取任务内容或修改记录。" },
   "schedule:manage": { title: "管理定时任务", detail: "创建、启停、立即运行和删除定时任务，查看运行记录与未读状态。" },
   "ui:floating": { title: "显示悬浮层界面", detail: "在窗口顶层悬浮层展示插件组件，停用后自动回收。" },
   "ui:settings-slot": { title: "挂载到官方设置分区", detail: "在官方设置对应分区添加插件配置区，结构变化时自动回落到 KimiCode+ 设置页。" },
@@ -73,6 +74,7 @@ const CAPABILITY_LABELS: Record<string, { title: string; detail: string }> = {
   "accounts:read": { title: "读取账号与额度状态", detail: "查看多账号列表、活跃状态与额度余量。" },
   "accounts:manage": { title: "切换账号与管理待切号队列", detail: "发起切号预检、切换账号或取消挂起的切号任务。" },
   "mcp:probe": { title: "检测 MCP 服务连通性", detail: "对已配置的 MCP 服务发起诊断与连通测试。" },
+  "automation:hold": { title: "接管单个会话", detail: "查看、暂停或恢复指定会话的增强自动化。每次暂停一小时，不会终止正在执行的任务。" },
   "automation:manage": { title: "管理自动化策略", detail: "读取和调整空闲保活、续跑等自动化策略。" },
   "config:agent:write": { title: "修改智能体与子代理配置", detail: "调整子代理超时与步数上限、权限规则等智能体相关配置。" },
   "models:write": { title: "修改模型配置", detail: "更新供应商下的模型参数与能力配置。" },
@@ -302,8 +304,8 @@ const ACTIVITY_LABELS: Record<string, string> = {
   CONFIG_WRITE: "修改配置",
   NETWORK: "网络请求",
   CORRUPT: "异常停用",
-  VERSION_BLOCKED: "版本门禁",
-  ENABLE_BLOCKED: "门禁拦截",
+  VERSION_BLOCKED: "版本不兼容",
+  ENABLE_BLOCKED: "暂时无法启用",
   SAFE_MODE: "安全模式",
   CREDENTIAL: "凭据",
 };
@@ -321,7 +323,7 @@ const PLAIN_STATE: Record<string, string> = {
 const FAULT_REASONS: Record<string, string> = {
   PLUGIN_ACTIVATION_FAILED: "增强插件启动失败",
   PLUGIN_MOUNT_FAILED: "增强插件界面挂载失败",
-  PLUGIN_DECORATE_FAILED: "增强插件装饰宿主内容失败",
+  PLUGIN_DECORATE_FAILED: "页面增强未生效",
   PLUGIN_EVENT_FAILED: "增强插件处理事件失败",
   PLUGIN_EVENT_POLL_FAILED: "增强插件事件订阅中断",
   PLUGIN_SETTINGS_FAILED: "增强插件设置页加载失败",
@@ -527,7 +529,7 @@ function PluginSettingsPanel({
       ) : state === "loading" ? (
         <SkeletonRows rows={2} cols={1} />
       ) : state === "failed" ? (
-        <ErrorNotice message={message || "增强插件设置页加载失败。"} recovery="停用再启用增强插件后重试；仍然失败时检查增强插件文件是否为最新版本。" />
+        <ErrorNotice message={message || "增强插件设置页加载失败。"} recovery="请重新打开插件设置。" />
       ) : null}
       <div className="ekdp-settings-mount" ref={hostRef} hidden={state !== "ready"} />
     </section>
@@ -857,7 +859,6 @@ function MonitorMigrationPanel({ show, onMigrated }: { show: boolean; onMigrated
   );
 }
 
-const SCHEDULER_PLUGIN_ID = "kimicode-plus.scheduler";
 const BROWSER_EXT_PLUGIN_ID = "kimicode-plus.browser-ext";
 const PENDING_PLUGIN_FOCUS_KEY = "ekd.pendingPluginFocus";
 
@@ -911,13 +912,11 @@ function isExtBridgeReady(state: ExtBridgeState | null): boolean {
   return Boolean(state.runtime?.systemProxy?.active || state.runtime?.systemProxy?.conflictPac);
 }
 
-interface SchedulerAttachPromptState {
-  pluginName: string;
-  platform: string;
-  autoAttachKind: string;
-  available: boolean;
-  unavailableReason: string;
-  dailyInstance: boolean;
+// An enabled module can still have integration turned off. Never infer the
+// state of a system setting from module activation or a prior window's cache.
+export function bridgeSwitch(enabled: boolean | undefined, state: ExtBridgeState | null, settled: boolean) {
+  const known = settled && typeof state?.enabled === "boolean";
+  return { checked: Boolean(enabled) && known && state?.enabled === true, disabled: !known };
 }
 
 interface PluginToast {
@@ -1042,10 +1041,6 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
   const [confirmPrivileged, setConfirmPrivileged] = useState(false);
   const [confirmForce, setConfirmForce] = useState(false);
   const [confirmUninstall, setConfirmUninstall] = useState(false);
-  const [autoAttachPrompt, setAutoAttachPrompt] = useState<SchedulerAttachPromptState | null>(null);
-  const [autoAttachBusy, setAutoAttachBusy] = useState(false);
-  const [autoAttachConsent, setAutoAttachConsent] = useState(false);
-  const [autoAttachError, setAutoAttachError] = useState<string | null>(null);
   const action = useAction<PluginRecord | { id: string; uninstalled: boolean }>();
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -1066,8 +1061,9 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
   const [officialConfirmId, setOfficialConfirmId] = useState<string | null>(null);
   const [updateConfirmId, setUpdateConfirmId] = useState<string | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
-  const [extBridgeState, setExtBridgeState] = useState<ExtBridgeState | null>(pluginSettingsCache.extBridge);
-  const [extBridgeSettled, setExtBridgeSettled] = useState<boolean>(() => pluginSettingsCache.extBridge !== null);
+  const [extBridgeState, setExtBridgeState] = useState<ExtBridgeState | null>(null);
+  const [extBridgeSettled, setExtBridgeSettled] = useState(false);
+  const extBridgeRead = useRef(0);
   const [spotlightDismissed, setSpotlightDismissed] = useState<boolean>(() => isBrowserExtSpotlightDismissed());
   const [extBridgeSetupPluginId, setExtBridgeSetupPluginId] = useState<string | null>(null);
   const [extBridgeSetupOrigin, setExtBridgeSetupOrigin] = useState<"install" | "toggle" | "detail">("toggle");
@@ -1197,7 +1193,8 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
   const coldLoading = (!effectivePluginsData && !plugins.error) || (!effectiveUpdates && !updates.error);
 
   function applyExtBridgeState(next: ExtBridgeState | null) {
-    pluginSettingsCache.extBridge = next;
+    ++extBridgeRead.current;
+    setExtBridgeSettled(true);
     setExtBridgeState(next);
   }
 
@@ -1207,54 +1204,37 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
   }
 
   async function fetchExtBridgeStatus(): Promise<ExtBridgeState | null> {
-    try {
-      const next = host
-        ? await host.request<ExtBridgeState>("extbridge.status")
-        : await api.extbridge.status();
-      if (next && typeof next === "object") {
-        applyExtBridgeState(next);
-        setExtBridgeSettled(true);
-        return next;
-      }
-      setExtBridgeSettled(true);
-      return null;
-    } catch {
-      setExtBridgeSettled(true);
-      return null;
+    const request = ++extBridgeRead.current;
+    setExtBridgeSettled(false);
+    for (let attempt = 0; attempt < 2; ++attempt) {
+      try {
+        const next = host
+          ? await host.request<ExtBridgeState>("extbridge.status")
+          : await api.extbridge.status();
+        if (request !== extBridgeRead.current) return null;
+        if (typeof next?.enabled === "boolean") {
+          applyExtBridgeState(next);
+          return next;
+        }
+      } catch { /* One retry for a transient startup error. */ }
+      if (attempt === 0) await new Promise(resolve => setTimeout(resolve, 500));
+      if (request !== extBridgeRead.current) return null;
     }
+    applyExtBridgeState(null);
+    return null;
   }
 
   useEffect(() => {
     if (!effectivePluginsData) return;
     if (!hasBrowserExtInstalled) {
       applyExtBridgeState(null);
-      setExtBridgeSettled(true);
       return;
     }
-    let alive = true;
-    if (pluginSettingsCache.extBridge === null) {
-      setExtBridgeSettled(false);
-    }
-    const load = () => {
-      const req = host
-        ? host.request<ExtBridgeState>("extbridge.status")
-        : api.extbridge.status();
-      void req
-        .then(next => {
-          if (!alive) return;
-          if (next && typeof next === "object") applyExtBridgeState(next);
-          setExtBridgeSettled(true);
-        })
-        .catch(() => {
-          if (alive) setExtBridgeSettled(true);
-        });
-    };
+    const load = () => { void fetchExtBridgeStatus(); };
     load();
-    const unsub = host?.subscribe("extbridge", () => {
-      if (alive) load();
-    });
+    const unsub = host?.subscribe("extbridge", load);
     return () => {
-      alive = false;
+      ++extBridgeRead.current;
       unsub?.();
     };
   }, [Boolean(effectivePluginsData), hasBrowserExtInstalled, host]);
@@ -1342,7 +1322,7 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
   }
 
   async function confirmExtBridgeSetup() {
-    if (!extBridgeSetupPluginId || extBridgeSetupBusy) return;
+    if (!extBridgeSetupPluginId || extBridgeSetupBusy || !extBridgeSettled || !extBridgeState || extBridgeSetupLoading || safeMode) return;
     const pluginId = extBridgeSetupPluginId;
     const models = Array.isArray(extBridgeState?.models) ? extBridgeState.models : [];
     const availableSet = new Set(models.map(m => m.id));
@@ -1362,7 +1342,7 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
         const enabledRecord = await api.plugins.enable(pluginId);
         if (enabledRecord.state === "BLOCKED") {
           setExtBridgeSetupPluginId(null);
-          showToast("「浏览器扩展桥接」被门禁拦截，已打开详情页查看原因。");
+          showToast("「浏览器扩展桥接」暂时无法启用，请查看详情。");
           openDetail(pluginId);
           return;
         }
@@ -1627,9 +1607,6 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
       } else {
         updates.reload();
       }
-      if (installed.enabled) {
-        await maybePromptSchedulerAutoAttach(installed);
-      }
     } catch (error) {
       const message = errorMessage(error) || "官方扩展安装失败，请稍后重试。";
       setModalError(message);
@@ -1772,56 +1749,6 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
     }
   }
 
-  async function maybePromptSchedulerAutoAttach(record: PluginRecord) {
-    const isScheduler = record.id === SCHEDULER_PLUGIN_ID
-      || (record.capabilities ?? []).includes("schedule:manage");
-    if (!isScheduler || !host) return;
-    try {
-      const status = await host.request<{
-        host?: { dailyInstance?: boolean };
-        agent?: { enabled?: boolean };
-        platform?: string;
-        autoAttachKind?: string;
-        available?: boolean;
-        unavailableReason?: string;
-      }>("attach.status");
-      if (status?.agent?.enabled) {
-        setAutoAttachPrompt(null);
-        return;
-      }
-      setAutoAttachConsent(false);
-      setAutoAttachError(null);
-      setAutoAttachPrompt({
-        pluginName: record.name || record.id,
-        platform: status?.platform ?? "",
-        autoAttachKind: status?.autoAttachKind ?? "",
-        available: status?.available !== false,
-        unavailableReason: status?.unavailableReason ?? "",
-        dailyInstance: status?.host?.dailyInstance === true,
-      });
-    } catch {
-      // Do not block plugin activation if attach.status is temporarily unavailable.
-    }
-  }
-
-  async function enableAutoAttachFromPrompt() {
-    if (!host || !autoAttachPrompt) return;
-    setAutoAttachBusy(true);
-    setAutoAttachError(null);
-    try {
-      await host.request("attach.enable", { allowDailyInstance: autoAttachConsent });
-      setAutoAttachPrompt(null);
-      showToast("已开启「随 Kimi Code 自动接入」。Kimi Code 重启后定时任务将自动恢复接入并按时运行。");
-      if (typeof window !== "undefined") {
-        window.dispatchEvent(new CustomEvent("ekd:attach-changed"));
-      }
-    } catch (error) {
-      setAutoAttachError(errorMessage(error) || "开启自动接入失败，请稍后在「状态与诊断」中重试。");
-    } finally {
-      setAutoAttachBusy(false);
-    }
-  }
-
   async function afterStateChange(record: PluginRecord) {
     await syncHost();
     const meta = resolveExtensionMeta(record.id, record);
@@ -1872,16 +1799,9 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
       } finally {
         clearQuickBusy(id);
       }
-      if (kind === "enable") {
-        await maybePromptSchedulerAutoAttach(result);
-      } else {
-        if (id === SCHEDULER_PLUGIN_ID) {
-          setAutoAttachPrompt(null);
-        }
-        if (isExtBridgePlugin(result)) {
-          dismissBrowserExtSpotlight();
-          void fetchExtBridgeStatus();
-        }
+      if (kind === "disable" && isExtBridgePlugin(result)) {
+        dismissBrowserExtSpotlight();
+        void fetchExtBridgeStatus();
       }
     }
   }
@@ -1890,6 +1810,7 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
      on the detail page that owns the confirmation. */
   async function quickToggle(plugin: PluginRecord, next: boolean) {
     if (batchUpdateRunningRef.current || !canStartQuickToggle({ pluginId: plugin.id, quickBusyIds: quickBusyRef.current, updatingPluginId })) return;
+    if (isExtBridgePlugin(plugin) && bridgeSwitch(plugin.enabled, extBridgeState, extBridgeSettled).disabled) return;
     if (next && isExtBridgePlugin(plugin)) {
       setQuickError(null);
       void openExtBridgeSetupModal(plugin.id, "toggle");
@@ -1898,24 +1819,21 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
     setQuickError(null);
     markQuickBusy(plugin.id);
     try {
+      if (!next && isExtBridgePlugin(plugin)) {
+        const current = await fetchExtBridgeStatus();
+        if (current?.enabled !== true) return;
+      }
       const record = next ? await api.plugins.enable(plugin.id) : await api.plugins.disable(plugin.id);
       await afterStateChange(record);
       if (next && record.state === "BLOCKED") {
         const meta = resolveExtensionMeta(record.id, record);
-        showToast(`「${meta.displayName}」被门禁拦截，已打开详情页查看原因。`);
+        showToast(`「${meta.displayName}」暂时无法启用，请查看详情。`);
         openDetail(plugin.id);
         return;
       }
-      if (next) {
-        await maybePromptSchedulerAutoAttach(record);
-      } else {
-        if (plugin.id === SCHEDULER_PLUGIN_ID) {
-          setAutoAttachPrompt(null);
-        }
-        if (isExtBridgePlugin(plugin)) {
-          dismissBrowserExtSpotlight();
-          void fetchExtBridgeStatus();
-        }
+      if (!next && isExtBridgePlugin(plugin)) {
+        dismissBrowserExtSpotlight();
+        void fetchExtBridgeStatus();
       }
     } catch (error) {
       if (isMigrationGate(error)) {
@@ -2022,7 +1940,6 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
       showToast(`「${result.name || result.id}」已强制启用。它未在当前宿主版本验证。`);
       plugins.reload();
       activity.reload();
-      await maybePromptSchedulerAutoAttach(result);
     }
   }
 
@@ -2063,62 +1980,6 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
         </button>
       ) : null}
     </div>
-  ) : null;
-
-  const autoAttachDialog = autoAttachPrompt ? (
-    <PluginModal
-      title="建议开启自动接入"
-      subtitle="定时任务后台运行"
-      icon="clock"
-      busy={autoAttachBusy}
-      onClose={() => setAutoAttachPrompt(null)}
-      onConfirm={
-        autoAttachPrompt.available && (!autoAttachPrompt.dailyInstance || autoAttachConsent)
-          ? () => void enableAutoAttachFromPrompt()
-          : undefined
-      }
-      dataAttr={{ "data-ekd-autoattach-prompt": "true" }}
-    >
-      <p className="plugin-modal-desc">
-        已启用「{autoAttachPrompt.pluginName}」，但当前未开启
-        {autoAttachPrompt.autoAttachKind === "windows_launcher" || autoAttachPrompt.platform === "windows"
-          ? " Windows 登录后自动接入"
-          : " macOS 登录后自动接入"}
-        。如果不开启，Kimi Code 重启后，定时任务要等您手动重新接入才会运行。
-      </p>
-      {autoAttachPrompt.dailyInstance ? (
-        <label className="capability-choice">
-          <input
-            type="checkbox"
-            checked={autoAttachConsent}
-            onChange={event => setAutoAttachConsent(event.target.checked)}
-          />
-          <span>我知道开启后会接入当前日常 Kimi Code 客户端界面</span>
-        </label>
-      ) : null}
-      {!autoAttachPrompt.available && autoAttachPrompt.unavailableReason ? (
-        <p className="plugin-modal-trust">{autoAttachPrompt.unavailableReason}</p>
-      ) : null}
-      {autoAttachError ? (
-        <ErrorNotice message={autoAttachError} onDismiss={() => setAutoAttachError(null)} />
-      ) : null}
-      <div className="plugin-modal-actions">
-        <ActionButton variant="quiet" onClick={() => setAutoAttachPrompt(null)} disabled={autoAttachBusy}>
-          暂不开启
-        </ActionButton>
-        {autoAttachPrompt.available ? (
-          <ActionButton
-            variant="primary"
-            icon="check"
-            onClick={() => void enableAutoAttachFromPrompt()}
-            busy={autoAttachBusy}
-            disabled={autoAttachPrompt.dailyInstance && !autoAttachConsent}
-          >
-            立即开启
-          </ActionButton>
-        ) : null}
-      </div>
-    </PluginModal>
   ) : null;
 
   const updateConfirmTarget = updateConfirmId
@@ -2209,10 +2070,12 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
         busy={extBridgeSetupBusy}
         onClose={closeExtBridgeSetupModal}
         onConfirm={() => void confirmExtBridgeSetup()}
-        confirmDisabled={extBridgeSetupBusy || extBridgeSetupLoading || safeMode}
+        confirmDisabled={extBridgeSetupBusy || extBridgeSetupLoading || !extBridgeSettled || !extBridgeState || safeMode}
         dataAttr={{ "data-ekd-extbridge-setup-modal": extBridgeSetupPluginId }}
       >
-        {extBridgeSetupLoading && !extBridgeState ? (
+        {extBridgeSettled && !extBridgeState && !extBridgeSetupLoading ? (
+          <button type="button" className="plugin-card-link" onClick={() => void openExtBridgeSetupModal(extBridgeSetupPluginId, extBridgeSetupOrigin)}>未能读取接入设置，点击重试</button>
+        ) : extBridgeSetupLoading && !extBridgeState ? (
           <p className="plugin-modal-desc">正在读取当前 Kimi Code 模型列表与代理状态…</p>
         ) : (
           <>
@@ -2408,7 +2271,7 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
             icon="check"
             onClick={() => void confirmExtBridgeSetup()}
             busy={extBridgeSetupBusy}
-            disabled={extBridgeSetupBusy || extBridgeSetupLoading || safeMode}
+            disabled={extBridgeSetupBusy || extBridgeSetupLoading || !extBridgeSettled || !extBridgeState || safeMode}
           >
             {confirmLabel}
           </ActionButton>
@@ -2527,7 +2390,6 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
         </div>
 
         {toastBanner}
-        {autoAttachDialog}
         {updateConfirmModal}
         {extBridgeSetupModal}
         {syncNotice}
@@ -2819,7 +2681,7 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
 
   const officialConfirmItem = officialConfirmId ? updateItems[officialConfirmId] ?? null : null;
 
-  const extBridgeStatusKnown = !browserExtRecord || !browserExtRecord.enabled || extBridgeState !== null;
+  const extBridgeStatusKnown = !browserExtRecord || (extBridgeSettled && extBridgeState !== null);
   const showBrowserExtSpotlight =
     !coldLoading
     && !safeMode
@@ -2836,9 +2698,8 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
       const isUpdating = updatingPluginId === plugin.id;
       const isBrowserExt = isExtBridgePlugin(plugin);
       const bridgeReady = isBrowserExt ? isExtBridgeReady(extBridgeState) : false;
-      const bridgeToggleChecked = isBrowserExt
-        ? Boolean(plugin.enabled && (extBridgeState ? extBridgeState.enabled : true))
-        : Boolean(plugin.enabled);
+      const bridge = bridgeSwitch(plugin.enabled, extBridgeState, extBridgeSettled);
+      const bridgeToggleChecked = isBrowserExt ? bridge.checked : Boolean(plugin.enabled);
       const bridgeSibling = isBrowserExt ? extBridgeState?.runtime?.systemProxy?.siblingOwner : null;
       const badge = isFaulted
         ? { label: "异常", tone: "error" as const }
@@ -2895,7 +2756,7 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
                   hideLabel
                   label={bridgeToggleChecked ? `停用「${meta.displayName}」` : `启用「${meta.displayName}」`}
                   checked={bridgeToggleChecked}
-                  disabled={isPluginToggleDisabled({
+                  disabled={(isBrowserExt && bridge.disabled) || isPluginToggleDisabled({
                     pluginId: plugin.id,
                     enabled: bridgeToggleChecked,
                     safeMode,
@@ -2931,6 +2792,11 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
                 }}
               >
                 {isUpdating ? "更新中…" : `更新 v${update.latestVersion}`}
+              </button>
+            ) : isBrowserExt && bridge.disabled ? (
+              <button type="button" className="plugin-card-link" disabled={!extBridgeSettled}
+                onClick={event => { event.stopPropagation(); void fetchExtBridgeStatus(); }}>
+                {extBridgeSettled ? "重新读取接入状态" : "读取接入状态…"}
               </button>
             ) : isBrowserExt && extBridgeStatusKnown && !bridgeReady ? (
               <button
@@ -3154,7 +3020,6 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
         />
       ) : null}
       {updateCheckError ? <ErrorNotice message={updateCheckError} onDismiss={() => setUpdateCheckError(null)} /> : null}
-      {autoAttachDialog}
       {updateConfirmModal}
       {extBridgeSetupModal}
       {syncNotice}

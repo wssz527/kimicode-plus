@@ -456,6 +456,7 @@ test("Stage 3 Medium #7: SettingsSurface exposes trusted credential vault unlock
     "useState",
     "features",
     "resetAccountVault",
+    "useRef",
     "errorText",
     outputText,
   )(
@@ -466,6 +467,7 @@ test("Stage 3 Medium #7: SettingsSurface exposes trusted credential vault unlock
     React.useState,
     { vault: async () => ({}), unlock: async () => ({}) },
     async () => ({}),
+    React.useRef,
     (err: unknown) => String(err),
   );
 
@@ -482,12 +484,12 @@ test("Stage 3 Medium #7: SettingsSurface exposes trusted credential vault unlock
       },
     }),
   );
-  assert.ok(osHtml.includes("已通过系统钥匙串自动解锁（macOS 钥匙串）"));
+  assert.ok(osHtml.includes("macOS 钥匙串自动保管，无需额外密码"));
   assert.ok(osHtml.includes('data-ekd-vault-status="os-unlocked"'));
   assert.equal(osHtml.includes("data-ekd-vault-password"), false, "auto-unlocked vault must not prompt for password");
   assert.equal(osHtml.includes("data-ekd-vault-reset"), false, "auto-unlocked vault must not show reset prompt");
 
-  // 2) Locked legacy manual password vault with OS keychain available: unlock + one-click migrate + reset entry.
+  // 2) Locked legacy manual password vault with OS keychain available: one combined action and a collapsed recovery entry.
   const lockedHtml = renderToStaticMarkup(
     React.createElement(mod.CredentialVaultSection, {
       host: fakeHost,
@@ -503,8 +505,14 @@ test("Stage 3 Medium #7: SettingsSurface exposes trusted credential vault unlock
   assert.ok(lockedHtml.includes('data-ekd-vault-status="locked"'));
   assert.ok(lockedHtml.includes('data-ekd-vault-password="true"'));
   assert.ok(lockedHtml.includes('data-ekd-vault-unlock="true"'));
-  assert.ok(lockedHtml.includes('data-ekd-vault-migrate="true"'));
-  assert.ok(lockedHtml.includes("一键迁移至系统钥匙串"));
+  assert.ok(!lockedHtml.includes('data-ekd-vault-migrate="true"'));
+  assert.ok(lockedHtml.includes("解锁并自动保管"));
+  const unavailable = renderToStaticMarkup(React.createElement(mod.CredentialVaultSection, {
+    host: fakeHost,
+    initialStatus: { unlocked: false, osKeychainAvailable: true, osKeychainRetryable: true, legacyPasswordVault: true },
+  }));
+  assert.match(unavailable, /暂时无法访问系统钥匙串/);
+  assert.doesNotMatch(unavailable, /vault-password|vault-reset|vault-migrate|旧版/);
   assert.ok(lockedHtml.includes('data-ekd-vault-reset="open"'));
   assert.ok(lockedHtml.includes("忘记密码，重置凭据库"));
   // Confirmation step must stay hidden until step 1 button is clicked.

@@ -315,9 +315,9 @@ async function openA(h: ReturnType<typeof harness>) {
   return panel(h.doc);
 }
 
-test("release uses a self-contained entry and keeps the 1.0.8 right-panel manifest contract for core 0.2.27", () => {
+test("release uses a self-contained entry and keeps the 1.0.9 right-panel manifest contract for core 0.2.27", () => {
   const manifest = JSON.parse(readFileSync(new URL("plugin.json", release), "utf8"));
-  assert.equal(manifest.version, "1.0.8");
+  assert.equal(manifest.version, "1.0.9");
   assert.equal(manifest.minCoreVersion, "0.2.27");
   assert.deepEqual(manifest.entry, { renderer: "renderer.js", settings: "renderer.js" });
   assert.deepEqual(manifest.capabilities, ["ui:entry", "ui:right-panel", "ui:settings", "metrics:read", "automation:manage", "recovery:manage", "commands"]);
@@ -746,7 +746,7 @@ test("guardrail stop alerts display plainly and read failures offer retry", asyn
   h.emit("keepalive", { type: "keepalive.session", sessionId: "A", view: session("A", { state: "stopped", stoppedReason: "coverage_low", anomaly: true }) });
   assert.match(text(card), /缓存覆盖率低于 50%/);
   h.setActive("B");
-  await until(() => text(card).includes("暂时离线"));
+  await until(() => text(card).includes("读取状态失败"));
   failB = false;
   button(card, "重试读取").click();
   await until(() => text(card).includes("单次保活中"));
@@ -808,4 +808,45 @@ test("an enabled default view without a lease offers single keepalive", async t 
   assert.match(text(one(view, '[data-ekdp-cg-start="true"]')), /单次保活/);
   assert.equal(one(view, '[data-ekdp-cg-start="true"]').parentElement!.hidden, false);
   assert.equal(one(view, '[data-ekdp-cg-stop="true"]').parentElement!.hidden, true);
+});
+
+test("unknown keepalive delivery requires a fresh read and an omitted pinned field confirms unpin", async t => {
+  let pinned = true;
+  const h = harness(t, { handle(action, params) {
+    if (action === "keepalive.session.get") return session("A", { pinned });
+    if (action === "keepalive.session.set") {
+      if (params?.mode === "pin") {
+        pinned = false;
+        const result: Data = session("A");
+        delete result.pinned;
+        return result;
+      }
+      return { effectiveEnabled: true, mode: "count", leaseId: "foreign" };
+    }
+    return defaultValue(action, params);
+  } });
+  const card = one(await openA(h), ".ekdp-cg-session-card");
+  one(card, '[data-ekdp-cg-pin="true"]').click();
+  await until(() => text(card).includes("已取消常驻标记"));
+  const start = one(card, '[data-ekdp-cg-start="true"]');
+  start.click();
+  await until(() => text(card).includes("结果未确认"));
+  start.click();
+  button(card, "刷新状态").click();
+  await until(() => !text(card).includes("结果未确认"));
+  assert.equal(h.requests("keepalive.session.set").length, 2);
+});
+
+test("a reset invalidates outstanding writes before the service can cache another account's view", async () => {
+  const { createKeepAliveService } = await import(new URL("../../../../plugins/cache-guard-src/src/services/keepalive.js", import.meta.url).href);
+  const wait = deferred<unknown>();
+  const service = createKeepAliveService({ core: { request: () => wait.promise } });
+  const prior = service.setMode("A", "count", {});
+  await Promise.resolve();
+  service.invalidateAll();
+  service.acceptLive("A", session("A", { mode: "off" }));
+  wait.resolve(session("A", { mode: "count", effectiveEnabled: true, leaseId: "old" }));
+  await prior;
+  assert.equal(service.peek("A").mode, "off");
+  service.dispose();
 });

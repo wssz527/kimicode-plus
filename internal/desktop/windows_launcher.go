@@ -142,14 +142,22 @@ func checkCoreHealth(ctx context.Context, runtime CoreRuntimeRecord, listListene
 			return false
 		}
 	}
+	version, ok := probeCoreVersion(ctx, cleanURL, cleanToken)
+	return ok && (version == "" || runtime.Version == "" || version == runtime.Version)
+}
+
+func probeCoreVersion(ctx context.Context, coreURL, token string) (string, bool) {
+	base := strings.TrimRight(strings.TrimSpace(coreURL), "/")
+	if !isStrictLoopbackHTTPURL(base) || len(strings.TrimSpace(token)) < AttachTokenMinLength {
+		return "", false
+	}
 	probeCtx, cancelProbe := context.WithTimeout(ctx, coreHealthHTTPTimeout)
 	defer cancelProbe()
-	u.Path = "/enhance/v1/health"
-	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, u.String(), nil)
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, base+"/enhance/v1/health", nil)
 	if err != nil {
-		return false
+		return "", false
 	}
-	req.Header.Set("Authorization", "Bearer "+cleanToken)
+	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(token))
 	client := &http.Client{
 		Timeout:   coreHealthHTTPTimeout,
 		Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true},
@@ -159,21 +167,25 @@ func checkCoreHealth(ctx context.Context, runtime CoreRuntimeRecord, listListene
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return false
+		return "", false
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return false
+		return "", false
 	}
 	const maxHealthBody = 64 << 10
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxHealthBody+1))
 	if err != nil || len(body) > maxHealthBody {
-		return false
+		return "", false
 	}
 	var health struct {
-		Status string `json:"status"`
+		Status  string `json:"status"`
+		Version string `json:"version"`
 	}
-	return json.Unmarshal(body, &health) == nil && health.Status == "OK"
+	if json.Unmarshal(body, &health) != nil || health.Status != "OK" {
+		return "", false
+	}
+	return strings.TrimSpace(health.Version), true
 }
 
 func windowsLauncherScriptBytes(opts WindowsLaunchOptions) ([]byte, error) {
@@ -279,6 +291,10 @@ func RunWindowsLauncher(ctx context.Context, opts WindowsLaunchOptions, deps Win
 			case <-time.After(deps.PollInterval):
 			}
 		}
+	}
+
+	if err := checkHostUIAttachVersion(coreRec.Version); err != nil {
+		return nil, err
 	}
 
 	// Step 3: Check whether a Kimi Code instance is already running for this user.

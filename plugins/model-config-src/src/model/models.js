@@ -70,10 +70,11 @@ export function normalizeModelItem(raw, knownOutputs = null) {
   const customCaps = [...capSet].filter(k => !knownCapKeys.has(k) && k !== "thinking" && k !== "always_thinking");
 
   const supportEfforts = cleanEfforts(raw?.support_efforts ?? raw?.supportEfforts);
-  const adaptiveThinking = Boolean(raw?.adaptive_thinking ?? raw?.adaptiveThinking);
+  // Some older model lists only signalled reasoning via this flag. Keep it read-only.
+  const legacyThinking = (raw?.adaptive_thinking ?? raw?.adaptiveThinking) === true;
   const thinking = capSet.has("always_thinking")
     ? "always"
-    : (capSet.has("thinking") || adaptiveThinking || supportEfforts.length > 0 ? "toggle" : "none");
+    : (capSet.has("thinking") || legacyThinking || supportEfforts.length > 0 ? "toggle" : "none");
 
   const rawDefaultEffort = raw?.default_effort ?? raw?.defaultEffort;
   const defaultEffort = thinking !== "none" && typeof rawDefaultEffort === "string" ? rawDefaultEffort.trim() : "";
@@ -84,15 +85,24 @@ export function normalizeModelItem(raw, knownOutputs = null) {
   const maxContextSize = Number.isSafeInteger(maxContextRaw) && maxContextRaw > 0 ? maxContextRaw : 0;
 
   let maxOutputSize = readOptionalPositiveInt(raw, "max_output_size", "maxOutputSize");
-  if (maxOutputSize === undefined && knownOutputs && knownOutputs.has(qualifiedKey)) {
+  if (maxOutputSize === undefined && !raw?.revision && knownOutputs && knownOutputs.has(qualifiedKey)) {
     maxOutputSize = knownOutputs.get(qualifiedKey);
   }
 
   const managed = provider.startsWith("managed:");
-  const readonly = managed || !provider;
-  const readonlyReason = managed
-    ? "内置订阅供应商由官方托管，模型能力与输出上限为只读。"
-    : (!provider ? "该模型缺少所属供应商信息，无法直接写入配置。" : "");
+  const rawReadonly = typeof raw?.readonly === "boolean" ? raw.readonly : false;
+  const rawReadonlyReason = typeof raw?.readonlyReason === "string"
+    ? raw.readonlyReason.trim()
+    : (typeof raw?.readonly_reason === "string" ? raw.readonly_reason.trim() : "");
+  const readonly = managed || !provider || rawReadonly;
+  const readonlyReason = !readonly
+    ? ""
+    : (rawReadonlyReason || (managed
+      ? "内置订阅供应商由官方托管，模型能力与输出上限为只读。"
+      : (!provider
+        ? "该模型缺少所属供应商信息，无法直接写入配置。"
+        : "该模型由官方托管或来自内置目录（api.json），当前为只读。")));
+  const revision = typeof raw?.revision === "string" ? raw.revision.trim() : undefined;
 
   return {
     id: id || qualifiedKey,
@@ -103,7 +113,6 @@ export function normalizeModelItem(raw, knownOutputs = null) {
     knownCaps,
     customCaps,
     thinking,
-    adaptiveThinking: thinking === "toggle" ? adaptiveThinking : false,
     supportEfforts: thinking === "none" ? [] : supportEfforts,
     defaultEffort,
     offEffort,
@@ -112,6 +121,7 @@ export function normalizeModelItem(raw, knownOutputs = null) {
     managed,
     readonly,
     readonlyReason,
+    revision,
   };
 }
 
@@ -137,6 +147,5 @@ export function hasCustomModelConfig(model) {
   return model.knownCaps.length > 0
     || model.thinking !== "none"
     || model.supportEfforts.length > 0
-    || model.adaptiveThinking
     || (typeof model.maxOutputSize === "number" && model.maxOutputSize > 0);
 }

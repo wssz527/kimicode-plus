@@ -365,6 +365,7 @@ test("single, selected batch and suggestions lock only the overlapping provider/
   }
   action(table.form, "batch-edit").click();
   const drawer = node(table.form, "[data-ekdp-mc-batch]");
+  for (const editor of [alpha, drawer]) assert.doesNotMatch(texts(editor), /自适应/);
   node(drawer, '[data-capability="image_in"]').click();
   action(drawer, "save").click();
   assert.equal(action(alpha, "save").disabled, true);
@@ -665,4 +666,52 @@ test("4N review regression: empty public suggestion does not treat saved model i
   assert.equal(node(form, '[data-capability="image_in"]').getAttribute("aria-pressed"), "false", "must not revert user uncheck");
   assert.match(texts(form), /暂无此模型的建议/);
   assert.doesNotMatch(texts(form), /来源：官方模型目录/);
+});
+
+test("saved model receipts use the original model id for custom aliases and nested paths", async () => {
+  const { readSavedModels } = await import(new URL("../../../../plugins/model-config-src/src/services/providers.js", import.meta.url).href);
+  const saved = readSavedModels({ models: [
+    { key: "custom", revision: "r2", model: { provider: "p", model: "group/a" } },
+    { key: "other", revision: "wrong", model: { provider: "q", model: "group/a" } },
+  ] }, "p", [{ model: "p/group/a" }]);
+  assert.equal(saved.size, 1);
+  assert.equal(saved.get("p/group/a").revision, "r2");
+});
+
+test("catalog fill preserves disabled thinking unless overwrite is selected", async () => {
+  const { buildCatalogBackfillEdit } = await import(new URL("../../../../plugins/model-config-src/src/services/suggestions.js", import.meta.url).href);
+  const model = { thinking: "none", knownCaps: [], adaptiveThinking: false, supportEfforts: [], maxContextSize: 100000 };
+  const recommended = { thinking: "toggle", adaptive_thinking: true, support_efforts: ["high"], max_output_size: 8000 };
+  const fill = (overwriteManual: boolean) => buildCatalogBackfillEdit(model, recommended, { overwriteManual });
+  assert.deepEqual(fill(false), { max_output_size: 8000 });
+  assert.equal(fill(true).thinking, "toggle");
+  model.thinking = "toggle";
+  assert.equal(fill(false).adaptive_thinking, undefined);
+  assert.equal(Object.hasOwn(fill(true), "adaptive_thinking"), false);
+});
+
+test("drafts, batch templates and suggestions never override the provider's thinking protocol", async () => {
+  const source = new URL("../../../../plugins/model-config-src/src/", import.meta.url);
+  const { normalizeModelItem } = await import(new URL("model/models.js", source).href);
+  const { createDraftFromModel, computeDraftPatch, describeReadback, batchTemplate } = await import(new URL("model/draft.js", source).href);
+  const { applySuggestionToDraft, suggestionToPendingEdit } = await import(new URL("services/suggestions.js", source).href);
+  for (const stored of [{}, { adaptive_thinking: false }, { adaptiveThinking: true }]) {
+    const item = normalizeModelItem({ id: "team/m", provider: "team", model: "m", capabilities: ["thinking"], max_context_size: 8192, ...stored });
+    const draft = createDraftFromModel(item);
+    assert.doesNotMatch(describeReadback(item), /自适应/);
+    draft.contextText = "16384";
+    assert.deepEqual(computeDraftPatch(item, draft).edit, { max_context_size: 16384 });
+    const recommendation = { thinking: "toggle", adaptive_thinking: true, support_efforts: ["high"] };
+    const result = applySuggestionToDraft(item, draft, recommendation, null);
+    assert.doesNotMatch(result.applied.join(" "), /自适应/);
+    assert.equal(Object.hasOwn(draft, "adaptiveThinking"), false);
+    assert.deepEqual(suggestionToPendingEdit(recommendation), { thinking: "toggle", support_efforts: ["high"] });
+    for (const thinking of ["toggle", "none", "always"]) {
+      draft.thinking = thinking;
+      for (const { edit } of [computeDraftPatch(item, draft), batchTemplate(draft)]) {
+        assert.equal(Object.hasOwn(edit, "adaptive_thinking"), false);
+        assert.deepEqual(edit.support_efforts ?? [], thinking === "none" ? [] : ["high"]);
+      }
+    }
+  }
 });

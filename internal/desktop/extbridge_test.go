@@ -314,6 +314,28 @@ model = "kimi-for-coding"
 	}
 }
 
+func TestNeverConnectedPluginStopDoesNotProbeOrRestoreAnotherPAC(t *testing.T) {
+	svc := newTestExtBridgeService(t, t.TempDir())
+	dir := t.TempDir()
+	mgr := extbridge.NewManager(extbridge.Options{
+		StateDir: dir, SharedLeasePath: filepath.Join(dir, "lease.json"),
+		InspectSysProxy: func(context.Context, int) extbridge.SystemProxyStatus {
+			t.Error("a module without proxy consent inspected system services")
+			return extbridge.SystemProxyStatus{Supported: true, OwnService: true}
+		},
+		RestoreSysProxy: func(context.Context, string, int) error {
+			t.Error("unexpected system change")
+			return nil
+		},
+	})
+	svc.UseExtBridge(mgr)
+	for _, deleteData := range []bool{false, true} {
+		if err := svc.ExtBridgeStopForPlugin(context.Background(), deleteData); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestExtBridgePersistenceAndPluginStopCleanup(t *testing.T) {
 	kimiHome := t.TempDir()
 	svc := newTestExtBridgeService(t, kimiHome)

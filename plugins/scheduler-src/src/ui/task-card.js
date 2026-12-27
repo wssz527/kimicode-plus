@@ -1,5 +1,5 @@
 import { el, formatDateTime } from './dom.js';
-import { keepAliveStatusText, RUN_STATUS_LABELS } from '../model/schedule-rule.js';
+import { keepAliveStatusText, RUN_STATUS_LABELS, requiresWorkspaceProtection, permissionModeBadgeText } from '../model/schedule-rule.js';
 import { checkWorkspace, requiresWorkspaceConfirmation } from '../services/workspace.js';
 
 export function createTaskCard(doc, initialTask, options, { ctx, state, actionFor, notify, refreshAll, openTaskDialog, isDisposed, service }) {
@@ -30,7 +30,7 @@ export function createTaskCard(doc, initialTask, options, { ctx, state, actionFo
     const revision = taskRevision(current);
     const stillCurrent = () => !isDisposed() && state.tasks.some(candidate => candidate.id === current.id && taskRevision(candidate) === revision);
     action.runWarning = null;
-    if (current.permissionMode === "yolo" && !current.allowDirtyYolo) {
+    if (requiresWorkspaceProtection(current.permissionMode) && !current.allowDirtyYolo) {
       const sessions = current.mode === "bound_session" ? await service.sessions() : [];
       const cwd = String(sessions.find(session => session.id === current.sessionId)?.cwd || current.cwd || "").trim();
       if (!stillCurrent()) return;
@@ -89,8 +89,9 @@ export function createTaskCard(doc, initialTask, options, { ctx, state, actionFo
     if (!warning) action.runWarning = null;
     title.textContent = task.name;
     mode.textContent = task.mode === "bound_session" ? "绑定会话" : "新开会话";
-    yolo.hidden = task.permissionMode !== "yolo";
-    yolo.textContent = task.allowDirtyYolo ? "免审批·允许脏工作区" : "免审批";
+    const showPermBadge = requiresWorkspaceProtection(task.permissionMode);
+    yolo.hidden = !showPermBadge;
+    yolo.textContent = showPermBadge ? permissionModeBadgeText(task.permissionMode, task.allowDirtyYolo) : "";
     status.className = `sched-pill${running ? " accent" : task.enabled ? " ok" : ""}`;
     status.textContent = running ? "运行中" : task.enabled ? "已启用" : "已暂停";
     toggle.textContent = task.enabled ? "启用中" : "已暂停";
@@ -110,10 +111,11 @@ export function createTaskCard(doc, initialTask, options, { ctx, state, actionFo
     cancel.disabled = action.busy;
     deleteHint.hidden = !action.confirmingDelete;
     deleteHint.textContent = `删除「${task.name}」后其运行记录也会一并移除，且无法恢复。`;
+    const permLabel = permissionModeBadgeText(task.permissionMode, false);
     runHint.hidden = !warning;
     runHint.textContent = warning ? (warning.result.kind === "unknown"
-      ? `未知工作区状态（${warning.result.error}），且该任务未开启「允许脏工作区」。请核对目录或前往编辑任务确认风险并保存后再运行。`
-      : "目录存在未提交改动，且该任务未开启「允许脏工作区」，核心会拒绝直接运行。请先清理改动，或前往编辑任务勾选风险确认并保存后再运行。") : "";
+      ? `未知工作区状态（${warning.result.error}），且当前「${permLabel}」任务未开启「允许脏工作区」。请核对目录或前往编辑任务确认风险并保存后再运行。`
+      : `目录存在未提交改动，且当前「${permLabel}」任务未开启「允许脏工作区」，核心会拒绝直接运行。请先清理改动，或前往编辑任务勾选风险确认并保存后再运行。`) : "";
 
     const rows = [
       ["调度：", task.scheduleSummary || "—"],

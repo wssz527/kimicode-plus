@@ -110,7 +110,8 @@ export async function activate(ctx) {
       return { ...row, providerId: "", pendingOnly: true, newForm: true };
     }
     if (resolved.providerId && resolved.status === "ready") {
-      return { ...row, providerId: resolved.providerId };
+      // The outer provider form owns the commit, including Cancel.
+      return { ...row, providerId: resolved.providerId, pendingOnly: true };
     }
     const draftIdentity = providerIdentity(matched.form);
     const draftProviderId = String(draftIdentity.name || "").trim();

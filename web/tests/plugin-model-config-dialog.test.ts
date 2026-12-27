@@ -335,7 +335,7 @@ function withFakeGlobals(doc: DomDoc, fn: () => Promise<void>): Promise<void> {
   });
   Object.defineProperty(doc, "defaultView", {
     configurable: true,
-    value: { HTMLInputElement: FakeHTMLInputElement, Event, MutationObserver: undefined },
+    value: Object.assign(new EventTarget(), { HTMLInputElement: FakeHTMLInputElement, Event, MutationObserver: undefined }),
   });
   globalThis.document = doc as unknown as Document;
   globalThis.window = globalThis as unknown as Window & typeof globalThis;
@@ -410,7 +410,7 @@ test("model-config dialog panel saves extended capabilities for saved model and 
     receipts: new Map(),
     save: async (providerId: string, entries: Array<{ model: string; edit: Record<string, unknown> }>) => {
       for (const entry of entries) saved.push({ providerId, ...entry });
-      return new Map();
+      return new Map(entries.map(e => [e.model, store.snapshot.byKey.get(e.model)]));
     },
     refresh: async () => {},
     subscribe: () => () => {},
@@ -427,6 +427,11 @@ test("model-config dialog panel saves extended capabilities for saved model and 
     assert.equal((d.buildEdit().edit as Record<string, unknown>).thinking, "toggle");
     const defaultInput = d.node.querySelector("[data-ekdp-mc-default-effort]") as unknown as unknown as DomNode;
     assert.equal(defaultInput.value, "low", "seeded default_effort from model record");
+    assert.equal(d.node.querySelector("[data-ekdp-mc-adaptive]"), null);
+    const control = d.node.querySelector("[data-ekdp-mc-tool-use]")!;
+    assert.equal(control.getAttribute("role"), "switch");
+    assert.equal(control.getAttribute("aria-label"), "工具调用");
+    assert.match(control.getAttribute("aria-checked") ?? "", /^(true|false)$/);
 
     defaultInput.value = "max";
     defaultInput.dispatchEvent({ type: "input", preventDefault: () => {}, stopPropagation: () => {} });
@@ -443,10 +448,12 @@ test("model-config dialog panel saves extended capabilities for saved model and 
     assert.equal(ok, true);
     assert.equal(saved.length, 1, "providers.updateModel called once");
     const edit = saved[0]!.edit as Record<string, unknown>;
-    assert.equal(edit.default_effort, "max");
+    assert.equal(edit.default_effort, undefined);
+    assert.equal(defaultInput.disabled, true);
     assert.equal(edit.off_effort, "none");
     assert.equal(edit.thinking, "toggle");
-    assert.deepEqual(edit.support_efforts, ["low", "high", "max"], "default_effort max is included in support_efforts");
+    assert.equal(Object.hasOwn(edit, "adaptive_thinking"), false);
+    assert.deepEqual(edit.support_efforts, ["low", "high"], "read-only defaults cannot change efforts");
     assert.ok((edit.capabilities as string[]).includes("thinking"));
     assert.ok((edit.capabilities as string[]).includes("tool_use"));
   } finally {
@@ -454,21 +461,18 @@ test("model-config dialog panel saves extended capabilities for saved model and 
   }
 });
 
-test("model-config dialog intercepts dirty official confirm, persists once, closes via official confirm; non-dirty passes through; failure keeps dialog open", async () => {
+test("model-config dialog intercepts dirty official confirm, stages changes until outer save and leaves invalid input open", async () => {
   const doc = new DomDoc();
   await withFakeGlobals(doc, async () => {
-    let failNext = false;
+
     let calls = 0;
-    let lastPayload: Record<string, unknown> = {};
-    const { ctx } = makeCtx(doc, async (action, payload) => {
+    const { ctx } = makeCtx(doc, async action => {
       if (action === "models.list") {
-        return { items: [{ id: "team/glm-5.3-flash", provider: "team", model: "glm-5.3-flash", max_context_size: 131072, max_output_size: 8192, capabilities: ["tool_use", "thinking"], support_efforts: ["low", "high"], default_effort: "high", off_effort: "none", adaptive_thinking: true }] };
+        return { items: [{ revision: "r1", id: "team/glm-5.3-flash", provider: "team", model: "glm-5.3-flash", max_context_size: 131072, max_output_size: 8192, capabilities: ["tool_use", "thinking"], support_efforts: ["low", "high"], default_effort: "high", off_effort: "none", adaptive_thinking: true }] };
       }
       if (action === "providers.updateModel") {
         calls += 1;
-        lastPayload = payload!;
-        if (failNext) throw new Error("official daemon rejected update");
-        return { key: "team/glm-5.3-flash", model: { id: "team/glm-5.3-flash", provider: "team", model: "glm-5.3-flash", ...payload!.edit as Record<string, unknown> } };
+
       }
       return {};
     }, {});
@@ -497,15 +501,16 @@ test("model-config dialog intercepts dirty official confirm, persists once, clos
       d.confirmBtn.click();
       assert.equal(d.officialConfirmCalls.length, 1, "dirty click suppressed original official confirm synchronously");
       await sleep(40);
-      assert.equal(calls, 1, "dirty confirm triggers providers.updateModel once");
-      assert.equal(lastPayload.providerId, "team");
-      assert.equal(lastPayload.model, "team/glm-5.3-flash");
-      const sentEdit = lastPayload.edit as Record<string, unknown>;
-      assert.deepEqual(sentEdit.support_efforts, ["low", "high", "medium"]);
-      assert.equal(sentEdit.default_effort, "high");
-      assert.equal(sentEdit.off_effort, "none");
-      assert.equal(sentEdit.adaptive_thinking, true);
-      assert.equal(sentEdit.dynamic_tools, false, "dynamic_tools explicit boolean sent");
+      assert.equal(calls, 0, "outer form owns the write");
+      const drafts = (globalThis as Record<symbol, unknown>)[Symbol.for("ekd.providerPendingModels")] as Map<string,Map<string,Record<string,unknown>>>;
+      const pending = drafts.get("team")!.get("glm-5.3-flash")!;
+      assert.equal(pending.expectedRevision, "r1");
+      assert.equal(pending.originalModelId, "glm-5.3-flash");
+      assert.deepEqual(pending.support_efforts, ["low", "high", "medium"]);
+      assert.equal(Object.hasOwn(pending, "adaptive_thinking"), false);
+      assert.equal(pending.default_effort, undefined);
+      assert.equal(pending.max_context_size, undefined);
+      assert.equal(pending.max_output_size, undefined);
       assert.equal(d.officialConfirmCalls.length, 2, "after save success, official confirm replayed to write back official 5 fields and close");
       const rowCtx = form.rowNodes[0]!.querySelectorAll("input")[1] as unknown as DomNode;
       assert.equal(rowCtx.value, "131072");
@@ -515,13 +520,13 @@ test("model-config dialog intercepts dirty official confirm, persists once, clos
       d.officialConfirmCalls.length = 0;
       tokenChip.click(); // toggle medium off -> dirty again
       await sleep(30);
-      failNext = true;
+      changeInput(d.ctxInput, "invalid");
       d.confirmBtn.click();
       await sleep(40);
       assert.equal(d.isClosed(), false, "failed save must not close dialog");
       assert.equal(d.officialConfirmCalls.length, 0, "official confirm not replayed on failure");
       const status = d.dialog.querySelector("[data-ekdp-mc-dialog-status]")!;
-      assert.match(status.textContent, /保存失败.*official daemon rejected update/);
+      assert.match(status.textContent, /保存失败/);
       assert.equal(d.dialog.querySelectorAll("[data-ekdp-mc-dialog-panel]").length, 1, "panel mounted only once");
     } finally {
       await cleanup();
@@ -562,6 +567,7 @@ test("model-config dialog fill-suggestion populates official inputs, switches an
       assert.equal(d.capSwitches.image_in!.getAttribute("aria-checked"), "true", "official image switch toggled");
       assert.equal(d.capSwitches.dynamically_loaded_tools!.getAttribute("aria-checked"), "true", "official dynamic tools switch toggled");
 
+      assert.equal(Object.hasOwn(handle!.buildEdit().edit as object, "adaptive_thinking"), false);
       const saved = await handle!.save({ closeAfter: false });
       assert.equal(saved, true, "pending draft prepared without throwing");
       assert.equal(rpcCalls.filter(c => c.action === "providers.updateModel").length, 0);
@@ -578,7 +584,7 @@ function mountTestPanel(doc: DomDoc, d: ReturnType<typeof buildAdvancedDialog>, 
     snapshot: { loaded: true, byKey: new Map([["team/alpha", model]]) },
     save: async (_: string, entries: Array<{edit: Record<string, unknown>}>) => {
       edits.push(entries[0]!.edit);
-      return new Map();
+      return new Map([["team/alpha", model]]);
     },
   };
   const { ctx } = makeCtx(doc, async () => ({}), {});
@@ -627,11 +633,11 @@ test("dialog waits for delayed effort rows, blur cleanup and input commits befor
     d.confirmBtn.addEventListener("click", () => replayed.push(inputs().map(i => committed.get(i) ?? "?")));
     try {
       handle.node.querySelector('[data-ekdp-mc-action="effort-preset-标准"]')!.click();
-      changeInput(handle.node.querySelector("[data-ekdp-mc-default-effort]") as DomNode, "max");
+
       d.confirmBtn.click();
       d.confirmBtn.click();
       for (let i = 0; i < 60 && !replayed.length; i++) await sleep(5);
-      assert.deepEqual(replayed, [["low", "medium", "high", "max"]]);
+      assert.deepEqual(replayed, [["low", "medium", "high"]]);
       assert.equal(edits.length, 1);
       assert.deepEqual(edits[0]!.support_efforts, replayed[0]);
     } finally {
@@ -779,7 +785,7 @@ test("managed 1.8 rows use the fixed four-column grid even without action button
   });
 });
 
-test("a preset enables thinking on an initially disabled model and supplies the opening limits for direct save", async () => {
+test("a preset enables thinking on an initially disabled model and stages only the extension fields for outer save", async () => {
   const doc = new DomDoc();
   await withFakeGlobals(doc, async () => {
     const {ctx, rpcCalls} = makeCtx(doc, async action => action === "models.list" ? {
@@ -794,11 +800,13 @@ test("a preset enables thinking on an initially disabled model and supplies the 
       changeInput(d.ctxInput, "16384");
       d.confirmBtn.click();
       for (let count=0; count<60 && !d.isClosed(); count++) await sleep(5);
-      const sent = rpcCalls.find(c => c.action === "providers.updateModel")?.payload;
-      assert.ok(sent);
-      assert.deepEqual((sent.edit as Record<string,unknown>).support_efforts, ["low","high"]);
-      assert.equal((sent.edit as Record<string,unknown>).thinking, "toggle");
-      assert.deepEqual(sent.expectedLimits, {max_context_size:8192, max_output_size:2048});
+      assert.equal(rpcCalls.some(c => c.action === "providers.updateModel"), false);
+      const drafts = (globalThis as Record<symbol, unknown>)[Symbol.for("ekd.providerPendingModels")] as Map<string,Map<string,Record<string,unknown>>>;
+      const sent = drafts.get("team")!.get("alpha")!;
+      assert.deepEqual(sent.support_efforts, ["low","high"]);
+      assert.equal(sent.thinking,"toggle");
+      assert.equal(sent.max_context_size, undefined);
+      assert.equal(d.ctxInput.value, "16384");
     } finally { cleanup(); }
   });
 });
@@ -831,7 +839,7 @@ test("new provider with a provisional ID keeps its draft only for the lifetime o
   });
 });
 
-test("a newer models.list after a direct save supersedes the cached receipt when reopening the dialog", async () => {
+test("a newer models.list supersedes the displayed default while a dialog edit is pending", async () => {
   const doc = new DomDoc();
   await withFakeGlobals(doc, async () => {
     let saved = false;
@@ -854,7 +862,10 @@ test("a newer models.list after a direct save supersedes the cached receipt when
       first.dialog.querySelector("[data-ekdp-mc-tool-use]")!.click();
       first.confirmBtn.click();
       await sleep(25);
-      assert.ok(saved);
+      assert.equal(saved, false);
+      saved = true;
+      document.defaultView!.dispatchEvent(new Event("ekdp-mc:models-updated"));
+      await sleep(25);
       assert.ok(rpcCalls.filter(c => c.action === "models.list").length >= 2);
       first.dialog.remove();
       const next = open();
@@ -862,5 +873,39 @@ test("a newer models.list after a direct save supersedes the cached receipt when
       await sleep(20);
       assert.equal((next.dialog.querySelector("[data-ekdp-mc-default-effort]") as DomNode).value, "high");
     } finally { cleanup(); }
+  });
+});
+
+test("native grid batch edit stages every revision and discards changes on close", async () => {
+  const doc = new DomDoc();
+  await withFakeGlobals(doc, async () => {
+    const models = ["group/alpha", "beta"].map((model, i) => ({
+      id: `team/${model}`, provider: "team", model, revision: `r${i}`, max_context_size: 65536,
+    }));
+    buildTable180(doc, models.map(m => ({ id: m.model, context: "65536" })));
+    const { ctx, rpcCalls } = makeCtx(doc, async action => action === "models.list" ? { items: models } : {}, {});
+    const cleanup = await mc.activate(ctx);
+    const key = Symbol.for("ekd.providerPendingModels");
+    const globals = globalThis as Record<symbol, unknown>;
+    try {
+      await sleep(40);
+      for (const selector of ['[data-ekdp-mc-action="batch-toggle"]', '[data-ekdp-mc-action="select-all"]',
+        '[data-ekdp-mc-action="batch-edit"]', '[data-capability="video_in"]', '[data-ekdp-mc-action="save"]']) {
+        const control = doc.body.querySelector(selector) as unknown as DomNode;
+        assert.ok(control, selector);
+        control.click();
+      }
+      await sleep(35);
+      const drafts = globals[key] as Map<string, Map<string, Record<string, unknown>>>;
+      for (const m of models) {
+        const draft = drafts.get("team")!.get(m.model)!;
+        assert.equal(draft.expectedRevision, m.revision);
+        assert.equal(draft.originalModelId, m.model);
+        assert.deepEqual(draft.capabilities, ["video_in"]);
+      }
+      assert.ok(rpcCalls.every(c => c.action === "models.list"));
+      await cleanup();
+      assert.equal(drafts.has("team"), false);
+    } finally { await cleanup(); delete globals[key]; }
   });
 });

@@ -183,13 +183,14 @@ func sessionIsArchivedOrDone(session NativeSession) bool {
 }
 
 func goalActiveForIdleKeepAlive(raw json.RawMessage) bool {
-	if len(raw) == 0 || string(raw) == "null" {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
 		return false
 	}
 	var goal struct {
 		Status string `json:"status"`
 	}
-	if json.Unmarshal(raw, &goal) != nil {
+	if json.Unmarshal([]byte(trimmed), &goal) != nil {
 		return false
 	}
 	return strings.EqualFold(strings.TrimSpace(goal.Status), "active")
@@ -531,7 +532,7 @@ func (s *NativeService) readCombinedSubscriptionQuota(ctx context.Context, princ
 					if cs.Status != "ok" || cs.Stale || codeUsageHasExpiredReset(cs, now) {
 						refreshCode = true
 					} else if cs.ObservedAt != nil {
-						if obs, parsed := parseAccountQuotaTimestamp(*cs.ObservedAt); !parsed || now.Sub(obs) > quotaFreshnessTTL {
+						if obs, parsed := parseAccountQuotaTimestamp(*cs.ObservedAt); !parsed || !quotaObservationFresh(obs, now) {
 							refreshCode = true
 						}
 					}
@@ -698,7 +699,7 @@ func evaluateSubscriptionQuotaAdmission(summary AccountQuotaSummary, allowWallet
 	if summary.Status != "ok" {
 		return 0, false, "", firstNonEmpty(summary.Error, "额度状态未知，已拒绝自动请求")
 	}
-	if checked, parsed := parseAccountQuotaTimestamp(summary.CheckedAt); !parsed || now.Sub(checked) > quotaFreshnessTTL {
+	if checked, parsed := parseAccountQuotaTimestamp(summary.CheckedAt); !parsed || !quotaObservationFresh(checked, now) {
 		return 0, false, "", "额度读数已过期，需重新刷新"
 	}
 	if !summary.weeklyWindowResolved() {
@@ -719,7 +720,7 @@ func evaluateSubscriptionQuotaAdmission(summary AccountQuotaSummary, allowWallet
 			return 0, false, "", fmt.Sprintf("额度窗口 %s 状态未知，已拒绝自动请求", label)
 		}
 		if win.ObservedAt != "" {
-			if obs, parsed := parseAccountQuotaTimestamp(win.ObservedAt); !parsed || now.Sub(obs) > quotaFreshnessTTL {
+			if obs, parsed := parseAccountQuotaTimestamp(win.ObservedAt); !parsed || !quotaObservationFresh(obs, now) {
 				return 0, false, "", fmt.Sprintf("额度窗口 %s 观测时间已过期", label)
 			}
 		}
@@ -743,7 +744,7 @@ func evaluateSubscriptionQuotaAdmission(summary AccountQuotaSummary, allowWallet
 		return 0, false, "", "钱包状态未知，已拒绝自动请求"
 	}
 	if summary.Wallet.ObservedAt != "" {
-		if obs, parsed := parseAccountQuotaTimestamp(summary.Wallet.ObservedAt); !parsed || now.Sub(obs) > quotaFreshnessTTL {
+		if obs, parsed := parseAccountQuotaTimestamp(summary.Wallet.ObservedAt); !parsed || !quotaObservationFresh(obs, now) {
 			return 0, false, "", "钱包观测状态已过期，需重新刷新"
 		}
 	}
@@ -1437,7 +1438,54 @@ func checkKeepAliveCapacityMargin(session NativeSession, step cache.Step, cfg ma
 }
 
 func idleKeepAliveBlocked(snapshot automationSnapshot, live cache.LiveSignals) bool {
-	return compactionBlocked(snapshot, live) || goalBlocksIdle(snapshot) || goalActiveForIdleKeepAlive(snapshot.goal)
+	return compactionBlocked(snapshot, live) || goalBlocksIdle(snapshot) || (snapshot.goalKnown && goalActiveForIdleKeepAlive(snapshot.goal))
+}
+
+// A background candidate may have no UI subscriber. Borrow one ref only
+// for the current check, through the last send guard if a job is started.
+// Normal cache eviction still applies after we drop this ref.
+func (s *NativeService) holdIdleGoal(ctx context.Context, id string, loaded *cachedSession) func() {
+	if !loaded.goalEndpointMissing || loaded.goalKnown || sessionIsArchivedOrDone(loaded.session) ||
+		s.mainAgentHeld(id) || s.kap.connectionEpoch() == 0 || ctx.Err() != nil {
+		return nil
+	}
+	s.mu.Lock()
+	beforeTurns := s.cache[id].turnsRevision
+	s.mu.Unlock()
+	if err := s.WatchSession(id); err != nil {
+		return nil
+	}
+	release := func() { s.unwatchSessionAgents(id, nil, true) }
+	// Desktop 1.8 sends goal, todo and queue before the async turns page.
+	// Let that page advance the revision before starting the final read guard.
+	wait, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		current, ok := s.liveGoalSession(id)
+		if ok && (current.turnsRevision != beforeTurns || wait.Err() != nil) && ctx.Err() == nil {
+			// Older servers may omit the page. The HTTP history is still
+			// checked again before commit, including the last turn ID.
+			loaded.goal, loaded.goalEpoch, loaded.goalKnown = cloneGoalRaw(current.goal), current.goalEpoch, true
+			return release
+		}
+		if wait.Err() != nil {
+			return release
+		}
+		select {
+		case <-wait.Done():
+		case <-ticker.C:
+		}
+	}
+}
+
+func (s *NativeService) liveGoalAllowsIdleKeepAlive(id string, expectedEpoch uint64) bool {
+	current, ok := s.liveGoalSession(id)
+	if !ok || current.goalEpoch != expectedEpoch || current.queuedInput || current.turnsError != "" {
+		return false
+	}
+	return !goalBlocksAutomation(current.goal) && !goalActiveForIdleKeepAlive(current.goal)
 }
 
 type keepAliveDecision struct {
@@ -1784,7 +1832,7 @@ func (s *NativeService) authorizeSingleAutoKeepAliveLease(
 	now time.Time,
 	persistStop bool,
 ) (sessionKeepAliveRecord, bool) {
-	if !settings.IdleKeepAlive.Enabled || s.isSafe() || s.isAutomationPausedForSwitch() || s.isSessionRecoveryOwned(settings, id) {
+	if !settings.IdleKeepAlive.Enabled || s.isSafe() || s.isAutomationPausedForSwitch() || s.isSessionRecoveryOwned(settings, id) || s.sessionAutomationHeld(ctx, id) {
 		return sessionKeepAliveRecord{}, false
 	}
 	s.idleStateMu.Lock()
@@ -1840,8 +1888,12 @@ func (s *NativeService) authorizeSingleAutoKeepAliveLease(
 	if err != nil {
 		return record, false
 	}
+	releaseGoal := s.holdIdleGoal(ctx, id, &loaded)
+	if releaseGoal != nil {
+		defer releaseGoal()
+	}
 	fresh := snapshotFromCache(loaded)
-	if sessionIsArchivedOrDone(fresh.session) || idleKeepAliveBlocked(fresh, s.automationLive(ctx, fresh)) || !fresh.goalKnown || len(loaded.turns) == 0 || s.isAutomationPausedForSwitch() {
+	if sessionIsArchivedOrDone(fresh.session) || idleKeepAliveBlocked(fresh, s.automationLive(ctx, fresh)) || !fresh.goalKnown || (fresh.goalEpoch != 0 && !s.liveGoalAllowsIdleKeepAlive(id, fresh.goalEpoch)) || len(loaded.turns) == 0 || s.isAutomationPausedForSwitch() || s.sessionAutomationHeld(ctx, id) {
 		return record, false
 	}
 	if snapshot.session.UpdatedAt != fresh.session.UpdatedAt || snapshot.session.Model != fresh.session.Model {
@@ -1901,6 +1953,9 @@ func (s *NativeService) authorizeSingleAutoKeepAliveLease(
 		return record, false
 	}
 	if !isPinned && len(s.activeAutoKeepAliveLeaseIDs(ctx, now)) >= maxSessions {
+		return record, false
+	}
+	if (fresh.goalEpoch != 0 && !s.liveGoalAllowsIdleKeepAlive(id, fresh.goalEpoch)) || s.sessionAutomationHeld(ctx, id) {
 		return record, false
 	}
 	anchorTurnID := firstNonEmpty(step.TurnID, lastTurn.TurnID)
@@ -2130,7 +2185,7 @@ func (s *NativeService) runIdleKeepAliveOnceWithPrefetch(ctx context.Context, se
 	nextAt = now.Add(automationScanInterval)
 
 	// Prepare phase (NO automationMu, NO automationCommitWG).
-	if s.hasUnresolvedAutomationIntent(ctx, id, record.LeaseID, record.Mode) {
+	if s.sessionAutomationHeld(ctx, id) || s.hasUnresolvedAutomationIntent(ctx, id, record.LeaseID, record.Mode) {
 		return
 	}
 	loaded, err := s.readSession(ctx, id)
@@ -2138,11 +2193,32 @@ func (s *NativeService) runIdleKeepAliveOnceWithPrefetch(ctx context.Context, se
 		s.deferIdleKeepAlive(ctx, record, "暂时无法读取会话，稍后重试", now)
 		return now.Add(idleKeepAliveRetryDelay)
 	}
+	releaseGoal := s.holdIdleGoal(ctx, id, &loaded)
+	defer func() {
+		if releaseGoal != nil {
+			releaseGoal()
+		}
+	}()
+	if releaseGoal != nil && loaded.goalKnown {
+		// Subscription snapshots advance the revision. Start the commit guard
+		// after those frames, and re-read the session against that revision.
+		current, present := s.automationSnapshot(id)
+		if !present || current.session.UpdatedAt != snapshot.session.UpdatedAt || current.session.Model != snapshot.session.Model ||
+			current.session.CWD != snapshot.session.CWD || idleKeepAliveBlocked(current, s.automationLive(ctx, current)) || len(loaded.turns) == 0 {
+			return
+		}
+		previousTurn := loaded.turns[len(loaded.turns)-1].TurnID
+		snapshot = current
+		loaded, err = s.readSession(ctx, id)
+		if err != nil || len(loaded.turns) == 0 || loaded.turns[len(loaded.turns)-1].TurnID != previousTurn || loaded.session.CWD != snapshot.session.CWD {
+			return
+		}
+	}
 	fresh := snapshotFromCache(loaded)
 	if sessionIsArchivedOrDone(fresh.session) || idleKeepAliveBlocked(fresh, s.automationLive(ctx, fresh)) || len(loaded.turns) == 0 || s.isAutomationPausedForSwitch() {
 		return
 	}
-	if !fresh.goalKnown {
+	if !fresh.goalKnown || (fresh.goalEpoch != 0 && !s.hasCurrentLiveGoalEpoch(fresh.goalEpoch)) {
 		s.deferIdleKeepAlive(ctx, record, "暂时无法确认目标状态，稍后重试", now)
 		return now.Add(idleKeepAliveRetryDelay)
 	}
@@ -2199,6 +2275,14 @@ func (s *NativeService) runIdleKeepAliveOnceWithPrefetch(ctx context.Context, se
 	if !ok || latest.revision != snapshot.revision || idleKeepAliveBlocked(latest, s.automationLive(ctx, latest)) {
 		return
 	}
+	if fresh.goalEpoch != 0 && !s.liveGoalAllowsIdleKeepAlive(id, fresh.goalEpoch) {
+		s.deferIdleKeepAlive(ctx, record, "暂时无法确认目标状态，稍后重试", now)
+		return now.Add(idleKeepAliveRetryDelay)
+	}
+
+	if s.sessionAutomationHeld(ctx, id) {
+		return
+	}
 
 	// Commit phase: enter barrier, acquire per-account consumption lock, reserve under automationMu.
 	leaveCommit, entered := s.tryEnterAutomationCommit()
@@ -2213,7 +2297,7 @@ func (s *NativeService) runIdleKeepAliveOnceWithPrefetch(ctx context.Context, se
 	s.automationMu.Lock()
 	freshSettings, settingsErr := s.automationSettings(ctx)
 	stillEnabled, _ := effectiveIdleConfig(freshSettings, record)
-	if settingsErr != nil || !stillEnabled || s.isSafe() || s.isAutomationPausedForSwitch() || s.isSessionRecoveryOwned(freshSettings, id) || s.hasUnresolvedAutomationIntent(ctx, id, record.LeaseID, record.Mode) {
+	if settingsErr != nil || !stillEnabled || s.isSafe() || s.isAutomationPausedForSwitch() || s.isSessionRecoveryOwned(freshSettings, id) || s.hasUnresolvedAutomationIntent(ctx, id, record.LeaseID, record.Mode) || (fresh.goalEpoch != 0 && !s.liveGoalAllowsIdleKeepAlive(id, fresh.goalEpoch)) {
 		s.automationMu.Unlock()
 		releaseConsume()
 		leaveCommit()
@@ -2271,9 +2355,14 @@ func (s *NativeService) runIdleKeepAliveOnceWithPrefetch(ctx context.Context, se
 		message:       message, cwd: fresh.session.CWD, priorStep: step,
 		before: before, estimate: estimate, sentAt: now, binding: liveBinding,
 	}
+	releaseAfterSend := releaseGoal
+	releaseGoal = nil
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
+		if releaseAfterSend != nil {
+			defer releaseAfterSend()
+		}
 		s.sendIdleKeepAlive(job, leaveCommit, releaseConsume)
 	}()
 	return
@@ -2340,7 +2429,7 @@ func (s *NativeService) sendIdleKeepAlive(job idleKeepAliveJob, leaveCommit, rel
 	}
 	loaded, err := s.readSession(ctx, job.sessionID)
 	latest := snapshotFromCache(loaded)
-	if err != nil || !latest.goalKnown || sessionIsArchivedOrDone(latest.session) || idleKeepAliveBlocked(latest, s.automationLive(ctx, latest)) ||
+	if err != nil || !latest.goalKnown || (latest.goalEpoch != 0 && !s.liveGoalAllowsIdleKeepAlive(job.sessionID, latest.goalEpoch)) || sessionIsArchivedOrDone(latest.session) || idleKeepAliveBlocked(latest, s.automationLive(ctx, latest)) ||
 		latest.session.CWD != job.cwd || latest.session.Model != snapshot.session.Model || latest.session.UpdatedAt != snapshot.session.UpdatedAt ||
 		len(loaded.turns) == 0 || loaded.turns[len(loaded.turns)-1].TurnID != job.preLastTurnID || s.isAutomationPausedForSwitch() {
 		cancel()
@@ -2362,8 +2451,22 @@ func (s *NativeService) sendIdleKeepAlive(job idleKeepAliveJob, leaveCommit, rel
 		s.finishIdleKeepAlive(job, "", "cancelled", "已达到本次保活截止时间", "until_expired", false, true)
 		return
 	}
+	if latest.goalEpoch != 0 && !s.liveGoalAllowsIdleKeepAlive(job.sessionID, latest.goalEpoch) {
+		cancel()
+		s.finishIdleKeepAlive(job, "", "cancelled", "发送前无法确认目标状态，稍后重试", "", false, true)
+		return
+	}
+	releaseSession, err := s.beginSessionAutomation(ctx, job.sessionID)
+	if err != nil {
+		cancel()
+		s.finishIdleKeepAlive(job, "", "cancelled", firstNonEmpty(err.Error(), "会话已暂停自动操作或接管状态不可核实"), "", false, true)
+		return
+	}
 	body := map[string]any{"content": []any{map[string]string{"type": "text", "text": job.message}}}
 	raw, err := s.kap.Request(ctx, http.MethodPost, "/sessions/"+url.PathEscape(job.sessionID)+"/prompts", body)
+	if releaseSession != nil {
+		releaseSession()
+	}
 	cancel()
 	if err != nil {
 		var transport *kapTransportError

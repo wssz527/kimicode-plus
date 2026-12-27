@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { features } from "../features";
 import type { PluginRecord } from "../api";
 import { ActionButton, ErrorNotice, Field, InfoNote, Panel } from "./ui";
@@ -105,7 +105,13 @@ function CredentialRow({
 export function PluginCredentials({ plugin }: { plugin: PluginRecord }) {
   const names = declaredCredentialNames(plugin);
   const granted = grantedCredentialNames(plugin);
-  const vault = useResource("vault", features.vault);
+  const vault = useResource("vault", features.vault, { enabled: names.length > 0 });
+  const unavailable = vault.data?.osKeychainRetryable === true;
+  useEffect(() => {
+    if (!unavailable) return;
+    const timer = setTimeout(() => void vault.reload(), 2500);
+    return () => clearTimeout(timer);
+  }, [unavailable, vault.reload]);
   const action = useAction<unknown>();
   const resetAction = useAction<unknown>();
   const [password, setPassword] = useState("");
@@ -140,12 +146,12 @@ export function PluginCredentials({ plugin }: { plugin: PluginRecord }) {
   return (
     <Panel title="凭据">
       <p className="panel-note">
-        这是增强插件声明要用的凭据。明文只在核心，界面只显示是否已设置；添加、替换和删除都在这里完成。
+        密钥仅在本机加密保存。
       </p>
       {ungranted.length > 0 ? (
         <InfoNote tone="warn">
           <p>
-            {ungranted.join("、")} 尚未获得凭据权限，增强插件暂时无法读取。卸载后重新安装即可重新授权。
+            {ungranted.join("、")} 未获授权，插件暂时无法使用。
           </p>
         </InfoNote>
       ) : null}
@@ -155,11 +161,18 @@ export function PluginCredentials({ plugin }: { plugin: PluginRecord }) {
       {unlocked && osKeychain ? (
         <InfoNote>
           <p>
-            凭据由系统凭据库自动托管（macOS 钥匙串 / Windows DPAPI），无需再记密码；换机或清空系统钥匙串后才需要重新解锁。
+            凭据由系统自动保管，无需额外密码。
           </p>
         </InfoNote>
       ) : null}
-      {!unlocked && !vault.error ? (
+      {unavailable ? <InfoNote tone="warn">
+        <p>暂时无法访问系统钥匙串。</p>
+        <ActionButton variant="quiet" disabled={vault.loading || action.busy} onClick={async () => {
+          if (await action.run(features.retryVault)) await vault.reload();
+        }}>{action.busy ? "正在重试…" : "重试"}</ActionButton>
+        {action.error ? <ErrorNotice message="暂时无法连接，请稍后重试。" /> : null}
+      </InfoNote> : null}
+      {vault.data && !unavailable && !unlocked && !vault.error ? (
         <form
           className="plugin-credential-unlock"
           onSubmit={event => {
@@ -173,11 +186,11 @@ export function PluginCredentials({ plugin }: { plugin: PluginRecord }) {
             hint={
               legacyPasswordVault
                 ? osKeychainAvailable
-                  ? "输入一次原口令即可解锁，随后会转入系统凭据库自动托管，以后不再询问。"
-                  : "这是旧版密码保护的凭据库。输入原口令解锁；忘记口令可重置。"
+                  ? "输入原密码，解锁后将尝试由系统自动保管。"
+                  : "输入原密码，重启后需要重新输入。"
                 : osKeychainAvailable
-                  ? "首次设置需至少 12 个字符。设置后会存入系统凭据库，重启时自动解锁。"
-                  : "首次设置需至少 12 个字符。口令只在内存中用于解密，重启后需要重新输入。"
+                  ? "首次设置需至少 12 字节。设置后会存入系统凭据库，重启时自动解锁。"
+                  : "首次设置需至少 12 字节。口令只在内存中用于解密，重启后需要重新输入。"
             }
           >
             <input
@@ -191,7 +204,7 @@ export function PluginCredentials({ plugin }: { plugin: PluginRecord }) {
             />
           </Field>
           <div className="inline-actions">
-            <ActionButton type="submit" icon="lock" busy={action.busy} disabled={password.length < 12 || resetAction.busy}>
+            <ActionButton type="submit" icon="lock" busy={action.busy} disabled={!password.trim() || resetAction.busy}>
               {legacyPasswordVault ? (osKeychainAvailable ? "解锁并转为自动托管" : "解锁") : "解锁 / 初始化凭据库"}
             </ActionButton>
           </div>
@@ -200,7 +213,7 @@ export function PluginCredentials({ plugin }: { plugin: PluginRecord }) {
           ) : null}
         </form>
       ) : null}
-      {!unlocked && !vault.error && (legacyPasswordVault || osKeychainAvailable) ? (
+      {!unlocked && !vault.error && !unavailable && legacyPasswordVault ? (
         confirmReset ? (
           <div className="plugin-credential-form" role="group" aria-label="重置凭据库确认">
             <p className="plugin-credential-detail">
@@ -225,14 +238,15 @@ export function PluginCredentials({ plugin }: { plugin: PluginRecord }) {
             ) : null}
           </div>
         ) : (
-          <div className="inline-actions">
+          <details>
+            <summary>忘记密码</summary>
             <ActionButton variant="quiet" icon="refresh" disabled={action.busy || resetAction.busy} onClick={() => setConfirmReset(true)}>
-              忘记旧密码？重置凭据库
+              重置凭据库
             </ActionButton>
-          </div>
+          </details>
         )
       ) : null}
-      <ul className="plugin-credential-list">
+      {vault.data && !unavailable && !vault.error ? <ul className="plugin-credential-list">
         {names.map(name => (
           <CredentialRow
             key={name}
@@ -243,7 +257,7 @@ export function PluginCredentials({ plugin }: { plugin: PluginRecord }) {
             onChanged={() => vault.reload()}
           />
         ))}
-      </ul>
+      </ul> : null}
     </Panel>
   );
 }

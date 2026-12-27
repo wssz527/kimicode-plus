@@ -81,6 +81,24 @@ function createInstallSession(env) {
   };
 }
 
+// Each renderer shares a single core budget across all plugin contexts. Leave
+// room for other windows and native controls. Do not hold slots until response:
+// events.poll may be open for seconds. Reserve a few starts for user actions.
+function createRequestPacer(now = () => performance.now()) {
+  const starts = [];
+  return function acquire(background, signal) {
+    const limit = background ? 100 : 136;
+    const time = now();
+    while (starts.length && starts[0] <= time - 1010) starts.shift();
+    if (starts.length < limit) {
+      starts.push(time);
+      return;
+    }
+    const delay = Math.ceil(starts[starts.length - limit] + 1010 - time);
+    return sleepWithSignal(delay, signal).then(() => acquire(background, signal));
+  };
+}
+
 function createBridgeTransport(
   options,
   env,
@@ -93,6 +111,7 @@ function createBridgeTransport(
   const nativeFetch = win.fetch.bind(win);
   const nativeStringify = JSON.stringify;
   const nativeParse = JSON.parse;
+  const acquire = createRequestPacer();
   const windowsLoopback = options.transport === 'windows-cdp-loopback';
 
   async function bridgeRequest(
@@ -110,6 +129,11 @@ function createBridgeTransport(
     let response;
     let body;
     for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (signal?.aborted) throw bridgeAbortReason(signal);
+      const background = action === 'core.fetch' && typeof payload?.path === 'string'
+        && /\/plugin-runtime\/(?:log|events\.poll|cache\.history|quota\.balances)$/.test(payload.path);
+      const wait = acquire(background, signal);
+      if (wait) await wait;
       if (signal?.aborted) throw bridgeAbortReason(signal);
       try {
         response = await nativeFetch(options.endpoint + '/ekd/native/v1', {
@@ -226,15 +250,26 @@ function createBridgeTransport(
       }
       encoded = btoa(binary);
     }
-    const result = await transport.request('core.fetch', {
+    const send = () => transport.request('core.fetch', {
       path: '/enhance/v1' + path,
       method,
       headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
       bodyBase64: encoded,
     }, reqOptions);
-    const text = result?.bodyBase64
-      ? new TextDecoder().decode(Uint8Array.from(atob(result.bodyBase64), character => character.charCodeAt(0)))
-      : '';
+    const decodeBody = (raw) => raw
+      ? new TextDecoder().decode(Uint8Array.from(atob(raw), character => character.charCodeAt(0))) : '';
+    let result = await send();
+    // Retry only local read refusals, never a provider quota error or an
+    // indeterminate write. Read requests from plugins are POST envelopes.
+    if (result?.status === 429 && (method === 'GET' ||
+        /^\/plugin-runtime\/(?:storage\.(?:get|list)|config\.get|agents\.(?:pool|rules)\.get|models\.list|cache\.(?:summary|history|sessions)|sessions\.list)$/.test(path))) {
+      const detail = result.bodyBase64 ? nativeParse(decodeBody(result.bodyBase64)) : null;
+      if (detail?.error?.code === 'RATE_LIMIT') {
+        await sleepWithSignal(1050, reqOptions?.signal);
+        result = await send();
+      }
+    }
+    const text = decodeBody(result?.bodyBase64);
     const parsed = text ? nativeParse(text) : null;
     if (result?.status >= 400) {
       const code = parsed?.error?.code || `HTTP_${result.status}`;
@@ -483,6 +518,7 @@ const NATIVE_RENDERER_STYLES = `
     header.chat-header~.chat-layout .ekd-session-host,header.chat-header~.ekd-session-host{padding-top:0}
     .pt-body[data-ekdp-panel]>:not(.ekdp-panel-host){display:none!important}
     .pt-body[data-ekdp-panel]>.ekdp-panel-host[hidden]{display:none!important}
+    .pt-body[data-ekdp-panel]>.ekdp-panel-host:not([hidden]){anchor-name:--ekdp-open-panel}
     .ekdp-panel-host{display:flex;flex:1;flex-direction:column;min-width:0;min-height:0;width:100%;height:100%;overflow:hidden}
     .ekdp-main-split{display:flex;flex:1 1 auto;min-width:0;min-height:0;width:100%;overflow:hidden}
     .ekdp-main-split[data-ekdp-mode="page"]>.ekdp-main-native,.ekdp-main-split[data-ekdp-mode="page"]>.ekdp-main-splitter{display:none!important}
@@ -1410,6 +1446,7 @@ function createSlotEngine(deps) {
     state.sessionHeader = null;
     unmountHandle(state.sessionHandle);
     state.sessionHandle = null;
+    state.addBeside = undefined;
     state.sessionHostElement?.remove();
     state.sessionHostElement = null;
     state.sessionRelease?.();
@@ -1420,12 +1457,12 @@ function createSlotEngine(deps) {
   }
   async function mountSessions(extraIds) {
     if (!state.features.multiSession) throw new Error('会话并排已关闭，请先在「插件 → KimiCode+」中开启');
-    for (const handle of [...state.pluginMainAreas.values()]) handle.dispose();
-    closeSessions();
     const chat = document.querySelector('.chat');
     const composer = document.querySelector('.composer');
     const container = composer?.closest('.chat-main') || chat?.closest('.chat-main');
     if (!container || !composer) throw new Error('主聊天区契约未就绪');
+    for (const handle of [...state.pluginMainAreas.values()]) handle.dispose();
+    closeSessions();
     state.sessionSidebarRelease ??= acquireSidebarCollapseBound();
     state.sessionContainer = container;
     state.sessionRelease = contain(container, 'sessions');
@@ -1435,7 +1472,17 @@ function createSlotEngine(deps) {
     state.sessionHostElement = element;
     syncSessionHeaderBound();
     const host = makeHost(closeSessions);
-    state.sessionHandle = mount(element, 'sessions', host, { initialExtraIds: extraIds, onNativeRestore: closeSessions });
+    try {
+      state.sessionHandle = mount(element, 'sessions', host, {
+        initialExtraIds: extraIds, onNativeRestore: closeSessions,
+        bindBeside: (add) => {
+          if (state.sessionHostElement === element) state.addBeside = add;
+        },
+      });
+    } catch (error) {
+      closeSessions();
+      throw error;
+    }
   }
 
   // --- Official settings dialog & sections ---------------------------------
@@ -4948,6 +4995,13 @@ function createPluginHost(deps) {
         pickFiles: async () => (await transport.request('host.pickFiles', {})) || [],
         pickDirectory: async (opts) => ((await transport.request('host.pickDirectory', opts || {}))?.path) || null,
         openSettings: async (tab) => { await openSettings(tab || ''); },
+        openSessionBeside: options.surface === 'host' && deps.mountSessions ? async (id, source) => {
+          if (state.removed || isStale() || state.safeMode || activeSession() !== source) throw new Error('当前会话不可用，请重新选择');
+          if (!state.features.multiSession) throw new Error('请先在「插件 → KimiCode+」开启会话并排');
+          if (!state.sessionHandle) return deps.mountSessions([id]);
+          if (!state.addBeside) throw new Error('并排会话尚未就绪');
+          state.addBeside(id);
+        } : undefined,
         openSession: async (id, callOptions) => {
           await transport.request('host.openSession', { id }, callOptions);
         },
@@ -6232,6 +6286,7 @@ async function installNativeRenderer(options) {
     panelContract,
     acquireSidebarCollapse,
     closeSessions,
+    mountSessions: slotEngine.mountSessions,
     openSettings,
     syncNativeEntries,
     removeEntry,

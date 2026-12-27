@@ -2,6 +2,7 @@ import { buildPreflightBody, createAvatarEl, createNode, createQuotaNode, create
 import { computeRelayWaitTarget, formatShortResetTime, relayCandidates } from "../model/quota.js";
 import {
   buildSwitchBindingParams,
+  evaluateDirectSwitch,
   dispatchAccountSwitched,
   formatError,
   isConfirmationStaleError,
@@ -36,7 +37,7 @@ function openDeleteConfirmModal(ctx, styles, fallbackContainer, account, { onCon
   targetMeta.append(targetName, targetSub);
   targetBox.append(targetMeta);
 
-  const desc = createNode(doc, "p", "ekdp-acc-note", "确定要从已保存的多账号列表中删除该账号吗？这会移除本地加密保存的该账号令牌，但不会退出当前官方 Kimi Code 登录会话。");
+  const desc = createNode(doc, "p", "ekdp-acc-note", "确定删除该已保存账号吗？这会移除本地保存的登录信息，不会退出当前登录。");
 
   const errorEl = createNode(doc, "p", "ekdp-acc-alert ekdp-acc-alert--danger");
   errorEl.setAttribute("role", "alert");
@@ -176,16 +177,41 @@ export function mountAccountManager(ctx, element, shared, surface) {
   let renameText = "";
   let preflight;
   let preflightId;
+  let preflightToken = 0;
+  let preflightAbort;
+  let preflightAbortCleanup;
   let switchError;
   let deleteModal;
   let editComposing = false;
 
   const blocked = () => Boolean(transactions.active);
 
+  function clearPreflightAbort() {
+    preflightAbortCleanup?.();
+    preflightAbortCleanup = null;
+    preflightAbort?.abort();
+    preflightAbort = null;
+  }
+
+  function nextPreflightRequest() {
+    clearPreflightAbort();
+    const controller = new AbortController();
+    if (lifecycle.signal.aborted) {
+      controller.abort();
+    } else {
+      const onDispose = () => controller.abort();
+      lifecycle.signal.addEventListener("abort", onDispose, { once: true });
+      preflightAbortCleanup = () => lifecycle.signal.removeEventListener("abort", onDispose);
+    }
+    preflightAbort = controller;
+    return { token: ++preflightToken, signal: controller.signal };
+  }
+
   async function runAction(name, work, showError = cause => { error = formatError(cause); }) {
     if (disposed || blocked()) return;
-    busyAction = name;
     const release = transactions.acquire(name);
+    if (!release) return;
+    busyAction = name;
     error = null;
     notice = null;
     render();
@@ -202,7 +228,7 @@ export function mountAccountManager(ctx, element, shared, surface) {
   const handleRefreshQuotas = () => runAction("refresh-quotas", async () => {
     await refreshQuotas();
     if (disposed) return;
-    notice = "已刷新账号周期额度。";
+    notice = "已刷新账号额度。";
     await sharedAccounts.load();
   });
 
@@ -214,6 +240,8 @@ export function mountAccountManager(ctx, element, shared, surface) {
   });
 
   function cancelPreflight() {
+    preflightToken += 1;
+    clearPreflightAbort();
     preflight = null;
     preflightId = null;
     switchError = null;
@@ -234,60 +262,102 @@ export function mountAccountManager(ctx, element, shared, surface) {
     await sharedAccounts.load();
   });
 
-  const handleOpenSwitch = account => runAction(`preflight:${account.id}`, async () => {
+  async function executeSwitch(id, targetPreflight, { waitUntilIdle = false, force = false, pending = false, binding = null, token = preflightToken } = {}) {
+    switchError = null;
+    const payload = { id };
+    if (force) payload.force = true;
+    else if (waitUntilIdle) payload.waitUntilIdle = true;
+    if (force) payload.confirmForce = true;
+    if (!pending && targetPreflight) {
+      Object.assign(payload, binding || buildSwitchBindingParams(targetPreflight, state, { includeWhenMissing: force }));
+    }
+    const result = await ctx.core.request("accounts.switch", payload);
+    if (disposed || (!pending && preflightToken !== token)) return;
+    if (result?.queued && result.pendingSwitch?.targetId === id) {
+      notice = `已排队，空闲后自动切换到「${result.pendingSwitch.targetLabel || id}」。`;
+    } else if (result?.switched && result.account?.id === id) {
+      dispatchAccountSwitched();
+      notice = `已切换到「${result.account.label || result.account.nickname || id}」。`;
+      backupWarning = result.backupCleanupWarning || null;
+    } else {
+      throw new Error("切号结果未确认，请核对当前账号。");
+    }
     cancelPreflight();
-    const id = account.id;
-    preflightId = id;
-    const result = await preflightAccount(ctx.core, id, { signal: lifecycle.signal });
-    if (!disposed && preflightId === id) preflight = result;
-  });
+    await sharedAccounts.load();
+  }
+
+  async function handleStaleSwitchError(id, cause, token, fallbackToTopError = false) {
+    const message = formatError(cause);
+    if (isConfirmationStaleError(cause) && preflightId === id && preflightToken === token) {
+      switchError = message;
+      const req = nextPreflightRequest();
+      try {
+        const fresh = await preflightAccount(ctx.core, id, { signal: req.signal });
+        if (!disposed && preflightToken === req.token && preflightId === id) {
+          preflight = fresh;
+        }
+      } catch {
+        if (fallbackToTopError && !disposed && preflightToken === req.token) {
+          error = message;
+          cancelPreflight();
+        }
+      }
+      if (!disposed) render();
+      return;
+    }
+    if (fallbackToTopError) {
+      error = message;
+      cancelPreflight();
+    } else {
+      switchError = message;
+    }
+  }
+
+  const handleOpenSwitch = account => {
+    if (!account?.id || account.current || account.status === "relogin_required" || state?.vaultUnlocked !== true) return;
+    return runAction(`switch:${account.id}`, async () => {
+      cancelPreflight();
+      const id = account.id;
+      const origin = state;
+      const req = nextPreflightRequest();
+      preflightId = id;
+      const result = await preflightAccount(ctx.core, id, { signal: req.signal });
+      if (disposed || preflightToken !== req.token || preflightId !== id) return;
+      const binding = evaluateDirectSwitch(result, origin, state, id);
+      if (binding) {
+        try {
+          await executeSwitch(id, result, { binding, token: req.token });
+        } catch (cause) {
+          if (!disposed) await handleStaleSwitchError(id, cause, req.token, true);
+        }
+        return;
+      }
+      preflight = result;
+    }, cause => {
+      cancelPreflight();
+      error = formatError(cause);
+    });
+  };
 
   const handleConfirmSwitch = (id, waitUntilIdle, force = false, pending = false) => {
     if (pending ? state?.pendingSwitch?.targetId !== id : preflightId !== id || preflight?.target?.id !== id) return;
+    const token = preflightToken;
+    const currentPreflight = preflight;
     return runAction(pending ? "force-pending" : force ? "switch:force" : waitUntilIdle ? "switch:wait" : "switch:confirm", async () => {
-      switchError = null;
-      const payload = { id };
-      if (force) payload.force = true;
-      else if (waitUntilIdle) payload.waitUntilIdle = true;
-      if (force) payload.confirmForce = true;
-      if (!pending && preflight) {
-        Object.assign(payload, buildSwitchBindingParams(preflight, state, { includeWhenMissing: force }));
-      }
-      const result = await ctx.core.request("accounts.switch", payload);
-      if (disposed) return;
-      if (result?.queued && result.pendingSwitch?.targetId === id) {
-        notice = `已排队等待空闲后切换到「${result.pendingSwitch.targetLabel || id}」。`;
-      } else if (result?.switched && result.account?.id === id) {
-        dispatchAccountSwitched();
-        notice = `当前账号「${result.account.label || result.account.nickname || id}」。现有 ${result.sessionsCount ?? 0} 个会话均保持完整。`;
-        backupWarning = result.backupCleanupWarning || null;
-      } else {
-        throw new Error("切号结果未确认，请核对当前账号。");
-      }
-      cancelPreflight();
-      await sharedAccounts.load();
+      await executeSwitch(id, currentPreflight, { waitUntilIdle, force, pending, token });
     }, async cause => {
       if (pending) {
         error = formatError(cause);
         return;
       }
-      switchError = formatError(cause);
-      if (isConfirmationStaleError(cause) && preflightId === id) {
-        try {
-          const fresh = await preflightAccount(ctx.core, id, { signal: lifecycle.signal });
-          if (!disposed && preflightId === id) preflight = fresh;
-        } catch {
-          // keep switchError visible
-        }
-        if (!disposed) render();
-      }
+      await handleStaleSwitchError(id, cause, token, false);
     });
   };
 
   const handleCancelPending = () => runAction("cancel-pending", async () => {
     await ctx.core.request("accounts.cancelPending", {});
     if (disposed) return;
-    notice = "已取消排队切号。";
+    notice = "已取消排队。";
     await sharedAccounts.load();
   });
 
@@ -378,15 +448,8 @@ export function mountAccountManager(ctx, element, shared, surface) {
       if (vaultUnlocked) {
         titleGroup.append(
           track(kit.createBadge({
-            label: state.vaultOsKeychain ? keychainLabel(state.vaultOsKeychainBackend) : "凭据库已解锁",
+            label: state.vaultOsKeychain ? keychainLabel(state.vaultOsKeychainBackend) : "已解锁",
             tone: "success",
-          })),
-        );
-      } else {
-        titleGroup.append(
-          track(kit.createBadge({
-            label: "凭据库未解锁",
-            tone: "warning",
           })),
         );
       }
@@ -425,7 +488,7 @@ export function mountAccountManager(ctx, element, shared, surface) {
     if (wt?.known && wt.waitUntil) {
       const timeStr = formatShortResetTime(wt.waitUntil);
       const winText = wt.blockingWindow ? `${wt.blockingWindow} ` : "";
-      beforeRows.append(createNode(doc, "p", "ekdp-acc-note", `当前暂无立即可用账号，预计最早可切换「${wt.label || wt.accountId}」（${winText}约 ${timeStr} 重置，届时需先刷新额度确认）。`));
+      beforeRows.append(createNode(doc, "p", "ekdp-acc-note", `暂无可用账号，预计「${wt.label || wt.accountId}」最快 ${winText}${timeStr} 恢复，届时请刷新确认。`));
     } else if (current && target) {
       const name = account => account.label || account.nickname || account.userId || account.id;
       beforeRows.append(createNode(doc, "p", "ekdp-acc-note", `当前「${name(current)}」 → 可切换到「${name(target)}」`));
@@ -434,7 +497,7 @@ export function mountAccountManager(ctx, element, shared, surface) {
     if (isFallback) {
       const fb = createNode(doc, "p", "ekdp-acc-alert ekdp-acc-alert--info");
       fb.setAttribute("role", "status");
-      fb.textContent = "未命中官方「账户」分区原生挂载点，当前已在降级容器内展示多账号管理面板。";
+      fb.textContent = "当前在兼容视图中显示多账号管理。";
       beforeRows.append(fb);
     }
 
@@ -475,7 +538,9 @@ export function mountAccountManager(ctx, element, shared, surface) {
       beforeRows.append(warnBox);
     }
 
-    if (state && !vaultUnlocked) {
+    if (state?.vaultOsKeychainRetryable) {
+      beforeRows.append(createNode(doc, "p", "ekdp-acc-note", "暂时无法访问系统钥匙串，可在增强设置中重试。"));
+    } else if (state && !vaultUnlocked) {
       beforeRows.append(createVaultLockedNotice(doc, kit, ctx, track));
     }
 
@@ -490,9 +555,9 @@ export function mountAccountManager(ctx, element, shared, surface) {
       banner.dataset.ekdpAccPending = "true";
 
       const copy = createNode(doc, "div", "ekdp-acc-banner-copy ekdp-p-col");
-      const titleLine = createNode(doc, "div", "ekdp-acc-banner-title", `排队切号中：目标「${pending.targetLabel || pending.targetId}」`);
+      const titleLine = createNode(doc, "div", "ekdp-acc-banner-title", `等待切换到「${pending.targetLabel || pending.targetId}」`);
       titleLine.append(track(kit.createBadge({ label: `等待 ${busyCount} 个会话`, tone: "warning" })));
-      const desc = createNode(doc, "div", "ekdp-acc-banner-desc", "待运行中的会话与审批全部空闲后，核心将自动执行原子切号。");
+      const desc = createNode(doc, "div", "ekdp-acc-banner-desc", "所有运行中的会话空闲后会自动切换。");
       copy.append(titleLine, desc);
 
       const bannerActions = createNode(doc, "div", "ekdp-acc-banner-actions");
@@ -531,8 +596,8 @@ export function mountAccountManager(ctx, element, shared, surface) {
       titleLine.append(track(kit.createBadge({ label: "自动检测中", tone: "info" })));
       const settingsSurface = surface === "settings";
       const desc = createNode(doc, "div", "ekdp-acc-banner-desc", settingsSurface
-        ? "当前账号已先加密备份。请前往官方「账户」设置页退出并登录目标账号，登录完成后会自动检测并保存。"
-        : "当前账号已先加密备份。请在官方账户区退出并登录目标账号，登录完成后会自动检测并保存。");
+        ? "已备份当前账号。请前往官方账户页退出并登录新账号，完成后会自动保存。"
+        : "已备份当前账号。请在官方账户区退出并登录新账号，完成后会自动保存。");
       copy.append(titleLine, desc);
 
       const bannerActions = createNode(doc, "div", "ekdp-acc-banner-actions");
@@ -605,6 +670,7 @@ export function mountAccountManager(ctx, element, shared, surface) {
         busyKind: switchBusyKind,
         error: switchError,
         showBack: false,
+        hideVaultLockedNotice: Boolean(state && !vaultUnlocked),
         onConfirm: () => void handleConfirmSwitch(selectedId, false),
         onForceConfirm: () => void handleConfirmSwitch(selectedId, false, true),
         onWaitUntilIdle: () => void handleConfirmSwitch(selectedId, true),
@@ -617,8 +683,8 @@ export function mountAccountManager(ctx, element, shared, surface) {
       });
       afterRows.append(
         track(kit.createCard({
-          title: "安全切号预检",
-          description: "切号前已完成跨会话忙碌状态与凭据有效性检查。",
+          title: "确认切换账号",
+          description: "请先确认以下状态后再切换。",
           body: bodyEl,
         })),
       );
@@ -773,11 +839,11 @@ export function mountAccountManager(ctx, element, shared, surface) {
         } else {
           actions.append(
             track(kit.createButton({
-              label: busyAction === `preflight:${account.id}` ? "检查中…" : "切换",
+              label: busyAction === `switch:${account.id}` ? "切换中…" : "切换",
               variant: "primary",
               size: "sm",
               disabled: !vaultUnlocked || blocked(),
-              loading: busyAction === `preflight:${account.id}`,
+              loading: busyAction === `switch:${account.id}`,
               onClick: () => void handleOpenSwitch(account),
             })),
           );
@@ -874,7 +940,7 @@ export function mountAccountManager(ctx, element, shared, surface) {
     } else if (event?.type === "account.switch_failed" && event.error) {
       error = String(event.error);
     } else if (event?.type === "account.switch_cancelled") {
-      notice = "已取消排队切号。";
+      notice = "已取消排队。";
     } else if (event?.type === "add.completed") {
       notice = `已保存账号「${event.account.label || event.account.nickname}」。`;
     }
@@ -884,6 +950,7 @@ export function mountAccountManager(ctx, element, shared, surface) {
   return function disposeManager() {
     if (disposed) return;
     disposed = true;
+    clearPreflightAbort();
     lifecycle.abort();
     stopAccounts();
     stopTransactions();

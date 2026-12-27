@@ -43,6 +43,7 @@ type fakeExecutor struct {
 	batchArchIDs [][]string
 	abortedIDs   []string
 	archiveErr   error
+	abortErr     error
 
 	onCreate func(ctx context.Context, cwd, title, model, effort, permissionMode string)
 	onPrompt func(ctx context.Context, sessionID, text, model, effort, permissionMode string)
@@ -52,6 +53,8 @@ func newFakeExecutor() *fakeExecutor {
 	return &fakeExecutor{
 		connected:    true,
 		accountValid: true,
+		quotaRem:     100,
+		quotaKnown:   true,
 		models: []ModelInfo{
 			{ID: "kimi/k2", Name: "Kimi K2", SupportEfforts: []string{"low", "medium", "high"}},
 		},
@@ -156,7 +159,7 @@ func (f *fakeExecutor) AbortSession(_ context.Context, sessionID string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.abortedIDs = append(f.abortedIDs, sessionID)
-	return nil
+	return f.abortErr
 }
 
 func (f *fakeExecutor) CheckAccount(context.Context) (bool, string) {
@@ -526,11 +529,12 @@ func TestEngineBoundSessionBusyWaitAndApprovalIronRule(t *testing.T) {
 	})
 
 	// Approval iron rule: when turn enters awaiting_approval, never auto-approve and mark awaiting_approval.
+	exec.receipt = SendPromptReceipt{UserMessageID: "um_approve"}
 	exec.onPrompt = func(_ context.Context, sid, _, _, _, _ string) {
 		if sid == "s_approve" {
 			exec.mu.Lock()
-			exec.sessions[sid] = SessionInfo{ID: sid, Title: "审批会话", Busy: true, PendingInteraction: "approval"}
-			exec.turns[sid] = []TurnInfo{{TurnID: "t_app", HasApproval: true, ApprovalTitle: "WriteFile"}}
+			exec.sessions[sid] = SessionInfo{ID: sid, Title: "审批会话", CWD: exec.sessions[sid].CWD, Busy: true, PendingInteraction: "approval"}
+			exec.turns[sid] = []TurnInfo{{TurnID: "t_app", UserMessageIDs: []string{"um_approve"}, HasApproval: true, ApprovalTitle: "WriteFile"}}
 			exec.mu.Unlock()
 		}
 	}
@@ -571,6 +575,7 @@ func TestEngineBoundSessionDoesNotEarlyCompleteOnPriorAssistantMsg(t *testing.T)
 	base := newFakeExecutor()
 	base.sessions["s_prior"] = SessionInfo{ID: "s_prior", Title: "已有回复会话", CWD: t.TempDir(), Busy: false, PendingInteraction: "none"}
 	base.turns["s_prior"] = []TurnInfo{{TurnID: "turn_prev", HasAssistantMsg: true}}
+	base.receipt = SendPromptReceipt{UserMessageID: "um_prior"}
 
 	var polls atomic.Int32
 	exec := &delayedTurnExecutor{
@@ -584,10 +589,10 @@ func TestEngineBoundSessionDoesNotEarlyCompleteOnPriorAssistantMsg(t *testing.T)
 			// Poll 2+: session transitions to busy + new turn waiting for approval.
 			if n >= 2 {
 				base.mu.Lock()
-				base.sessions[id] = SessionInfo{ID: id, Title: "已有回复会话", Busy: true, PendingInteraction: "approval"}
+				base.sessions[id] = SessionInfo{ID: id, Title: "已有回复会话", CWD: base.sessions[id].CWD, Busy: true, PendingInteraction: "approval"}
 				base.turns[id] = []TurnInfo{
 					{TurnID: "turn_prev", HasAssistantMsg: true},
-					{TurnID: "turn_new", HasApproval: true, ApprovalTitle: "Bash"},
+					{TurnID: "turn_new", UserMessageIDs: []string{"um_prior"}, HasApproval: true, ApprovalTitle: "Bash"},
 				}
 				base.mu.Unlock()
 			}
@@ -629,6 +634,7 @@ func TestEngineBoundSessionIgnoresHistoricalApproval(t *testing.T) {
 	base := newFakeExecutor()
 	base.sessions["s_hist"] = SessionInfo{ID: "s_hist", Title: "历史审批会话", CWD: t.TempDir(), Busy: false, PendingInteraction: "none"}
 	base.turns["s_hist"] = []TurnInfo{{TurnID: "turn_old", HasApproval: true, ApprovalTitle: "WriteFile", HasAssistantMsg: true}}
+	base.receipt = SendPromptReceipt{UserMessageID: "um_hist"}
 
 	var polls atomic.Int32
 	exec := &delayedTurnExecutor{
@@ -640,18 +646,18 @@ func TestEngineBoundSessionIgnoresHistoricalApproval(t *testing.T) {
 			switch n := polls.Add(1); {
 			case n >= 4:
 				base.mu.Lock()
-				base.sessions[id] = SessionInfo{ID: id, Title: "历史审批会话", Busy: false, PendingInteraction: "none"}
+				base.sessions[id] = SessionInfo{ID: id, Title: "历史审批会话", CWD: base.sessions[id].CWD, Busy: false, PendingInteraction: "none"}
 				base.turns[id] = []TurnInfo{
 					{TurnID: "turn_old", HasApproval: true, ApprovalTitle: "WriteFile", HasAssistantMsg: true},
-					{TurnID: "turn_new", HasAssistantMsg: true},
+					{TurnID: "turn_new", UserMessageIDs: []string{"um_hist"}, HasAssistantMsg: true},
 				}
 				base.mu.Unlock()
 			case n >= 2:
 				base.mu.Lock()
-				base.sessions[id] = SessionInfo{ID: id, Title: "历史审批会话", Busy: true, PendingInteraction: "none"}
+				base.sessions[id] = SessionInfo{ID: id, Title: "历史审批会话", CWD: base.sessions[id].CWD, Busy: true, PendingInteraction: "none"}
 				base.turns[id] = []TurnInfo{
 					{TurnID: "turn_old", HasApproval: true, ApprovalTitle: "WriteFile", HasAssistantMsg: true},
-					{TurnID: "turn_new", HasAssistantMsg: true},
+					{TurnID: "turn_new", UserMessageIDs: []string{"um_hist"}, HasAssistantMsg: true},
 				}
 				base.mu.Unlock()
 			}
@@ -684,7 +690,7 @@ func TestEngineBoundSessionIgnoresHistoricalApproval(t *testing.T) {
 	}
 }
 
-func TestEngineCancelledRunAbortsRemoteSession(t *testing.T) {
+func TestEngineCancelledSharedRunDoesNotAbortWithoutPromptID(t *testing.T) {
 	db := openTestDB(t)
 	store, err := NewStore(db)
 	if err != nil {
@@ -723,18 +729,13 @@ func TestEngineCancelledRunAbortsRemoteSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitUntil(t, func() bool {
-		exec.mu.Lock()
-		defer exec.mu.Unlock()
-		for _, id := range exec.abortedIDs {
-			if id == "s_cancel" {
-				return true
-			}
-		}
-		return false
+		runs, _ := store.ListRuns(context.Background(), "kimicode-plus.scheduler", task.ID, 5)
+		return len(runs) == 1 && runs[0].FailureKind == FailureCancelled
 	})
-	runs, _ := store.ListRuns(context.Background(), "kimicode-plus.scheduler", task.ID, 5)
-	if len(runs) != 1 || runs[0].Status != RunSkipped {
-		t.Fatalf("expected cancelled run, got %+v", runs)
+	exec.mu.Lock()
+	defer exec.mu.Unlock()
+	if len(exec.abortedIDs) != 0 {
+		t.Fatalf("must not cancel shared session: %v", exec.abortedIDs)
 	}
 }
 
@@ -893,7 +894,7 @@ func TestObserveTurnOutcomeRequiresProgressEvidence(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
 			defer cancel()
 			status, failure, _ := e.observeTurnOutcome(ctx, context.Background(), "s1", tc.baseline, 1, 0)
-			if status != RunFailed || failure != FailureTimeout || len(executor.abortedIDs) != 1 {
+			if status != RunFailed || failure != FailureTimeout || len(executor.abortedIDs) != 0 {
 				t.Fatalf("idle observation = %s/%s, aborts=%v", status, failure, executor.abortedIDs)
 			}
 		})
@@ -1110,6 +1111,7 @@ func TestEngineConcurrentRunsAttributeIndependently(t *testing.T) {
 	base.sessions["s2"] = SessionInfo{ID: "s2", Title: "成功会话", CWD: t.TempDir(), PendingInteraction: "none"}
 	base.turns["s1"] = []TurnInfo{{TurnID: "t1_old", HasAssistantMsg: true}}
 	base.turns["s2"] = []TurnInfo{{TurnID: "t2_old", HasAssistantMsg: true}}
+	base.receipt = SendPromptReceipt{UserMessageID: "um_conc"}
 	base.onPrompt = func(_ context.Context, sid, _, _, _, _ string) {
 		base.mu.Lock()
 		s := base.sessions[sid]
@@ -1117,9 +1119,9 @@ func TestEngineConcurrentRunsAttributeIndependently(t *testing.T) {
 		base.sessions[sid] = s
 		switch sid {
 		case "s1":
-			base.turns[sid] = append(base.turns[sid], TurnInfo{TurnID: "t1_new", ErrorMessage: "s1 执行失败", HasAssistantMsg: true})
+			base.turns[sid] = append(base.turns[sid], TurnInfo{TurnID: "t1_new", UserMessageIDs: []string{"um_conc"}, ErrorMessage: "s1 执行失败", HasAssistantMsg: true})
 		case "s2":
-			base.turns[sid] = append(base.turns[sid], TurnInfo{TurnID: "t2_new", HasAssistantMsg: true})
+			base.turns[sid] = append(base.turns[sid], TurnInfo{TurnID: "t2_new", UserMessageIDs: []string{"um_conc"}, HasAssistantMsg: true})
 		}
 		base.mu.Unlock()
 	}
@@ -1204,6 +1206,7 @@ func TestEngineLongHistoryManyTurnsStillAttributed(t *testing.T) {
 		pre = append(pre, TurnInfo{TurnID: fmt.Sprintf("t%02d", i), HasAssistantMsg: true})
 	}
 	base.turns["s_long"] = pre
+	base.receipt = SendPromptReceipt{UserMessageID: "um_long"}
 	base.onPrompt = func(_ context.Context, sid, _, _, _, _ string) {
 		base.mu.Lock()
 		s := base.sessions[sid]
@@ -1211,6 +1214,9 @@ func TestEngineLongHistoryManyTurnsStillAttributed(t *testing.T) {
 		base.sessions[sid] = s
 		for i := 46; i <= 66; i++ {
 			turn := TurnInfo{TurnID: fmt.Sprintf("t%02d", i), HasAssistantMsg: true}
+			if i == 46 {
+				turn.UserMessageIDs = []string{"um_long"}
+			}
 			if i == 66 {
 				turn.ErrorMessage = "迟到失败"
 			}
@@ -1442,14 +1448,16 @@ func TestBoundTaskUsesLiveSessionDirectoryForGitChecks(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer engine.Close()
-	input := SaveTaskInput{Name: "bound", Prompt: "run", Mode: ModeBoundSession, SessionID: "bound", CWD: stale, PermissionMode: "yolo", Schedule: ScheduleRule{Kind: "daily", Time: "10:00"}}
-	if _, err := engine.SaveTask(ctx, "owner", input); err == nil {
-		t.Error("saved without checking bound session directory")
-	}
-	for _, confirmed := range []bool{false, true} {
-		ok, _ := engine.preflightCheck(ctx, Task{Mode: ModeBoundSession, SessionID: "bound", CWD: stale, PermissionMode: "yolo", AllowDirtyYolo: confirmed})
-		if ok {
-			t.Errorf("accepted dirty live directory with confirmation for stale path: %v", confirmed)
+	for _, perm := range []string{"yolo", "auto"} {
+		input := SaveTaskInput{Name: "bound-" + perm, Prompt: "run", Mode: ModeBoundSession, SessionID: "bound", CWD: stale, PermissionMode: perm, Schedule: ScheduleRule{Kind: "daily", Time: "10:00"}}
+		if _, err := engine.SaveTask(ctx, "owner", input); err == nil {
+			t.Errorf("saved %s without checking bound session directory", perm)
+		}
+		for _, confirmed := range []bool{false, true} {
+			ok, _ := engine.preflightCheck(ctx, Task{Mode: ModeBoundSession, SessionID: "bound", CWD: stale, PermissionMode: perm, AllowDirtyYolo: confirmed})
+			if ok {
+				t.Errorf("accepted dirty live directory for %s with confirmation for stale path: %v", perm, confirmed)
+			}
 		}
 	}
 }
@@ -1577,4 +1585,1008 @@ func TestQueuedSlotRechecksUpdatedConcurrency(t *testing.T) {
 		t.Fatal("queued task did not use newly available slot")
 	}
 	engine.releaseSlot()
+}
+
+type promptAbortExecutor struct {
+	*delayedTurnExecutor
+	abortedPrompts []string
+	abortPromptErr error
+}
+
+func (p *promptAbortExecutor) AbortPrompt(_ context.Context, sessionID, promptID string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.abortedPrompts = append(p.abortedPrompts, sessionID+":"+promptID)
+	return p.abortPromptErr
+}
+
+func TestEngineBoundSessionStopsObservationAtHumanFollowUp(t *testing.T) {
+	t.Run("human follow-up error approval and turns do not affect scheduled run", func(t *testing.T) {
+		ctx := context.Background()
+		store, err := NewStore(openTestDB(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := newFakeExecutor()
+		base.sessions["s_follow"] = SessionInfo{ID: "s_follow", Title: "追问会话", CWD: t.TempDir(), PendingInteraction: "none"}
+		base.turns["s_follow"] = []TurnInfo{{TurnID: "t_old", HasAssistantMsg: true}}
+		base.receipt = SendPromptReceipt{UserMessageID: "um_auto"}
+		base.onPrompt = func(_ context.Context, sid, _, _, _, _ string) {
+			base.mu.Lock()
+			base.sessions[sid] = SessionInfo{ID: sid, Title: "追问会话", CWD: base.sessions[sid].CWD, Busy: true, PendingInteraction: "approval"}
+			base.turns[sid] = []TurnInfo{
+				{TurnID: "t_old", HasAssistantMsg: true},
+				{TurnID: "t_auto_1", UserMessageIDs: []string{"um_auto"}, HasAssistantMsg: true},
+				{TurnID: "t_auto_2", HasAssistantMsg: true},
+				{TurnID: "t_human_1", UserMessageIDs: []string{"um_human"}, HasApproval: true, ApprovalTitle: "Bash", ErrorMessage: "人工追问失败"},
+				{TurnID: "t_human_2", HasAssistantMsg: true},
+			}
+			base.mu.Unlock()
+		}
+
+		engine, err := NewEngine(store, base, WithPollInterval(5*time.Millisecond))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer engine.Close()
+
+		maxTurns := 2
+		task, err := engine.SaveTask(ctx, "owner", SaveTaskInput{
+			Name: "人工追问隔离", Prompt: "auto", Mode: ModeBoundSession, SessionID: "s_follow",
+			PermissionMode: "manual", MaxTurns: &maxTurns, Schedule: ScheduleRule{Kind: "daily", Time: "09:00"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := engine.RunNow(ctx, "owner", task.ID); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, func() bool {
+			runs, _ := store.ListRuns(ctx, "owner", task.ID, 5)
+			return len(runs) == 1 && runs[0].Status != RunQueued && runs[0].Status != RunRunning
+		})
+		runs, _ := store.ListRuns(ctx, "owner", task.ID, 5)
+		if runs[0].Status != RunCompleted {
+			t.Fatalf("human follow-up polluted scheduled run: %+v", runs[0])
+		}
+		base.mu.Lock()
+		aborted := append([]string(nil), base.abortedIDs...)
+		base.mu.Unlock()
+		if len(aborted) != 0 {
+			t.Fatalf("human follow-up must not be aborted: %v", aborted)
+		}
+	})
+
+	t.Run("human follow-up success does not mask scheduled failure", func(t *testing.T) {
+		ctx := context.Background()
+		store, err := NewStore(openTestDB(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := newFakeExecutor()
+		base.sessions["s_mask"] = SessionInfo{ID: "s_mask", Title: "追问会话", CWD: t.TempDir(), PendingInteraction: "none"}
+		base.turns["s_mask"] = []TurnInfo{{TurnID: "t_old", HasAssistantMsg: true}}
+		base.receipt = SendPromptReceipt{UserMessageID: "um_auto"}
+		base.onPrompt = func(_ context.Context, sid, _, _, _, _ string) {
+			base.mu.Lock()
+			base.sessions[sid] = SessionInfo{ID: sid, Title: "追问会话", CWD: base.sessions[sid].CWD, Busy: false, PendingInteraction: "none"}
+			base.turns[sid] = []TurnInfo{
+				{TurnID: "t_old", HasAssistantMsg: true},
+				{TurnID: "t_auto", UserMessageIDs: []string{"um_auto"}, ErrorMessage: "自动回复失败", HasAssistantMsg: true},
+				{TurnID: "t_human", UserMessageIDs: []string{"um_human"}, HasAssistantMsg: true},
+			}
+			base.mu.Unlock()
+		}
+
+		engine, err := NewEngine(store, base, WithPollInterval(5*time.Millisecond))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer engine.Close()
+
+		task, err := engine.SaveTask(ctx, "owner", SaveTaskInput{
+			Name: "自动失败不被覆盖", Prompt: "auto", Mode: ModeBoundSession, SessionID: "s_mask",
+			PermissionMode: "manual", Schedule: ScheduleRule{Kind: "daily", Time: "09:00"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := engine.RunNow(ctx, "owner", task.ID); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, func() bool {
+			runs, _ := store.ListRuns(ctx, "owner", task.ID, 5)
+			return len(runs) == 1 && runs[0].Status != RunQueued && runs[0].Status != RunRunning
+		})
+		runs, _ := store.ListRuns(ctx, "owner", task.ID, 5)
+		if runs[0].Status != RunFailed || !strings.Contains(runs[0].Message, "自动回复失败") {
+			t.Fatalf("expected scheduled failure preserved, got %+v", runs[0])
+		}
+	})
+}
+
+func TestEnginePromptAbortAndStopFailures(t *testing.T) {
+	t.Run("prefers prompt abort on cancel without aborting session", func(t *testing.T) {
+		ctx := context.Background()
+		store, err := NewStore(openTestDB(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := newFakeExecutor()
+		base.sessions["s_pa"] = SessionInfo{ID: "s_pa", Title: "单提示词取消", CWD: t.TempDir(), PendingInteraction: "none"}
+		base.receipt = SendPromptReceipt{UserMessageID: "um_pa", PromptID: "prompt_pa"}
+		base.onPrompt = func(_ context.Context, sid, _, _, _, _ string) {
+			base.mu.Lock()
+			s := base.sessions[sid]
+			s.Busy = true
+			base.sessions[sid] = s
+			base.turns[sid] = []TurnInfo{{TurnID: "t_pa", UserMessageIDs: []string{"um_pa"}}}
+			base.mu.Unlock()
+		}
+		exec := &promptAbortExecutor{delayedTurnExecutor: &delayedTurnExecutor{fakeExecutor: base}}
+
+		engine, err := NewEngine(store, exec, WithPollInterval(100*time.Millisecond))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer engine.Close()
+
+		task, err := engine.SaveTask(ctx, "owner", SaveTaskInput{
+			Name: "单提示词取消", Prompt: "work", Mode: ModeBoundSession, SessionID: "s_pa",
+			PermissionMode: "manual", Schedule: ScheduleRule{Kind: "daily", Time: "09:00"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := engine.RunNow(ctx, "owner", task.ID); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, func() bool {
+			base.mu.Lock()
+			defer base.mu.Unlock()
+			return len(base.sentPrompts) == 1
+		})
+		if err := engine.StopPlugin(ctx, "owner"); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, func() bool {
+			runs, _ := store.ListRuns(ctx, "owner", task.ID, 5)
+			return len(runs) == 1 && runs[0].Status != RunQueued && runs[0].Status != RunRunning
+		})
+		runs, _ := store.ListRuns(ctx, "owner", task.ID, 5)
+		if runs[0].Status != RunSkipped || runs[0].FailureKind != FailureCancelled {
+			t.Fatalf("expected clean cancelled run, got %+v", runs[0])
+		}
+		exec.mu.Lock()
+		prompts := append([]string(nil), exec.abortedPrompts...)
+		sessions := append([]string(nil), exec.abortedIDs...)
+		exec.mu.Unlock()
+		if len(prompts) != 1 || prompts[0] != "s_pa:prompt_pa" || len(sessions) != 0 {
+			t.Fatalf("expected single prompt abort only, prompts=%v sessions=%v", prompts, sessions)
+		}
+	})
+
+	t.Run("surfaces prompt abort failure on cancel", func(t *testing.T) {
+		ctx := context.Background()
+		store, err := NewStore(openTestDB(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := newFakeExecutor()
+		base.sessions["s_paf"] = SessionInfo{ID: "s_paf", Title: "取消失败", CWD: t.TempDir(), PendingInteraction: "none"}
+		base.receipt = SendPromptReceipt{UserMessageID: "um_paf", PromptID: "prompt_paf"}
+		base.onPrompt = func(_ context.Context, sid, _, _, _, _ string) {
+			setBusy(base, sid, true)
+		}
+		exec := &promptAbortExecutor{
+			delayedTurnExecutor: &delayedTurnExecutor{fakeExecutor: base},
+			abortPromptErr:      errors.New("prompt abort 500"),
+		}
+
+		engine, err := NewEngine(store, exec, WithPollInterval(100*time.Millisecond))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer engine.Close()
+
+		task, err := engine.SaveTask(ctx, "owner", SaveTaskInput{
+			Name: "取消失败透出", Prompt: "work", Mode: ModeBoundSession, SessionID: "s_paf",
+			PermissionMode: "manual", Schedule: ScheduleRule{Kind: "daily", Time: "09:00"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := engine.RunNow(ctx, "owner", task.ID); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, func() bool {
+			base.mu.Lock()
+			defer base.mu.Unlock()
+			return len(base.sentPrompts) == 1
+		})
+		if err := engine.StopPlugin(ctx, "owner"); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, func() bool {
+			runs, _ := store.ListRuns(ctx, "owner", task.ID, 5)
+			return len(runs) == 1 && runs[0].Status != RunQueued && runs[0].Status != RunRunning
+		})
+		runs, _ := store.ListRuns(ctx, "owner", task.ID, 5)
+		if runs[0].Status != RunFailed || runs[0].FailureKind != FailureCancelled || !strings.Contains(runs[0].Message, "prompt abort 500") {
+			t.Fatalf("expected surfaced abort failure, got %+v", runs[0])
+		}
+		exec.mu.Lock()
+		sessions := append([]string(nil), exec.abortedIDs...)
+		exec.mu.Unlock()
+		if len(sessions) != 0 {
+			t.Fatalf("must not fall back to whole-session abort, got %v", sessions)
+		}
+	})
+
+	t.Run("surfaces abort failure on timeout and max turns", func(t *testing.T) {
+		ctx := context.Background()
+		store, err := NewStore(openTestDB(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		exec := &promptAbortExecutor{delayedTurnExecutor: &delayedTurnExecutor{fakeExecutor: newFakeExecutor()}}
+		exec.receipt = SendPromptReceipt{PromptID: "prompt_owned", UserMessageID: "um_owned"}
+		exec.abortPromptErr = errors.New("cancel endpoint failed")
+		exec.sessions["s_to"] = SessionInfo{ID: "s_to", Title: "超时会话", CWD: t.TempDir(), PendingInteraction: "none"}
+		exec.sessions["s_mt"] = SessionInfo{ID: "s_mt", Title: "超限会话", CWD: t.TempDir(), PendingInteraction: "none"}
+		exec.onPrompt = func(_ context.Context, sid, _, _, _, _ string) {
+			exec.mu.Lock()
+			s := exec.sessions[sid]
+			s.Busy = true
+			exec.sessions[sid] = s
+			if sid == "s_to" {
+				exec.turns[sid] = []TurnInfo{{TurnID: "t_to_1", UserMessageIDs: []string{"um_owned"}}}
+			} else {
+				exec.turns[sid] = []TurnInfo{{TurnID: "t_mt_1", UserMessageIDs: []string{"um_owned"}}, {TurnID: "t_mt_2"}}
+			}
+			exec.mu.Unlock()
+		}
+
+		engine, err := NewEngine(store, exec, WithPollInterval(5*time.Millisecond), WithTimeoutScale(60*time.Millisecond))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer engine.Close()
+
+		toMin := 1
+		toTask, err := engine.SaveTask(ctx, "owner", SaveTaskInput{
+			Name: "超时停止失败", Prompt: "work", Mode: ModeBoundSession, SessionID: "s_to",
+			PermissionMode: "manual", TimeoutMinutes: &toMin, Schedule: ScheduleRule{Kind: "daily", Time: "09:00"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := engine.RunNow(ctx, "owner", toTask.ID); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, func() bool {
+			runs, _ := store.ListRuns(ctx, "owner", toTask.ID, 5)
+			return len(runs) == 1 && runs[0].Status != RunQueued && runs[0].Status != RunRunning
+		})
+		toRuns, _ := store.ListRuns(ctx, "owner", toTask.ID, 5)
+		if toRuns[0].Status != RunFailed || toRuns[0].FailureKind != FailureTimeout || !strings.Contains(toRuns[0].Message, "cancel endpoint failed") {
+			t.Fatalf("timeout stop error must be surfaced: %+v", toRuns[0])
+		}
+
+		maxTurns := 1
+		mtTask, err := engine.SaveTask(ctx, "owner", SaveTaskInput{
+			Name: "超限停止失败", Prompt: "work", Mode: ModeBoundSession, SessionID: "s_mt",
+			PermissionMode: "manual", MaxTurns: &maxTurns, Schedule: ScheduleRule{Kind: "daily", Time: "09:00"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := engine.RunNow(ctx, "owner", mtTask.ID); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, func() bool {
+			runs, _ := store.ListRuns(ctx, "owner", mtTask.ID, 5)
+			return len(runs) == 1 && runs[0].Status != RunQueued && runs[0].Status != RunRunning
+		})
+		mtRuns, _ := store.ListRuns(ctx, "owner", mtTask.ID, 5)
+		if mtRuns[0].Status != RunFailed || mtRuns[0].FailureKind != FailureMaxTurns || !strings.Contains(mtRuns[0].Message, "cancel endpoint failed") {
+			t.Fatalf("maxTurns stop error must be surfaced: %+v", mtRuns[0])
+		}
+	})
+
+	t.Run("unverified attribution on cancel does not abort whole session", func(t *testing.T) {
+		ctx := context.Background()
+		store, err := NewStore(openTestDB(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := newFakeExecutor()
+		base.sessions["s_unv"] = SessionInfo{ID: "s_unv", Title: "无归属会话", CWD: t.TempDir(), PendingInteraction: "none"}
+		base.onPrompt = func(_ context.Context, sid, _, _, _, _ string) {
+			setBusy(base, sid, true)
+		}
+		exec := &flakyTurnsExecutor{
+			delayedTurnExecutor:  &delayedTurnExecutor{fakeExecutor: base},
+			failTurnsUntilPrompt: true,
+		}
+
+		engine, err := NewEngine(store, exec, WithPollInterval(100*time.Millisecond))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer engine.Close()
+
+		task, err := engine.SaveTask(ctx, "owner", SaveTaskInput{
+			Name: "无法验证不整会话停", Prompt: "work", Mode: ModeBoundSession, SessionID: "s_unv",
+			PermissionMode: "manual", Schedule: ScheduleRule{Kind: "daily", Time: "09:00"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := engine.RunNow(ctx, "owner", task.ID); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, func() bool {
+			base.mu.Lock()
+			defer base.mu.Unlock()
+			return len(base.sentPrompts) == 1
+		})
+		if err := engine.StopPlugin(ctx, "owner"); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, func() bool {
+			runs, _ := store.ListRuns(ctx, "owner", task.ID, 5)
+			return len(runs) == 1 && runs[0].Status != RunQueued && runs[0].Status != RunRunning
+		})
+		runs, _ := store.ListRuns(ctx, "owner", task.ID, 5)
+		if runs[0].Status != RunFailed || runs[0].FailureKind != FailureCancelled || !strings.Contains(runs[0].Message, "无法验证") {
+			t.Fatalf("expected unverified cancel warning, got %+v", runs[0])
+		}
+		base.mu.Lock()
+		aborted := append([]string(nil), base.abortedIDs...)
+		base.mu.Unlock()
+		if len(aborted) != 0 {
+			t.Fatalf("must not abort whole session when attribution is unverified: %v", aborted)
+		}
+	})
+
+	t.Run("max turns already superseded by human follow-up does not abort session", func(t *testing.T) {
+		ctx := context.Background()
+		store, err := NewStore(openTestDB(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := newFakeExecutor()
+		base.sessions["s_sup"] = SessionInfo{ID: "s_sup", Title: "超限已追问", CWD: t.TempDir(), PendingInteraction: "none"}
+		base.receipt = SendPromptReceipt{UserMessageID: "um_auto"}
+		base.onPrompt = func(_ context.Context, sid, _, _, _, _ string) {
+			base.mu.Lock()
+			s := base.sessions[sid]
+			s.Busy = true
+			base.sessions[sid] = s
+			base.turns[sid] = []TurnInfo{
+				{TurnID: "t_auto_1", UserMessageIDs: []string{"um_auto"}},
+				{TurnID: "t_auto_2"},
+				{TurnID: "t_human", UserMessageIDs: []string{"um_human"}},
+			}
+			base.mu.Unlock()
+		}
+
+		engine, err := NewEngine(store, base, WithPollInterval(5*time.Millisecond))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer engine.Close()
+
+		maxTurns := 1
+		task, err := engine.SaveTask(ctx, "owner", SaveTaskInput{
+			Name: "超限不杀人工", Prompt: "work", Mode: ModeBoundSession, SessionID: "s_sup",
+			PermissionMode: "manual", MaxTurns: &maxTurns, Schedule: ScheduleRule{Kind: "daily", Time: "09:00"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := engine.RunNow(ctx, "owner", task.ID); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, func() bool {
+			runs, _ := store.ListRuns(ctx, "owner", task.ID, 5)
+			return len(runs) == 1 && runs[0].Status != RunQueued && runs[0].Status != RunRunning
+		})
+		runs, _ := store.ListRuns(ctx, "owner", task.ID, 5)
+		if runs[0].Status != RunFailed || runs[0].FailureKind != FailureMaxTurns {
+			t.Fatalf("expected max_turns failure, got %+v", runs[0])
+		}
+		base.mu.Lock()
+		aborted := append([]string(nil), base.abortedIDs...)
+		base.mu.Unlock()
+		if len(aborted) != 0 {
+			t.Fatalf("must not abort session after human follow-up took over: %v", aborted)
+		}
+	})
+}
+
+func TestEngineMinQuotaBlocksWhenUnknown(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewStore(openTestDB(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := newFakeExecutor()
+	exec.quotaKnown = false
+	exec.quotaDetail = "服务暂不可用"
+
+	engine, err := NewEngine(store, exec, WithPollInterval(5*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+
+	task, err := engine.SaveTask(ctx, "owner", SaveTaskInput{
+		Name: "未知额度阻断", Prompt: "work", CWD: t.TempDir(), Mode: ModeNewSession,
+		PermissionMode: "manual", Schedule: ScheduleRule{Kind: "daily", Time: "09:00"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.RunNow(ctx, "owner", task.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, func() bool {
+		runs, _ := store.ListRuns(ctx, "owner", task.ID, 5)
+		return len(runs) == 1 && runs[0].Status != RunQueued && runs[0].Status != RunRunning && !engine.isTaskActive(task.ID)
+	})
+	runs, _ := store.ListRuns(ctx, "owner", task.ID, 5)
+	if runs[0].Status != RunSkipped || runs[0].FailureKind != FailureQuotaInsufficient || !strings.Contains(runs[0].Message, "未知") {
+		t.Fatalf("unknown quota must block when minQuotaPercent > 0: %+v", runs[0])
+	}
+	exec.mu.Lock()
+	sent := len(exec.sentPrompts)
+	exec.mu.Unlock()
+	if sent != 0 {
+		t.Fatalf("prompt must not be sent when blocked by unknown quota, sent=%d", sent)
+	}
+
+	// Disabling minQuotaPercent (0) allows execution even when quota is unknown.
+	if _, err := engine.Action(ctx, "owner", "schedule.prefs", json.RawMessage(`{"minQuotaPercent":0}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.RunNow(ctx, "owner", task.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, func() bool {
+		runs, _ := store.ListRuns(ctx, "owner", task.ID, 5)
+		return len(runs) == 2 && runs[0].Status != RunQueued && runs[0].Status != RunRunning
+	})
+	runs, _ = store.ListRuns(ctx, "owner", task.ID, 5)
+	if runs[0].Status != RunCompleted {
+		t.Fatalf("expected run to proceed when minQuotaPercent=0, got %+v", runs[0])
+	}
+}
+
+func TestAutoPermissionMatchesYoloProtections(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewStore(openTestDB(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := newFakeExecutor()
+	exec.sessions["s_nocwd"] = SessionInfo{ID: "s_nocwd", Title: "无目录会话"}
+	dirtyDir := t.TempDir()
+	engine, err := NewEngine(store, exec, WithGitChecker(func(_ context.Context, path string) GitWorktreeStatus {
+		return GitWorktreeStatus{IsGitRepo: true, Clean: path != dirtyDir, DirtyCount: 2}
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+
+	for _, perm := range []string{"yolo", "auto"} {
+		if _, err := engine.SaveTask(ctx, "owner", SaveTaskInput{
+			Name: "dirty-" + perm, Prompt: "run", CWD: dirtyDir, Mode: ModeNewSession,
+			PermissionMode: perm, Schedule: ScheduleRule{Kind: "daily", Time: "10:00"},
+		}); err == nil {
+			t.Errorf("SaveTask accepted dirty worktree for %s without confirmation", perm)
+		}
+		if _, err := engine.SaveTask(ctx, "owner", SaveTaskInput{
+			Name: "dirty-ok-" + perm, Prompt: "run", CWD: dirtyDir, Mode: ModeNewSession,
+			PermissionMode: perm, ConfirmDirtyYolo: true, Schedule: ScheduleRule{Kind: "daily", Time: "10:00"},
+		}); err != nil {
+			t.Errorf("SaveTask rejected confirmed dirty worktree for %s: %v", perm, err)
+		}
+		if ok, _ := engine.preflightCheck(ctx, Task{Mode: ModeNewSession, CWD: dirtyDir, PermissionMode: perm}); ok {
+			t.Errorf("preflightCheck accepted dirty worktree for %s without AllowDirtyYolo", perm)
+		}
+		if ok, _ := engine.preflightCheck(ctx, Task{Mode: ModeBoundSession, SessionID: "s_nocwd", PermissionMode: perm}); ok {
+			t.Errorf("preflightCheck accepted bound session with unknown CWD for %s", perm)
+		}
+	}
+}
+
+func TestEmptyCWDBackfillAndGitErrorConfirmWording(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewStore(openTestDB(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirtyDir := t.TempDir()
+	unknownDir := t.TempDir()
+	exec := newFakeExecutor()
+	exec.sessions["s_dirty"] = SessionInfo{ID: "s_dirty", Title: "脏目录会话", CWD: dirtyDir}
+	engine, err := NewEngine(store, exec,
+		WithDefaultCWD(dirtyDir),
+		WithGitChecker(func(_ context.Context, path string) GitWorktreeStatus {
+			if path == unknownDir {
+				return GitWorktreeStatus{IsGitRepo: false, Clean: true, Error: "git status failed"}
+			}
+			return GitWorktreeStatus{IsGitRepo: true, Clean: path != dirtyDir, DirtyCount: 3}
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+
+	wantLabel := map[string]string{
+		"auto": "完全自动",
+		"yolo": "必要时询问",
+	}
+	for _, perm := range []string{"auto", "yolo"} {
+		label := wantLabel[perm]
+		// Empty CWD backfilled from defaultCWD must not inherit ConfirmDirtyYolo.
+		if _, err := engine.SaveTask(ctx, "owner", SaveTaskInput{
+			Name: "empty-new-" + perm, Prompt: "run", CWD: "", Mode: ModeNewSession,
+			PermissionMode: perm, ConfirmDirtyYolo: true, Schedule: ScheduleRule{Kind: "daily", Time: "10:00"},
+		}); err == nil || !strings.Contains(err.Error(), label) {
+			t.Errorf("empty new_session CWD for %s must reject with %q, got %v", perm, label, err)
+		}
+		// Empty CWD backfilled from bound session live CWD must not inherit ConfirmDirtyYolo.
+		if _, err := engine.SaveTask(ctx, "owner", SaveTaskInput{
+			Name: "empty-bound-" + perm, Prompt: "run", CWD: "", Mode: ModeBoundSession, SessionID: "s_dirty",
+			PermissionMode: perm, ConfirmDirtyYolo: true, Schedule: ScheduleRule{Kind: "daily", Time: "10:00"},
+		}); err == nil || !strings.Contains(err.Error(), label) {
+			t.Errorf("empty bound_session CWD for %s must reject with %q, got %v", perm, label, err)
+		}
+		// GitWorktreeStatus.Error must require confirmation even when Clean is true.
+		if _, err := engine.SaveTask(ctx, "owner", SaveTaskInput{
+			Name: "git-err-" + perm, Prompt: "run", CWD: unknownDir, Mode: ModeNewSession,
+			PermissionMode: perm, Schedule: ScheduleRule{Kind: "daily", Time: "10:00"},
+		}); err == nil || !strings.Contains(err.Error(), "git status failed") || !strings.Contains(err.Error(), label) {
+			t.Errorf("SaveTask must reject GitWorktreeStatus.Error for %s with %q, got %v", perm, label, err)
+		}
+		if _, err := engine.SaveTask(ctx, "owner", SaveTaskInput{
+			Name: "git-err-ok-" + perm, Prompt: "run", CWD: unknownDir, Mode: ModeNewSession,
+			PermissionMode: perm, ConfirmDirtyYolo: true, Schedule: ScheduleRule{Kind: "daily", Time: "10:00"},
+		}); err != nil {
+			t.Errorf("SaveTask rejected confirmed GitWorktreeStatus.Error for %s: %v", perm, err)
+		}
+		ok, msg := engine.preflightCheck(ctx, Task{Mode: ModeNewSession, CWD: unknownDir, PermissionMode: perm})
+		if ok || !strings.Contains(msg, "git status failed") || !strings.Contains(msg, label) {
+			t.Errorf("preflightCheck must reject GitWorktreeStatus.Error for %s with %q, got ok=%v msg=%q", perm, label, ok, msg)
+		}
+	}
+}
+
+func TestBoundSessionRechecksDirectoryRiskAfterBusyWait(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewStore(openTestDB(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	base := newFakeExecutor()
+	base.sessions["s_wait"] = SessionInfo{ID: "s_wait", Title: "忙碌后变脏", CWD: dir, Busy: true, PendingInteraction: "none"}
+
+	var running atomic.Bool
+	var dirty atomic.Bool
+	var polls atomic.Int32
+	var gitChecks atomic.Int32
+	exec := &delayedTurnExecutor{
+		fakeExecutor: base,
+		onGetSession: func(id string) {
+			if id != "s_wait" || !running.Load() {
+				return
+			}
+			// Call 1: preflightCheck (clean, busy).
+			// Call 2: waitForSessionIdle poll 1 (still busy).
+			// Call 3: worktree becomes dirty, then session becomes idle.
+			if polls.Add(1) >= 3 {
+				dirty.Store(true)
+				setBusy(base, id, false)
+			}
+		},
+	}
+
+	engine, err := NewEngine(store, exec,
+		WithPollInterval(5*time.Millisecond),
+		WithGitChecker(func(_ context.Context, _ string) GitWorktreeStatus {
+			if running.Load() {
+				gitChecks.Add(1)
+			}
+			if dirty.Load() {
+				return GitWorktreeStatus{IsGitRepo: true, Clean: false, DirtyCount: 2}
+			}
+			return GitWorktreeStatus{IsGitRepo: true, Clean: true}
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+
+	task, err := engine.SaveTask(ctx, "owner", SaveTaskInput{
+		Name: "空闲后复检目录", Prompt: "work", Mode: ModeBoundSession, SessionID: "s_wait",
+		PermissionMode: "auto", Schedule: ScheduleRule{Kind: "daily", Time: "09:00"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	running.Store(true)
+	if _, err := engine.RunNow(ctx, "owner", task.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, func() bool {
+		runs, _ := store.ListRuns(ctx, "owner", task.ID, 5)
+		return len(runs) == 1 && runs[0].Status != RunQueued && runs[0].Status != RunRunning
+	})
+	runs, _ := store.ListRuns(ctx, "owner", task.ID, 5)
+	if runs[0].Status != RunFailed || runs[0].FailureKind != FailurePreflight || !strings.Contains(runs[0].Message, "完全自动") {
+		t.Fatalf("expected preflight failure after busy wait dirtied worktree, got %+v", runs[0])
+	}
+	if gitChecks.Load() < 2 {
+		t.Fatalf("expected directory risk recheck after busy wait, gitChecks=%d", gitChecks.Load())
+	}
+	base.mu.Lock()
+	sent := len(base.sentPrompts)
+	base.mu.Unlock()
+	if sent != 0 {
+		t.Fatalf("prompt must not be sent after post-wait directory risk check failed, sent=%d", sent)
+	}
+}
+
+func TestBoundSessionWithoutReceiptCannotClaimHumanTurn(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		turns    []TurnInfo
+		pending  string
+		maxTurns int
+	}{
+		{
+			name: "identified human turn with approval and extra turns",
+			turns: []TurnInfo{
+				{TurnID: "t_old", HasAssistantMsg: true},
+				{TurnID: "t_human_1", UserMessageIDs: []string{"um_human"}, HasApproval: true, ApprovalTitle: "Bash"},
+				{TurnID: "t_human_2", HasAssistantMsg: true},
+			},
+			pending:  "approval",
+			maxTurns: 1,
+		},
+		{
+			name: "unmarked turn after busy idle cycle",
+			turns: []TurnInfo{
+				{TurnID: "t_old", HasAssistantMsg: true},
+				{TurnID: "t_human", HasAssistantMsg: true},
+			},
+			pending:  "none",
+			maxTurns: 0,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			store, err := NewStore(openTestDB(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			base := newFakeExecutor()
+			base.sessions["s_noreceipt"] = SessionInfo{ID: "s_noreceipt", Title: "无回执会话", CWD: t.TempDir(), PendingInteraction: "none"}
+			base.turns["s_noreceipt"] = []TurnInfo{{TurnID: "t_old", HasAssistantMsg: true}}
+			base.receipt = SendPromptReceipt{}
+			base.onPrompt = func(_ context.Context, sid, _, _, _, _ string) {
+				base.mu.Lock()
+				s := base.sessions[sid]
+				s.Busy = true
+				s.PendingInteraction = tc.pending
+				base.sessions[sid] = s
+				base.turns[sid] = append([]TurnInfo(nil), tc.turns...)
+				base.mu.Unlock()
+			}
+			var polls atomic.Int32
+			exec := &delayedTurnExecutor{
+				fakeExecutor: base,
+				onGetSession: func(id string) {
+					base.mu.Lock()
+					sent := len(base.sentPrompts) > 0
+					base.mu.Unlock()
+					if !sent {
+						return
+					}
+					if polls.Add(1) >= 2 {
+						base.mu.Lock()
+						s := base.sessions[id]
+						s.Busy = false
+						s.PendingInteraction = "none"
+						base.sessions[id] = s
+						base.mu.Unlock()
+					}
+				},
+			}
+
+			engine, err := NewEngine(store, exec, WithPollInterval(5*time.Millisecond))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer engine.Close()
+
+			input := SaveTaskInput{
+				Name: "无回执不认人工回合", Prompt: "work", Mode: ModeBoundSession, SessionID: "s_noreceipt",
+				PermissionMode: "manual", Schedule: ScheduleRule{Kind: "daily", Time: "09:00"},
+			}
+			if tc.maxTurns > 0 {
+				mt := tc.maxTurns
+				input.MaxTurns = &mt
+			}
+			task, err := engine.SaveTask(ctx, "owner", input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := engine.RunNow(ctx, "owner", task.ID); err != nil {
+				t.Fatal(err)
+			}
+			waitUntil(t, func() bool {
+				runs, _ := store.ListRuns(ctx, "owner", task.ID, 5)
+				return len(runs) == 1 && runs[0].Status != RunQueued && runs[0].Status != RunRunning
+			})
+			runs, _ := store.ListRuns(ctx, "owner", task.ID, 5)
+			if runs[0].Status != RunFailed || runs[0].FailureKind != FailureExecution || !strings.Contains(runs[0].Message, "无法确认") {
+				t.Fatalf("missing UserMessageID must not claim human turn, got %+v", runs[0])
+			}
+			base.mu.Lock()
+			aborted := append([]string(nil), base.abortedIDs...)
+			base.mu.Unlock()
+			if len(aborted) != 0 {
+				t.Fatalf("must not abort bound session: %v", aborted)
+			}
+		})
+	}
+}
+
+func TestAttributionDoesNotSpeculateOnMixedTurnOrLostPageBoundary(t *testing.T) {
+	t.Run("same turn contains another user message", func(t *testing.T) {
+		ctx := context.Background()
+		store, err := NewStore(openTestDB(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := newFakeExecutor()
+		base.sessions["s_mix"] = SessionInfo{ID: "s_mix", Title: "混合回合", CWD: t.TempDir(), PendingInteraction: "none"}
+		base.turns["s_mix"] = []TurnInfo{{TurnID: "t_old", HasAssistantMsg: true}}
+		base.receipt = SendPromptReceipt{UserMessageID: "um_auto"}
+		base.onPrompt = func(_ context.Context, sid, _, _, _, _ string) {
+			base.mu.Lock()
+			base.turns[sid] = []TurnInfo{
+				{TurnID: "t_old", HasAssistantMsg: true},
+				{TurnID: "t_mixed", UserMessageIDs: []string{"um_auto", "um_human"}, HasApproval: true, ApprovalTitle: "Bash", HasAssistantMsg: true},
+			}
+			base.mu.Unlock()
+		}
+
+		engine, err := NewEngine(store, base, WithPollInterval(5*time.Millisecond))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer engine.Close()
+
+		task, err := engine.SaveTask(ctx, "owner", SaveTaskInput{
+			Name: "同回合混合消息", Prompt: "work", Mode: ModeBoundSession, SessionID: "s_mix",
+			PermissionMode: "manual", Schedule: ScheduleRule{Kind: "daily", Time: "09:00"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := engine.RunNow(ctx, "owner", task.ID); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, func() bool {
+			runs, _ := store.ListRuns(ctx, "owner", task.ID, 5)
+			return len(runs) == 1 && runs[0].Status != RunQueued && runs[0].Status != RunRunning
+		})
+		runs, _ := store.ListRuns(ctx, "owner", task.ID, 5)
+		if runs[0].Status != RunFailed || runs[0].FailureKind != FailureExecution || !strings.Contains(runs[0].Message, "无法确认") {
+			t.Fatalf("mixed turn must be unverifiable, got %+v", runs[0])
+		}
+	})
+
+	t.Run("page boundary scrolled out does not speculate attribution", func(t *testing.T) {
+		ctx := context.Background()
+		store, err := NewStore(openTestDB(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := newFakeExecutor()
+		base.sessions["s_lost"] = SessionInfo{ID: "s_lost", Title: "页边界丢失", CWD: t.TempDir(), PendingInteraction: "none"}
+		base.turns["s_lost"] = []TurnInfo{{TurnID: "t_old", HasAssistantMsg: true}}
+		base.receipt = SendPromptReceipt{UserMessageID: "um_auto"}
+		base.onPrompt = func(_ context.Context, sid, _, _, _, _ string) {
+			base.mu.Lock()
+			s := base.sessions[sid]
+			s.Busy = true
+			base.sessions[sid] = s
+			base.turns[sid] = []TurnInfo{
+				{TurnID: "t_old", HasAssistantMsg: true},
+				{TurnID: "t_auto_1", UserMessageIDs: []string{"um_auto"}, HasAssistantMsg: true},
+			}
+			base.mu.Unlock()
+		}
+		var polls atomic.Int32
+		exec := &pagingTurnsExecutor{delayedTurnExecutor: &delayedTurnExecutor{
+			fakeExecutor: base,
+			onGetSession: func(id string) {
+				base.mu.Lock()
+				sent := len(base.sentPrompts) > 0
+				base.mu.Unlock()
+				if !sent {
+					return
+				}
+				if polls.Add(1) == 2 {
+					base.mu.Lock()
+					for i := 2; i <= 50; i++ {
+						base.turns[id] = append(base.turns[id], TurnInfo{
+							TurnID:          fmt.Sprintf("t_after_%02d", i),
+							HasAssistantMsg: true,
+						})
+					}
+					s := base.sessions[id]
+					s.Busy = false
+					base.sessions[id] = s
+					base.mu.Unlock()
+				}
+			},
+		}}
+
+		engine, err := NewEngine(store, exec, WithPollInterval(5*time.Millisecond))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer engine.Close()
+
+		task, err := engine.SaveTask(ctx, "owner", SaveTaskInput{
+			Name: "页边界丢失", Prompt: "work", Mode: ModeBoundSession, SessionID: "s_lost",
+			PermissionMode: "manual", Schedule: ScheduleRule{Kind: "daily", Time: "09:00"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := engine.RunNow(ctx, "owner", task.ID); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, func() bool {
+			runs, _ := store.ListRuns(ctx, "owner", task.ID, 5)
+			return len(runs) == 1 && runs[0].Status != RunQueued && runs[0].Status != RunRunning
+		})
+		runs, _ := store.ListRuns(ctx, "owner", task.ID, 5)
+		if runs[0].Status != RunFailed || runs[0].FailureKind != FailureExecution || !strings.Contains(runs[0].Message, "无法确认") {
+			t.Fatalf("lost page boundary must be unverifiable, got %+v", runs[0])
+		}
+	})
+}
+
+func TestUnprovableIdleFromStartEndsWithinGrace(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewStore(openTestDB(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := newFakeExecutor()
+	base.sessions["s_idle"] = SessionInfo{ID: "s_idle", Title: "首次空闲无证据", CWD: t.TempDir(), Busy: false, PendingInteraction: "none"}
+	base.turns["s_idle"] = []TurnInfo{{TurnID: "t_old", HasAssistantMsg: true}}
+	base.receipt = SendPromptReceipt{}
+
+	var clockMu sync.Mutex
+	now := time.Date(2026, 11, 18, 9, 0, 0, 0, time.UTC)
+	var polls atomic.Int32
+	exec := &delayedTurnExecutor{
+		fakeExecutor: base,
+		onGetSession: func(id string) {
+			base.mu.Lock()
+			sent := len(base.sentPrompts) > 0
+			base.mu.Unlock()
+			if !sent {
+				return
+			}
+			if polls.Add(1) >= 2 {
+				clockMu.Lock()
+				now = now.Add(20 * time.Second)
+				clockMu.Unlock()
+			}
+		},
+	}
+
+	engine, err := NewEngine(store, exec,
+		WithNow(func() time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			return now
+		}),
+		WithPollInterval(5*time.Millisecond),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+
+	task, err := engine.SaveTask(ctx, "owner", SaveTaskInput{
+		Name: "首次空闲有界结束", Prompt: "work", Mode: ModeBoundSession, SessionID: "s_idle",
+		PermissionMode: "manual", Schedule: ScheduleRule{Kind: "daily", Time: "09:00"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.RunNow(ctx, "owner", task.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, func() bool {
+		runs, _ := store.ListRuns(ctx, "owner", task.ID, 5)
+		return len(runs) == 1 && runs[0].Status != RunQueued && runs[0].Status != RunRunning
+	})
+	runs, _ := store.ListRuns(ctx, "owner", task.ID, 5)
+	if runs[0].Status != RunFailed || runs[0].FailureKind != FailureExecution || !strings.Contains(runs[0].Message, "无法确认") {
+		t.Fatalf("unprovable idle run must end cleanly within grace, got %+v", runs[0])
+	}
+	base.mu.Lock()
+	aborted := append([]string(nil), base.abortedIDs...)
+	base.mu.Unlock()
+	if len(aborted) != 0 {
+		t.Fatalf("must not abort session when unverifiable idle ends: %v", aborted)
+	}
+}
+
+func TestNewSessionRetainsCancelCompatibilityWithoutPromptID(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewStore(openTestDB(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := newFakeExecutor()
+	exec.onPrompt = func(_ context.Context, sid, _, _, _, _ string) {
+		setBusy(exec, sid, true)
+	}
+
+	engine, err := NewEngine(store, exec, WithPollInterval(100*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+
+	task, err := engine.SaveTask(ctx, "owner", SaveTaskInput{
+		Name: "新会话取消兼容", Prompt: "work", CWD: t.TempDir(), Mode: ModeNewSession,
+		PermissionMode: "manual", Schedule: ScheduleRule{Kind: "daily", Time: "09:00"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.RunNow(ctx, "owner", task.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, func() bool {
+		exec.mu.Lock()
+		defer exec.mu.Unlock()
+		return len(exec.sentPrompts) == 1
+	})
+	if err := engine.StopPlugin(ctx, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, func() bool {
+		runs, _ := store.ListRuns(ctx, "owner", task.ID, 5)
+		return len(runs) == 1 && runs[0].Status != RunQueued && runs[0].Status != RunRunning
+	})
+	runs, _ := store.ListRuns(ctx, "owner", task.ID, 5)
+	if runs[0].Status != RunSkipped || runs[0].FailureKind != FailureCancelled {
+		t.Fatalf("expected clean cancelled new-session run, got %+v", runs[0])
+	}
+	exec.mu.Lock()
+	aborted := append([]string(nil), exec.abortedIDs...)
+	exec.mu.Unlock()
+	if len(aborted) != 1 {
+		t.Fatalf("new session cancel must still call AbortSession, got %v", aborted)
+	}
 }

@@ -1,5 +1,6 @@
 import { ANTI_LOCKOUT_CSS, sanitizeCustomCss } from "./css-sanitizer.js";
 import { hexToRgba, mixHex } from "./contrast.js";
+import { resolveReadableTokens } from "./readability.js";
 import { OFFICIAL_SKIN_ID, normalizePreferences, normalizeSkin } from "./skin-schema.js";
 
 const FONT_STACKS = {
@@ -91,8 +92,8 @@ const VAR_GROUPS = [
   [["color-composer-focus-line", "ekd-composer-focus", "markdown-quote-rule-color"], (t) => t.accentLine],
   [["color-user-bubble-bg"], (t) => t.userBubbleBg],
   [["color-text", "color-text-primary", "text-primary", "color-fg", "fg", "color-send-bg", "markdown-text-color", "ink", "ekdp-text", "ekds-text"], (t) => t.text],
-  [["color-send-icon"], (t) => t.bg],
-  [["color-text-strong", "ink-strong"], (t, d) => (d ? "#ffffff" : t.text)],
+  [["color-send-icon"], (t) => t.sendIcon ?? t.bg],
+  [["color-text-strong", "ink-strong"], (t, d) => t.textStrong ?? (d ? "#ffffff" : t.text)],
   [["color-text-secondary", "color-text-muted", "ink-muted", "ekdp-text-secondary", "ekds-muted"], (t) => t.textMuted],
   [["color-line", "color-border", "markdown-border-color", "line", "ekdp-line", "ekds-line"], (t) => t.line],
   [["color-link"], (t) => t.link],
@@ -129,29 +130,48 @@ function emitVarGroups(groups, t, isDark, out) {
 
 function buildSchemeTokenLines(t, scheme, includeAccent) {
   const d = scheme === "dark";
-  const lineStrong = mixHex(t.text, t.bg, d ? 0.3 : 0.28);
-  const hoverBg = hexToRgba(t.text, d ? 0.06 : 0.045);
+  const r = resolveReadableTokens(t, scheme);
+  const resolved = {
+    ...t,
+    text: r.text,
+    textMuted: r.textMuted,
+    textStrong: r.textStrong,
+    sendIcon: r.sendIcon,
+    link: r.link,
+    syntaxString: r.syntaxString,
+    syntaxKeyword: r.syntaxKeyword,
+    syntaxFunction: r.syntaxFunction,
+    syntaxNumber: r.syntaxNumber,
+    syntaxComment: r.syntaxComment,
+    diffAdd: r.diffAdd,
+    diffDel: r.diffDel,
+  };
+  const lineStrong = mixHex(r.text, t.bg, d ? 0.3 : 0.28);
+  const hoverBg = hexToRgba(r.text, d ? 0.06 : 0.045);
   const selectedBg = hexToRgba(t.accent, d ? 0.16 : 0.1);
   const selectedHover = hexToRgba(t.accent, d ? 0.22 : 0.15);
-  const textFaint = mixHex(t.textMuted, t.bg, 0.74);
-  const inlineCode = hexToRgba(t.text, d ? 0.1 : 0.06);
+  const textFaint = mixHex(r.textMuted, t.bg, 0.74);
+  const inlineCode = hexToRgba(r.text, d ? 0.1 : 0.06);
   const out = [];
-  emitVarGroups(VAR_GROUPS, t, d, out);
+  emitVarGroups(VAR_GROUPS, resolved, d, out);
   out.push(
     `--color-bg-translucent:${hexToRgba(t.bg, 0.74)};`,
     `--color-menu-bg:${hexToRgba(t.surfaceRaised, 0.96)};`,
-    `--color-composer-line:${hexToRgba(t.text, d ? 0.16 : 0.14)};`,
+    `--color-composer-line:${hexToRgba(r.text, d ? 0.16 : 0.14)};`,
     `--color-inline-code-bg:${inlineCode};--markdown-inline-code-background:${inlineCode};`,
     `--color-text-faint:${textFaint};--ink-faint:${textFaint};--ekdp-text-muted:${textFaint};--ekds-faint:${textFaint};`,
     `--color-line-strong:${lineStrong};--ekdp-border:${lineStrong};`,
     `--color-hover:${hoverBg};--ekdp-hover:${hoverBg};`,
     `--color-selected:${selectedBg};--color-selected-hover:${selectedHover};--color-active:${selectedHover};--ekdp-active:${selectedHover};`,
-    `--color-diff-add-bg:${hexToRgba(t.diffAdd, d ? 0.16 : 0.12)};--color-diff-del-bg:${hexToRgba(t.diffDel, d ? 0.16 : 0.12)};`,
+    `--color-diff-add-bg:${hexToRgba(t.diffAdd, r.diffAlpha)};--color-diff-del-bg:${hexToRgba(t.diffDel, r.diffAlpha)};`,
     `--markdown-code-header-background:${hexToRgba(t.codeBg, 0.94)};`,
-    `--kbm-text:${t.text};--kbm-muted:${t.textMuted};--kbm-line:${t.line};--kbm-bg:${t.surfaceRaised};--kbm-hover:${hoverBg};--kbm-mark:${t.warning};--kbm-danger:${t.danger};`,
+    `--kbm-text:${r.text};--kbm-muted:${r.textMuted};--kbm-line:${t.line};--kbm-bg:${t.surfaceRaised};--kbm-hover:${hoverBg};--kbm-mark:${t.warning};--kbm-danger:${t.danger};`,
+    `--ekdp-sidebar-fg:${r.sidebarText};`,
+    `--ekdp-composer-fg:${r.composerText};--ekdp-composer-placeholder:${r.composerPlaceholder};--ekdp-composer-caret:${includeAccent ? r.composerCaret : r.composerText};`,
+    `--ekdp-user-bubble-fg:${r.userBubbleText};--ekdp-user-bubble-muted:${r.userBubbleMuted};--ekdp-user-bubble-link:${r.userBubbleLink};`,
     d
       ? `--ekdp-snow-core:${mixHex("#ffffff", t.accent, 0.88)};--ekdp-snow-halo:${hexToRgba(mixHex("#ffffff", t.accent, 0.6), 0.36)};`
-      : `--ekdp-snow-core:${mixHex(t.accent, t.textMuted, 0.38)};--ekdp-snow-halo:${hexToRgba(mixHex(t.bg, "#ffffff", 0.45), 0.88)};`,
+      : `--ekdp-snow-core:${mixHex(t.accent, r.textMuted, 0.38)};--ekdp-snow-halo:${hexToRgba(mixHex(t.bg, "#ffffff", 0.45), 0.88)};`,
   );
   if (includeAccent) {
     emitVarGroups(ACCENT_GROUPS, t, d, out);
@@ -166,12 +186,13 @@ function buildSchemeTokenLines(t, scheme, includeAccent) {
 
 function buildMonitorTokenLines(t, scheme, includeAccent) {
   const d = scheme === "dark";
-  const textTertiary = mixHex(t.textMuted, t.bg, 0.82);
-  const textQuaternary = mixHex(t.textMuted, t.bg, 0.68);
+  const r = resolveReadableTokens(t, scheme);
+  const textTertiary = mixHex(r.surfaceMuted, t.surface, 0.82);
+  const textQuaternary = mixHex(r.surfaceMuted, t.surface, 0.68);
   const out = [
     `color-scheme:${d ? "dark" : "light"};`,
-    `--ksb-text:${t.text};`,
-    `--ksb-text-secondary:${t.textMuted};`,
+    `--ksb-text:${r.surfaceText};`,
+    `--ksb-text-secondary:${r.surfaceMuted};`,
     `--ksb-text-tertiary:${textTertiary};`,
     `--ksb-text-quaternary:${textQuaternary};`,
     `--ksb-fill-1:${hexToRgba(t.surface, d ? 0.9 : 0.88)};`,
@@ -202,14 +223,18 @@ function buildPaletteLayer(skin, includeAccent) {
   const SYSTEM_HTML = `:not([data-color-scheme="light"]):not([data-color-scheme="dark"]):not([data-theme="light"]):not([data-theme="dark"]):not(.light):not(.dark):not(.theme-light):not(.theme-dark)`;
 
   // Universal readability guard: enforce explicit foreground, placeholder & caret contrast across
-  // official host surfaces, settings dialogs, plugin slots, Monitor sidebar widget, and composer editors.
+  // official host surfaces, settings dialogs, plugin slots, Monitor sidebar widget, user bubbles, and composer editors.
   const readabilityCss = `${S} body{background-color:var(--color-bg);color:var(--color-text);}
 ${S} :where(.settings-dialog,.ekd-settings-mount,.pt-shell,aside.session-info,[data-ekds-region="right-panel"]){background-color:var(--color-bg);color:var(--color-text);}
+${S} :where(aside.side,.side,[data-ekds-region="sidebar"]){color:var(--ekdp-sidebar-fg,var(--color-text));}
 ${S} #ksb-widget{background:var(--ksb-fill-1)!important;border:1px solid var(--ksb-border);color:var(--ksb-text-secondary);}
 ${S} #ksb-widget .ksb-title{color:var(--ksb-text-secondary);}
-${S} :where(.composer,.composer-card,.composer-wrap,.composer-box,.composer-shell,[data-ekds-region="composer"]){color:var(--color-text);}
-${S} :where(.composer,.composer-card,.composer-wrap,.composer-box,.composer-shell,[data-ekds-region="composer"]) :where(textarea,input:not([type="checkbox"]):not([type="radio"]),[contenteditable="true"],.ProseMirror,.tiptap,.ProseMirror p,.tiptap p){color:var(--color-text)!important;caret-color:var(--color-accent);}
-${S} :where(.composer,.composer-card,.composer-wrap,.composer-box,.composer-shell,[data-ekds-region="composer"]) :where(textarea::placeholder,input::placeholder,.is-editor-empty::before,[data-placeholder]::before){color:var(--color-text-muted)!important;opacity:.82;}`;
+${S} :where(.u-bub,.q-bub,[data-ekds-part="user-bubble"]){--color-text:var(--ekdp-user-bubble-fg);--color-text-primary:var(--ekdp-user-bubble-fg);--color-text-muted:var(--ekdp-user-bubble-muted);--color-text-secondary:var(--ekdp-user-bubble-muted);--color-link:var(--ekdp-user-bubble-link);color:var(--ekdp-user-bubble-fg);}
+${S} :where(.u-bub,.q-bub,[data-ekds-part="user-bubble"]) :where(p,li){color:var(--ekdp-user-bubble-fg);}
+${S} :where(.u-bub,.q-bub,[data-ekds-part="user-bubble"]) :where(a){color:var(--ekdp-user-bubble-link);}
+${S} :where(.composer,.composer-card,.composer-wrap,.composer-box,.composer-shell,[data-ekds-region="composer"]){color:var(--ekdp-composer-fg,var(--color-text));caret-color:var(--ekdp-composer-caret,var(--color-accent));}
+${S} :where(.composer,.composer-card,.composer-wrap,.composer-box,.composer-shell,[data-ekds-region="composer"]) :where(textarea,input:not([type="checkbox"]):not([type="radio"]),[contenteditable="true"],.ProseMirror,.tiptap,.ProseMirror p,.tiptap p,.ProseMirror li,.tiptap li){color:var(--ekdp-composer-fg,var(--color-text))!important;caret-color:var(--ekdp-composer-caret,var(--color-accent));}
+${S} :where(.composer,.composer-card,.composer-wrap,.composer-box,.composer-shell,[data-ekds-region="composer"]) :where(textarea,input)::placeholder,${S} :where(.composer,.composer-card,.composer-wrap,.composer-box,.composer-shell,[data-ekds-region="composer"]) :where(.is-editor-empty,[data-placeholder])::before{color:var(--ekdp-composer-placeholder,var(--color-text-muted))!important;opacity:1;}`;
 
   if (skin.appearance === "light") {
     return `${S},${S} ${TARGETS},${S}${DARK_HTML},${S}${DARK_HTML} ${TARGETS}{${lightVars}}
@@ -369,8 +394,8 @@ function buildStructureCacheKey(skin, includeSkinAccent, resolvedWallpaperUrl, a
     : `${m.sidebarOpacity},${m.panelOpacity},${m.composerOpacity},${m.readingPlateOpacity},${w.opacity},${w.blurPx},${w.dimOpacity},${w.vignette},${w.focusX},${w.focusY}`;
   return [
     skin.id, skin.appearance, includeSkinAccent ? 1 : 0,
-    l.bg, l.sidebarBg, l.surface, l.surfaceRaised, l.composerBg, l.userBubbleBg, l.text, l.textMuted, l.accent, l.line, l.codeBg, l.syntaxString, l.syntaxKeyword, l.syntaxFunction, l.syntaxNumber,
-    d.bg, d.sidebarBg, d.surface, d.surfaceRaised, d.composerBg, d.userBubbleBg, d.text, d.textMuted, d.accent, d.line, d.codeBg, d.syntaxString, d.syntaxKeyword, d.syntaxFunction, d.syntaxNumber,
+    l.bg, l.sidebarBg, l.surface, l.surfaceRaised, l.composerBg, l.userBubbleBg, l.text, l.textMuted, l.accent, l.accentHover, l.accentInk, l.onAccent, l.accentSoft, l.accentLine, l.line, l.link, l.codeBg, l.syntaxString, l.syntaxKeyword, l.syntaxFunction, l.syntaxNumber, l.syntaxComment, l.diffAdd, l.diffDel, l.success, l.warning, l.danger,
+    d.bg, d.sidebarBg, d.surface, d.surfaceRaised, d.composerBg, d.userBubbleBg, d.text, d.textMuted, d.accent, d.accentHover, d.accentInk, d.onAccent, d.accentSoft, d.accentLine, d.line, d.link, d.codeBg, d.syntaxString, d.syntaxKeyword, d.syntaxFunction, d.syntaxNumber, d.syntaxComment, d.diffAdd, d.diffDel, d.success, d.warning, d.danger,
     t.uiFont, t.transcriptFont, t.codeFont, t.customUiFont, t.customTranscriptFont, t.customCodeFont,
     g.radiusScale, g.composerStyle, g.bubbleStyle, g.borderWeight,
     m.surfaceStyle, m.readingPlate ? 1 : 0, m.homeExpressive ? 1 : 0,
@@ -380,9 +405,13 @@ function buildStructureCacheKey(skin, includeSkinAccent, resolvedWallpaperUrl, a
 }
 
 export function buildSkinStylesheet({ skin, tweaksConfig = null, preferences = null, assetUrls = null, useHotVarDefaults = false } = {}) {
-  const normalizedSkin = normalizeSkin(skin);
+  let normalizedSkin = normalizeSkin(skin);
   if (normalizedSkin.id === OFFICIAL_SKIN_ID) {
     return { css: "", sanitizedCustomCss: { css: "", warnings: [], blockedCount: 0, truncated: false }, wallpaperActive: false, hotVars: null };
+  }
+  // Change the rendering copy only, keeping exported packs and editor drafts independent.
+  if (["default", "serif", "humanist", "mono"].includes(preferences?.readingFont)) {
+    normalizedSkin = { ...normalizedSkin, typography: { ...normalizedSkin.typography, transcriptFont: preferences.readingFont } };
   }
   const accentOverrideMode = preferences?.accentOverrideMode === "tweaks" ? "tweaks" : "skin";
   const tweaksHasCustomAccent = Boolean(

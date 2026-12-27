@@ -1,6 +1,6 @@
 # 任务总览交接
 
-`kimicode-plus.cockpit` · `1.0.12` · API v2 inline · 最低核心 `0.2.15`。官方按需签名安装，支持独立热更。发布包包含 `plugin.json`、`LICENSE` 和生成的 `renderer.js`，发布说明与本指南不进入运行时摘要。
+`kimicode-plus.cockpit` · `1.1.0` · API v2 inline · 最低核心 `0.2.36`。官方按需签名安装，支持独立热更。发布包包含 `plugin.json`、`LICENSE` 和生成的 `renderer.js`，发布说明与本指南不进入运行时摘要。
 
 ## 维护入口
 
@@ -23,6 +23,9 @@ node plugins/cockpit-src/build/bundle.mjs --check
 
 ## 兼容契约
 
+- `automation:hold` 是单独的高权限，仅开放 `automation.holds` 与 `automation.hold.set`。主区与右栏按会话立即暂停一小时，提前恢复需确认。写入带 `expectedRevision`，冲突后刷新，等待用户再次操作。HUD 和悬浮小窗无接管操作。接管不终止当前任务，也不限制手动输入。
+- `model/away-summary.js` 仅比较本次激活内两份可信快照。断网、局部失败和过时回读保留原基线。仅列新增且仍有效的审批、异常与疑似停滞，最多展示五条。
+- `model/verification.js` 在构建时复用 Ledger 的命令归类和回执判定。只展示当前主会话回合的命令结论，禁止以聊天文案、其他代理或截断结果判定通过。回执不含命令、输出和路径。
 - `sessions.list/view/open/approve/abort`、`tasks.list/stop` 和 `activity` 继续沿用既有能力。旧核心缺任务级进展时降级为中性运行状态。
 - 主窗口注册 `kimicode-plus.cockpit.open`、`kimicode-plus.cockpit.toggleHud`、`kimicode-plus.cockpit.receiveGuardAlerts`，按需调用 `kimicode-plus.guard.alertSnapshot` 与 `kimicode-plus.guard.open`。Guard 按会话、所属代理（缺省 main）、任务和相容执行证据配对。命令仍使用 v1，HUD v2 快照保留连续代次。回执仅覆盖当前可见、实例和代次相符的告警。已归档、忽略或暂缓的项不代签。核对旧配对时检查同代理同任务的全部本地执行，包括没有报错的活动任务。
 - 保留 `stallMinutes`、`pollSeconds`、`hudAutoShow` 及 HUD 四个原有存储键。新增 `subagentStallMinutes`。`cockpit.hudGuardAlerts` 读取旧快照结构，新快照使用时间和会话存活过滤并限制为 24 KiB。
@@ -34,3 +37,7 @@ node plugins/cockpit-src/build/bundle.mjs --check
 - 会话运行、受阻与最近空闲资格在显示过滤前判断，由 `session-classifier.js` 的 `assembleCockpitClassification` 单出口输出 Guard/Relay 合并与可见性过滤后的最终数组供胶囊、角标和列表消费。独立健康后台或主回合可与子任务异常并存。弱 busy 信号不能覆盖等待或受阻事实。Guard 独有的在途阻塞在暂缓后仍排除最近空闲和接力补卡。角标和异常计数使用可见行。仅凭 background 保留的运行卡标明覆盖不足。
 - 首刷并行加载列表、设置和快照，按就绪详情合并绘制。新回合同步废止旧视图代次，直接审批和提交复核当前列表、回合与详情证据。停止确认、忙锁和回读使用同一代理、任务及执行身份，提交前重新核对当前可停止行。面板和 HUD 按展示内容、操作状态及审批证据引用逐行复用，普通详情按动画帧合并，审批变化立即发布。标题与模型仅在详情新鲜或列表缺值时使用详情回填。高度缓存保留宽度落定复测和一次限高重试。切换打开目标取消旧请求，按序号释放锁。
 - 手动关窗立即记下 `cockpit.floatingHudOpen=false`，取消本次重试和自动打开，手动重开后恢复自动行为。保留用户的 `hudAutoShow` 设置，卸载、系统关窗与初始化失败不清除偏好。主窗只可使用 HUD 关闭接口。子窗优先通过 `ctx.window.close()` 关闭自身，读到偏好从真变为假时也会自关，忽略启动时残留的假值。
+
+## 1.1.0 维护要点
+
+主区和右栏可将任务与当前会话并排打开，沿用宿主开关和三栏上限。提示同目录会话当前回合有成功编辑记录的重合文件数，不判定 Git 冲突。增加只读权限 `schedule:summary`，仅显示未关联会话的未读失败和跳过数量，详情仍在定时任务中查看。 `sessions.openBeside` 缺失时隐藏按钮，HUD 不读取汇总。

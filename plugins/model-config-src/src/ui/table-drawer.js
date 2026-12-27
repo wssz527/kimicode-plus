@@ -7,7 +7,7 @@ import {
   rowAlias, setNativeInputValue, TABLE_MOUNT_ATTR, TABLE_MOUNT_SELECTOR,
 } from "../services/host-table.js";
 import {
-  clearPendingScope, getPendingModel, pendingScopeFor, renamePendingModel, setPendingModel,
+  clearPendingScope, deletePendingModel, getPendingModel, pendingScopeFor, renamePendingModel, setPendingModel,
 } from "../services/pending-drafts.js";
 import {
   buildCatalogBackfillEdit, discoverUpstreamModels, formatCatalogFreshness,
@@ -98,6 +98,66 @@ function createSourceBadge(doc, matchLevel, sourceLabel) {
   return badge;
 }
 
+function normalizeRevisionValue(rev) {
+  return typeof rev === "string" && rev.trim().length > 0 ? rev.trim() : undefined;
+}
+
+function normalizeRevision(model) {
+  return normalizeRevisionValue(model?.revision);
+}
+
+function readOriginalModelId(model) {
+  const id = typeof model?.modelId === "string" ? model.modelId.trim() : "";
+  return id || undefined;
+}
+
+function hasPendingMetadataPair(obj) {
+  return Boolean(
+    obj
+    && normalizeRevisionValue(obj.expectedRevision) !== undefined
+    && typeof obj.originalModelId === "string"
+    && obj.originalModelId.trim().length > 0,
+  );
+}
+
+function hasPendingEditFields(pending) {
+  if (!pending || typeof pending !== "object") return false;
+  return Object.keys(pending).some(key => key !== "expectedRevision" && key !== "originalModelId");
+}
+
+function sanitizeModelEdit(rawEdit, model = null, { preserveExistingOffEffort = false } = {}) {
+  if (!rawEdit || typeof rawEdit !== "object") return {};
+  const edit = { ...rawEdit };
+  delete edit.default_effort;
+  delete edit.defaultEffort;
+  if (Object.hasOwn(edit, "offEffort")) {
+    if (!Object.hasOwn(edit, "off_effort")) edit.off_effort = edit.offEffort;
+    delete edit.offEffort;
+  }
+  if (Object.hasOwn(edit, "off_effort")) {
+    const val = edit.off_effort;
+    const trimmed = typeof val === "string" ? val.trim() : "";
+    const hasExistingOff = typeof model?.offEffort === "string" && model.offEffort.trim().length > 0;
+    if (!trimmed || (preserveExistingOffEffort && hasExistingOff)) delete edit.off_effort;
+    else edit.off_effort = trimmed;
+  }
+  return edit;
+}
+
+function formatEditChanges(model, edit) {
+  const known = {};
+  for (const key of ["capabilities", "thinking", "support_efforts", "max_context_size", "max_output_size"]) {
+    if (Object.hasOwn(edit, key)) known[key] = edit[key];
+  }
+  const lines = Object.keys(known).length ? describeChanges(model, known) : [];
+  if (Object.hasOwn(edit, "off_effort")) {
+    lines.push(model
+      ? `关闭思考档位 ${model.offEffort || "未设置"} → ${edit.off_effort}`
+      : `关闭思考档位 ${edit.off_effort}`);
+  }
+  return lines;
+}
+
 export function mountProviderFormEntry(ctx, container, store, onOpen) {
   const doc = container.ownerDocument ?? document;
   const win = doc.defaultView ?? globalThis.window;
@@ -183,6 +243,97 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
     return !ts.managed && (!ts.readonly || isNewForm(ts));
   }
 
+  function isFocused(node) {
+    if (!node) return false;
+    const active = node.getRootNode?.()?.activeElement ?? doc.activeElement;
+    return active === node;
+  }
+
+  function hasAliasConflict(ts, row) {
+    if (!row?.id) return false;
+    if ((ts.byId.get(row.id)?.size ?? 0) > 1) return true;
+    const alias = rowAlias(row.id);
+    return Boolean(alias && (ts.aliases.get(alias)?.size ?? 0) > 1);
+  }
+
+  function applyPendingContext(fields, edit) {
+    const contextSize = edit?.max_context_size;
+    if (!Number.isSafeInteger(contextSize) || contextSize <= 0 || !fields?.context) {
+      return { applied: false, skipped: false };
+    }
+    if (officialCompositions.has(fields.context) || isFocused(fields.context)) {
+      return { applied: false, skipped: true };
+    }
+    setNativeInputValue(fields.context, contextSize);
+    return { applied: true, skipped: false };
+  }
+
+  function stagePendingModel(
+    scopeKey,
+    modelId,
+    rawEdit,
+    { row = null, fields = row?.fields ?? null, model = null, saved = false, expectedRevision, originalModelId, preserveExistingOffEffort = false } = {},
+  ) {
+    const cleanId = String(modelId ?? "").trim();
+    if (!cleanId) return { staged: false, pending: null, contextApplied: false, contextSkipped: false };
+    const existingRaw = getPendingModel(scopeKey, cleanId);
+    const existing = existingRaw && typeof existingRaw === "object" ? { ...existingRaw } : {};
+    const existingPair = hasPendingMetadataPair(existing)
+      ? { expectedRevision: normalizeRevisionValue(existing.expectedRevision), originalModelId: existing.originalModelId.trim() }
+      : null;
+
+    const cleanExisting = sanitizeModelEdit(existing, model, { preserveExistingOffEffort: false });
+    delete cleanExisting.max_context_size;
+    delete cleanExisting.maxContextSize;
+    delete cleanExisting.expectedRevision;
+    delete cleanExisting.originalModelId;
+
+    const cleanIncoming = sanitizeModelEdit(rawEdit, model, { preserveExistingOffEffort });
+    if (preserveExistingOffEffort && typeof cleanExisting.off_effort === "string" && cleanExisting.off_effort.trim()) {
+      delete cleanIncoming.off_effort;
+    }
+    const contextResult = applyPendingContext(fields, cleanIncoming);
+    delete cleanIncoming.max_context_size;
+    delete cleanIncoming.maxContextSize;
+    delete cleanIncoming.expectedRevision;
+    delete cleanIncoming.originalModelId;
+
+    const merged = { ...cleanExisting, ...cleanIncoming };
+    if (!hasPendingEditFields(merged)) {
+      if (existingRaw && !hasPendingEditFields(cleanExisting)) {
+        deletePendingModel(scopeKey, cleanId);
+      }
+      return {
+        staged: false,
+        pending: null,
+        contextApplied: contextResult.applied,
+        contextSkipped: contextResult.skipped,
+      };
+    }
+
+    if (existingPair) {
+      merged.expectedRevision = existingPair.expectedRevision;
+      merged.originalModelId = existingPair.originalModelId;
+    } else if (saved) {
+      const rev = expectedRevision !== undefined ? normalizeRevisionValue(expectedRevision) : normalizeRevision(model);
+      const origId = typeof originalModelId === "string" && originalModelId.trim()
+        ? originalModelId.trim()
+        : readOriginalModelId(model);
+      if (rev !== undefined && origId) {
+        merged.expectedRevision = rev;
+        merged.originalModelId = origId;
+      }
+    }
+
+    setPendingModel(scopeKey, cleanId, merged);
+    return {
+      staged: true,
+      pending: merged,
+      contextApplied: contextResult.applied,
+      contextSkipped: contextResult.skipped,
+    };
+  }
+
   function resolution(ts, ids = ts.byId.keys(), identity = providerIdentity(ts.form)) {
     return resolveTableProviderId(ts.form, [], ids, { index: store.snapshot, hostSupportsSlashKey: slashKeys, identity });
   }
@@ -217,54 +368,90 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
     if (probed.providerId !== providerId || (writable && probed.readonly)) return null;
     const records = new Map();
     for (const id of ids) {
+      if (!id) return null;
       const item = live.get(id);
       if (!item || !item.node.isConnected) return null;
+      if (byId.get(id)?.size !== 1) return null;
+      const alias = rowAlias(id);
+      if (alias && (aliases.get(alias)?.size ?? 0) > 1) return null;
       const record = recordFor({ providerId, byId, aliases }, item);
-      if (!record.saved) return null;
+      if (!record.saved || (writable && record.model?.readonly)) return null;
       records.set(id, { ...item, record });
     }
     return records;
   }
 
-  async function write(ts, providerId, ids, edits, batch) {
-    const targets = liveTargets(ts, providerId, ids);
+  async function write(ts, providerId, ids, edits, batch, expectedRevisions) {
+    if (ts.nativeGrid) throw new Error("原生表单模式仅支持暂存，请点击官方表单「保存」提交。");
+    if (!ids.length) throw new Error(UNKNOWN_TABLE);
+    const targets = liveTargets(ts, providerId, ids, true);
     if (!targets) throw new Error(UNKNOWN_TABLE);
-    const before = new Map([...targets].map(([id, row]) => [id, String(row.fields.context.value ?? "")]));
-    const receipt = await store.save(providerId, ids.map(id => ({ model: `${providerId}/${id}`, edit: edits.get(id) })), batch);
-    const after = liveTargets(ts, providerId, ids);
+    const entries = [];
+    const sanitizedEdits = new Map();
+    for (const id of ids) {
+      const target = targets.get(id);
+      const edit = sanitizeModelEdit(edits.get(id), target.record.model);
+      if (!Object.keys(edit).length) continue;
+      sanitizedEdits.set(id, edit);
+      const entry = { model: `${providerId}/${id}`, edit };
+      const expectedRevision = expectedRevisions instanceof Map && expectedRevisions.has(id)
+        ? expectedRevisions.get(id)
+        : normalizeRevision(target.record.model);
+      if (expectedRevision !== undefined) entry.expectedRevision = expectedRevision;
+      entries.push(entry);
+    }
+    if (!entries.length) {
+      return { receipt: new Map(), refreshed: false, validRows: targets };
+    }
+    const writeIds = [...sanitizedEdits.keys()];
+    const before = new Map(writeIds.map(id => [id, {
+      node: targets.get(id).node,
+      context: String(targets.get(id).fields.context.value ?? ""),
+    }]));
+    const receipt = await store.save(providerId, entries, batch);
+    const after = liveTargets(ts, providerId, writeIds, true);
     if (after) {
       for (const [id, row] of after) {
-        const patch = edits.get(id);
-        if (!stillMounted(ts) || !row.node.isConnected || !ts.table.contains(row.node)) continue;
+        const prev = before.get(id);
+        const patch = sanitizedEdits.get(id);
+        if (!prev || !stillMounted(ts) || !row.node.isConnected || !ts.table.contains(row.node)) continue;
         const fields = inspectHostRow(row.node, ts.hasName);
         if (fields?.context !== row.fields.context || String(fields.id.value ?? "").trim() !== id) continue;
         if (!Object.hasOwn(patch, "max_context_size") || officialCompositions.has(row.fields.context)
-          || String(row.fields.context.value ?? "") !== before.get(id)) continue;
+          || isFocused(row.fields.context) || String(row.fields.context.value ?? "") !== prev.context) continue;
         const actual = receipt.get(row.record.writeKey)?.maxContextSize || patch.max_context_size;
         setNativeInputValue(row.fields.context, actual);
       }
     }
     const refreshed = await sync.saved();
-    return { receipt, refreshed, validRows: liveTargets(ts, providerId, ids) };
+    return { receipt, refreshed, validRows: liveTargets(ts, providerId, writeIds, true) };
   }
 
   function openEditor(ts, trigger, row, ids, batch = false) {
     const previous = opened?.trigger;
     if (!close() || previous === trigger || !stillMounted(ts)) return;
     const providerId = ts.providerId;
-    const latest = liveTargets(ts, providerId, ids, !ts.managed);
+    const allowReadonlyInspect = !batch && (ts.managed || (!ts.readonly && Boolean(row?.record?.model?.readonly)));
+    let latest = liveTargets(ts, providerId, ids, !allowReadonlyInspect);
+    if (latest && allowReadonlyInspect && !ts.managed && !latest.get(ids[0])?.record.model?.readonly) {
+      latest = liveTargets(ts, providerId, ids, true);
+    }
     if (!latest) {
       if (row) {
         const pending = getPendingModel(pendingScopeFor(ts.providerId), row.id);
-        const hint = pending
-          ? "已为该未保存模型准备好推荐能力，点击官方表单「保存」即可写入生效。"
-          : (row.record?.reason || "请先保存模型并确认模型 ID。也可在模型能力总览中编辑已保存的模型。");
+        const hint = row.record?.model?.readonly
+          ? (row.record.model.readonlyReason || "该模型为只读，无法直接写入配置。")
+          : pending
+            ? "已为该未保存模型准备好推荐能力，点击官方表单「保存」即可写入生效。"
+            : (row.record?.reason || "请先保存模型并确认模型 ID。也可在模型能力总览中编辑已保存的模型。");
         openInfo(ts, row, hint);
       }
       return;
     }
     const first = latest.get(ids[0]);
     const model = batch ? normalizeModelItem({ id: `${providerId}/${ids[0]}` }) : first.record.model;
+    const expectedRevisions = new Map(ids.map(id => [id, normalizeRevision(latest.get(id)?.record.model)]));
+    const readonlyInspect = !batch && Boolean(ts.managed || model.readonly);
     const drawer = mountDrawer(ts, trigger, row, batch);
     const title = createNode(doc, "div", "ekdp-mc-d-head");
     title.append(createNode(doc, "span", "ekdp-mc-d-name", batch ? "批量能力模板" : "能力与限制"),
@@ -273,7 +460,7 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
     if (batch) {
       drawer.node.append(createNode(doc, "p", "ekdp-mc-d-meta", "套用输入、工具和思考配置，保留各自的上下文及输出上限。"),
         createNode(doc, "p", "ekdp-mc-d-id", ids.join("、")));
-    } else if (model.readonly) drawer.node.append(createNode(doc, "p", "ekdp-mc-d-notice", model.readonlyReason));
+    } else if (model.readonly) drawer.node.append(createNode(doc, "p", "ekdp-mc-d-notice", model.readonlyReason || "该模型为只读，无法直接写入配置。"));
     else if (first.record.slashReadbackLimited) {
       const note = createNode(doc, "p", "ekdp-mc-d-notice ekdp-mc-d-notice--warn", first.record.hasSessionSnapshot
         ? "当前核心版本无法回显已存值。此处显示本次会话保存时的读回值。"
@@ -285,13 +472,72 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
     drawer.providerId = providerId;
     drawer.ids = ids;
     drawer.keys = ids.map(id => `${providerId}/${id}`);
+    drawer.expectedRevisions = expectedRevisions;
+    drawer.readonlyInspect = readonlyInspect;
+    if (ts.nativeGrid && !model.readonly) {
+      drawer.node.append(createNode(doc, "p", "ekdp-mc-d-meta", "变更将先暂存，点击官方表单「保存」后统一生效。"));
+    }
     drawer.editor = createEditorForm({
-      doc, core: ctx.core, store, model, keys: drawer.keys, batch,
+      doc, core: ctx.core, store, model, keys: drawer.keys, batch, stageOnly: ts.nativeGrid,
       valid: () => opened === drawer && stillMounted(ts) && (!row || (row.node.isConnected && ts.rows.get(row.node) === row
-        && String(row.fields.id.value ?? "").trim() === ids[0])) && Boolean(liveTargets(ts, providerId, ids, !ts.managed)),
+        && String(row.fields.id.value ?? "").trim() === ids[0])) && Boolean(liveTargets(ts, providerId, ids, !drawer.readonlyInspect)),
       onClose: close,
-      onSave: async edit => {
-        const { receipt, refreshed, validRows } = await write(ts, providerId, ids, new Map(ids.map(id => [id, edit])), batch);
+      onSave: async (edit, ...revisionArgs) => {
+        const hasRevisionArg = revisionArgs.length > 0;
+        const revisionOrMap = revisionArgs[0];
+        const nextExpectedRevisions = batch
+          ? (revisionOrMap instanceof Map
+            ? new Map(ids.map(id => [id, normalizeRevisionValue(revisionOrMap.get(`${providerId}/${id}`))]))
+            : (hasRevisionArg ? new Map(ids.map(id => [id, undefined])) : drawer.expectedRevisions))
+          : new Map([[ids[0], hasRevisionArg ? normalizeRevisionValue(revisionOrMap) : drawer.expectedRevisions.get(ids[0])]]);
+        if (ts.nativeGrid) {
+          const targets = liveTargets(ts, providerId, ids, true);
+          if (!targets || opened !== drawer) throw new Error(UNKNOWN_TABLE);
+          const scopeKey = pendingScopeFor(isNewForm(ts) ? "" : providerId);
+          if (batch) {
+            let stagedCount = 0;
+            for (const id of ids) {
+              const target = targets.get(id);
+              const result = stagePendingModel(scopeKey, id, edit, {
+                row: target,
+                model: target.record.model,
+                saved: target.record.saved,
+                expectedRevision: nextExpectedRevisions.get(id),
+                originalModelId: readOriginalModelId(target.record.model),
+              });
+              if (result.staged || result.contextApplied) stagedCount++;
+            }
+            ts.selecting = false;
+            ts.selected.clear();
+            feedback(ts, `已暂存 ${stagedCount} 个模型的修改，点击官方表单「保存」后生效。`, "ok");
+            paintSelection(ts);
+            return {};
+          }
+          const target = targets.get(ids[0]);
+          const result = stagePendingModel(scopeKey, ids[0], edit, {
+            row: target,
+            model: target.record.model,
+            saved: target.record.saved,
+            expectedRevision: nextExpectedRevisions.get(ids[0]),
+            originalModelId: readOriginalModelId(target.record.model),
+          });
+          if (!result.staged && result.contextSkipped) {
+            throw new Error("上下文输入框正在编辑或组合中，请完成后再暂存。");
+          }
+          if (result.contextSkipped) {
+            feedback(ts, "已暂存能力修改，上下文输入框正在编辑未覆盖。请确认后点击官方表单「保存」生效。", "ok");
+          } else if (result.staged) {
+            feedback(ts, `已暂存 ${ids[0]} 的修改，点击官方表单「保存」后生效。`, "ok");
+          } else if (result.contextApplied) {
+            feedback(ts, `已更新 ${ids[0]} 的上下文上限，点击官方表单「保存」后生效。`, "ok");
+          } else {
+            feedback(ts, "没有可暂存的新变更。", "ok");
+          }
+          projectRow(ts, row);
+          close(true);
+          return {};
+        }
+        const { receipt, refreshed, validRows } = await write(ts, providerId, ids, new Map(ids.map(id => [id, edit])), batch, nextExpectedRevisions);
         if (!validRows || opened !== drawer) return {};
         if (batch) {
           ts.selecting = false;
@@ -338,7 +584,9 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
     ts.batchToggle.hidden = newFormMode;
     ts.selectAll.hidden = ts.batchEdit.hidden = !ts.selecting || newFormMode;
     const selected = ts.selected.size;
-    const affected = newFormMode ? nonEmptyRows(ts) : (ts.selecting ? [...ts.selected] : [...ts.eligible]);
+    const affected = newFormMode
+      ? nonEmptyRows(ts).filter(row => !hasAliasConflict(ts, row))
+      : (ts.selecting ? [...ts.selected] : [...ts.eligible]);
     const busy = ts.selecting ? ts.busySelected : ts.busyEligible;
     const catalogBusy = Boolean(ts.catalog || ts.discovering || ts.refreshingCatalog);
     ts.discoverBtn.disabled = catalogBusy || !canUseSmartTools(ts);
@@ -409,49 +657,106 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
   }
 
   async function applyInlineCandidate(ts, row, candidate, { updateDisplayName = false, replaceModelId = false } = {}) {
-    if (!stillMounted(ts) || !row.node.isConnected || !candidate?.suggestion) return;
+    if (!stillMounted(ts) || !row.node.isConnected || !candidate?.suggestion || !canUseSmartTools(ts) || row.composingId) return;
+    const providerId = ts.providerId;
     const typedId = String(row.fields.id.value ?? "").trim();
     if (!typedId) return;
+    const initialRecord = recordFor(ts, row);
+    if (initialRecord.model?.readonly || (initialRecord.saved && ts.readonly) || hasAliasConflict(ts, row)) {
+      feedback(ts, initialRecord.model?.readonlyReason || "当前模型为只读或存在别名冲突，已跳过修改。", "error");
+      removeRowSuggestBar(row);
+      return;
+    }
 
     let effectiveId = typedId;
-    const scopeKey = pendingScopeFor(ts.providerId);
+    const scopeKey = pendingScopeFor(isNewForm(ts) ? "" : providerId);
     if (replaceModelId && candidate.canonicalId && candidate.canonicalId !== typedId) {
+      const targetAlias = rowAlias(candidate.canonicalId);
+      const idConflict = [...(ts.byId.get(candidate.canonicalId) ?? [])].some(item => item !== row);
+      const aliasConflict = targetAlias && [...(ts.aliases.get(targetAlias) ?? [])].some(item => item !== row);
+      if (idConflict || aliasConflict) {
+        feedback(ts, `目标模型 ID (${candidate.canonicalId}) 与当前表已有模型冲突，已取消替换。`, "error");
+        return;
+      }
       setNativeInputValue(row.fields.id, candidate.canonicalId);
       renamePendingModel(scopeKey, typedId, candidate.canonicalId);
       effectiveId = candidate.canonicalId;
       handleRowInput(ts, row, true);
     }
 
-    if (updateDisplayName && row.fields.name && candidate.displayName) {
+    if (updateDisplayName && row.fields.name && candidate.displayName && !isFocused(row.fields.name)) {
       setNativeInputValue(row.fields.name, candidate.displayName);
     }
 
     const latestRecord = recordFor(ts, row);
-    const canDirectSave = Boolean(latestRecord.saved && !ts.readonly && effectiveId === typedId);
+    if (latestRecord.model?.readonly || hasAliasConflict(ts, row)) {
+      feedback(ts, latestRecord.model?.readonlyReason || "当前模型为只读或存在别名冲突，已跳过修改。", "error");
+      removeRowSuggestBar(row);
+      return;
+    }
+    const canDirectSave = Boolean(!ts.nativeGrid && latestRecord.saved && !ts.readonly && !ts.managed && effectiveId === typedId);
     if (canDirectSave) {
-      const edit = buildCatalogBackfillEdit(latestRecord.model, candidate.suggestion, { overwriteManual: true });
+      const edit = sanitizeModelEdit(
+        buildCatalogBackfillEdit(latestRecord.model, candidate.suggestion, { overwriteManual: true }),
+        latestRecord.model,
+        { preserveExistingOffEffort: true },
+      );
       if (Object.keys(edit).length > 0) {
+        const expectedRevisions = new Map([[effectiveId, normalizeRevision(latestRecord.model)]]);
         const release = store.lock([latestRecord.writeKey]);
-        if (release) {
-          try {
-            await write(ts, ts.providerId, [effectiveId], new Map([[effectiveId, edit]]), false);
+        if (!release) {
+          feedback(ts, "该模型正在保存中，请稍后再试。", "error");
+          return;
+        }
+        try {
+          await write(ts, providerId, [effectiveId], new Map([[effectiveId, edit]]), false, expectedRevisions);
+          if (stillMounted(ts) && ts.providerId === providerId) {
             feedback(ts, `已为 ${effectiveId} 应用推荐能力（${candidate.sourceLabel || "模型库"}）。`, "ok");
-          } catch (err) {
-            feedback(ts, `应用推荐能力失败：${errorMessage(err)}`, "error");
-            return;
-          } finally {
-            release();
           }
+        } catch (err) {
+          if (stillMounted(ts) && ts.providerId === providerId) {
+            feedback(ts, `应用推荐能力失败：${errorMessage(err)}`, "error");
+          }
+          return;
+        } finally {
+          release();
         }
       }
-    } else {
-      const pendingEdit = suggestionToPendingEdit(candidate.suggestion);
-      if (Number.isSafeInteger(pendingEdit.max_context_size) && pendingEdit.max_context_size > 0) {
-        setNativeInputValue(row.fields.context, pendingEdit.max_context_size);
+    } else if (!ts.readonly || isNewForm(ts)) {
+      const renamedFromSaved = Boolean(replaceModelId && effectiveId !== typedId && initialRecord.saved);
+      const baselineRecord = latestRecord.saved ? latestRecord : (renamedFromSaved ? initialRecord : null);
+      const rawPending = baselineRecord && latestRecord.saved && effectiveId === typedId
+        ? buildCatalogBackfillEdit(baselineRecord.model, candidate.suggestion, { overwriteManual: true })
+        : suggestionToPendingEdit(candidate.suggestion);
+      const staged = stagePendingModel(scopeKey, effectiveId, rawPending, {
+        row,
+        model: baselineRecord?.model ?? null,
+        saved: Boolean(baselineRecord?.saved),
+        expectedRevision: baselineRecord ? normalizeRevision(baselineRecord.model) : undefined,
+        originalModelId: baselineRecord ? readOriginalModelId(baselineRecord.model) : undefined,
+        preserveExistingOffEffort: true,
+      });
+      if (!staged.staged && !staged.contextApplied) {
+        feedback(
+          ts,
+          staged.contextSkipped
+            ? `上下文输入框正在编辑，未覆盖 ${effectiveId} 的上下文上限。`
+            : `未获取到可写入 ${effectiveId} 的推荐能力。`,
+          staged.contextSkipped ? "error" : "ok",
+        );
+        return;
       }
-      setPendingModel(scopeKey, effectiveId, pendingEdit);
       projectRow(ts, row);
-      feedback(ts, `已为 ${effectiveId} 填入推荐能力，点击官方表单「保存」即可生效。`, "ok");
+      feedback(
+        ts,
+        staged.contextSkipped
+          ? `已为 ${effectiveId} 暂存推荐能力（上下文正在编辑未覆盖），点击官方表单「保存」生效。`
+          : `已为 ${effectiveId} 暂存推荐能力，点击官方表单「保存」生效。`,
+        "ok",
+      );
+    } else {
+      feedback(ts, "当前表单为只读，无法写入推荐能力。", "error");
+      return;
     }
 
     row.dismissedId = effectiveId;
@@ -550,10 +855,11 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
   }
 
   async function runRowSuggest(ts, row) {
-    if (!stillMounted(ts) || !row.node.isConnected || !canUseSmartTools(ts)) {
+    if (!stillMounted(ts) || !row.node.isConnected || !canUseSmartTools(ts) || row.record?.model?.readonly || hasAliasConflict(ts, row)) {
       removeRowSuggestBar(row);
       return;
     }
+    const providerId = ts.providerId;
     const typedId = String(row.fields.id.value ?? "").trim();
     if (typedId.length < 2 || typedId === row.dismissedId) {
       removeRowSuggestBar(row);
@@ -567,13 +873,17 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
     try {
       const conn = readFormConnectionInfo(ts.form);
       const res = await loadModelPreviewCandidates(ctx.core, {
-        providerId: ts.providerId,
+        providerId,
         baseUrl: conn.baseUrl,
         protocol: conn.type,
         modelId: typedId,
       }, controller.signal);
-      if (controller.signal.aborted || !stillMounted(ts) || !row.node.isConnected || row.suggestSeq !== seq) return;
+      if (controller.signal.aborted || !stillMounted(ts) || ts.providerId !== providerId || !row.node.isConnected || row.suggestSeq !== seq) return;
       if (String(row.fields.id.value ?? "").trim() !== typedId) return;
+      if (row.record?.model?.readonly || hasAliasConflict(ts, row)) {
+        removeRowSuggestBar(row);
+        return;
+      }
       if (res.catalogStatus) updateCatalogAge(ts, res.catalogStatus);
       const candidates = res.candidates.filter(c => c?.suggestion && Object.keys(c.suggestion).length > 0);
       if (!candidates.length) {
@@ -615,21 +925,24 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
   }
 
   async function importSelectedDiscoveredModels(ts, selectedItems) {
-    if (!stillMounted(ts) || !selectedItems.length) return;
-    const scopeKey = pendingScopeFor(ts.providerId);
+    if (!stillMounted(ts) || !canUseSmartTools(ts) || !selectedItems.length) return;
+    const providerId = ts.providerId;
+    const scopeKey = pendingScopeFor(isNewForm(ts) ? "" : providerId);
     const addBtn = findAddModelButton(ts.table);
     let imported = 0;
     const fallbackIds = [];
 
     for (const item of selectedItems) {
-      if (!stillMounted(ts)) break;
+      if (!stillMounted(ts) || ts.providerId !== providerId || !canUseSmartTools(ts)) break;
+      const alias = rowAlias(item.id);
+      if (ts.byId.has(item.id) || (alias && ts.aliases.has(alias))) continue;
       const shape = inspectHostTable(ts.table);
       if (!shape) break;
 
       // Reuse an existing blank row if available; otherwise click official Add Model button.
       let targetFields = null;
       for (const [, fields] of shape.fields) {
-        if (!String(fields.id.value ?? "").trim()) {
+        if (!String(fields.id.value ?? "").trim() && !isFocused(fields.id)) {
           targetFields = fields;
           break;
         }
@@ -642,7 +955,7 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
         const before = new Set(shape.fields.keys());
         addBtn.click();
         const added = await waitForAddedRow(ts, before);
-        if (!added) {
+        if (!added || !stillMounted(ts) || ts.providerId !== providerId) {
           fallbackIds.push(item.id);
           continue;
         }
@@ -650,14 +963,14 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
       }
 
       setNativeInputValue(targetFields.id, item.id);
-      const pendingEdit = suggestionToPendingEdit(item.suggestion);
-      if (Number.isSafeInteger(pendingEdit.max_context_size) && pendingEdit.max_context_size > 0) {
-        setNativeInputValue(targetFields.context, pendingEdit.max_context_size);
-      }
-      if (targetFields.name && item.displayName) {
+      if (targetFields.name && item.displayName && !isFocused(targetFields.name)) {
         setNativeInputValue(targetFields.name, item.displayName);
       }
-      setPendingModel(scopeKey, item.id, pendingEdit);
+      stagePendingModel(scopeKey, item.id, suggestionToPendingEdit(item.suggestion), {
+        fields: targetFields,
+        saved: false,
+        preserveExistingOffEffort: true,
+      });
       imported++;
     }
 
@@ -726,19 +1039,35 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
 
       const diffList = createNode(doc, "ul", "ekdp-mc-catalog-changes");
       const actionable = [];
+      const providerId = ts.providerId;
       for (const item of existingModels) {
         const rows = [...(ts.byId.get(item.id) ?? [])];
+        if (rows.length !== 1) continue;
         const row = rows[0];
-        if (!row) continue;
+        if (!row || hasAliasConflict(ts, row)) continue;
         const rec = recordFor(ts, row);
-        const edit = rec.saved && !ts.readonly
-          ? buildCatalogBackfillEdit(rec.model, item.suggestion, { overwriteManual: Boolean(ts.discoverOverwrite) })
-          : suggestionToPendingEdit(item.suggestion);
+        if (rec.model?.readonly) continue;
+        if (rec.saved && (ts.readonly || ts.managed || ts.nativeReadonly)) continue;
+        if (!rec.saved && ts.readonly && !isNewForm(ts)) continue;
+        const edit = sanitizeModelEdit(
+          rec.saved
+            ? buildCatalogBackfillEdit(rec.model, item.suggestion, { overwriteManual: Boolean(ts.discoverOverwrite) })
+            : suggestionToPendingEdit(item.suggestion),
+          rec.model,
+          { preserveExistingOffEffort: true },
+        );
         if (!Object.keys(edit).length) continue;
-        actionable.push({ item, row, rec, edit });
+        actionable.push({
+          item,
+          row,
+          rec,
+          edit,
+          expectedRevision: normalizeRevision(rec.model),
+          originalModelId: readOriginalModelId(rec.model),
+        });
         const li = createNode(doc, "li", "ekdp-mc-discover-diff-item");
-        const desc = rec.saved && !ts.readonly
-          ? describeChanges(rec.model, edit).join("、")
+        const desc = rec.saved
+          ? formatEditChanges(rec.model, edit).join("、")
           : formatSuggestionSummary(item.suggestion);
         li.append(
           createNode(doc, "strong", "", item.id),
@@ -751,45 +1080,68 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
       if (actionable.length > 0) {
         sec1.append(diffList);
         const applyBtn = button(doc, "ekdp-mc-d-primary", `应用到当前模型（${actionable.length}）`, "discover-apply-existing", async () => {
+          if (!stillMounted(ts) || ts.providerId !== providerId || ts.discoverData !== data || !canUseSmartTools(ts)) return;
           const savedEdits = new Map();
-          const scopeKey = pendingScopeFor(ts.providerId);
-          let stagedCount = 0;
-          for (const { item, row, rec, edit } of actionable) {
-            if (rec.saved && !ts.readonly) {
-              savedEdits.set(item.id, edit);
-            } else {
-              if (Number.isSafeInteger(edit.max_context_size) && edit.max_context_size > 0) {
-                setNativeInputValue(row.fields.context, edit.max_context_size);
-              }
-              setPendingModel(scopeKey, item.id, edit);
-              projectRow(ts, row);
-              stagedCount++;
+          const expectedRevisions = new Map();
+          const stagedEntries = [];
+          const scopeKey = pendingScopeFor(isNewForm(ts) ? "" : providerId);
+          for (const entry of actionable) {
+            if (!ts.nativeGrid && entry.rec.saved && !ts.readonly && !ts.managed && !ts.nativeReadonly) {
+              savedEdits.set(entry.item.id, entry.edit);
+              expectedRevisions.set(entry.item.id, entry.expectedRevision);
+            } else if ((ts.nativeGrid && entry.rec.saved && !ts.readonly && !ts.managed && !ts.nativeReadonly)
+              || (!entry.rec.saved && (!ts.readonly || isNewForm(ts)))) {
+              stagedEntries.push(entry);
             }
           }
           if (savedEdits.size > 0) {
             const ids = [...savedEdits.keys()];
-            const release = store.lock(ids.map(id => `${ts.providerId}/${id}`));
-            if (release) {
-              try {
-                await write(ts, ts.providerId, ids, savedEdits, true);
-              } catch (err) {
+            const release = store.lock(ids.map(id => `${providerId}/${id}`));
+            if (!release) {
+              feedback(ts, "所选模型正在保存中，请稍后再试。", "error");
+              return;
+            }
+            try {
+              await write(ts, providerId, ids, savedEdits, true, expectedRevisions);
+            } catch (err) {
+              if (stillMounted(ts) && ts.providerId === providerId) {
                 feedback(ts, `补全已有模型失败：${errorMessage(err)}`, "error");
-                return;
-              } finally {
-                release();
               }
+              return;
+            } finally {
+              release();
             }
           }
+          let stagedCount = 0;
+          let contextSkippedCount = 0;
+          if (stillMounted(ts) && ts.providerId === providerId && canUseSmartTools(ts)) {
+            for (const { item, row, rec, edit, expectedRevision, originalModelId } of stagedEntries) {
+              if (!row.node.isConnected || String(row.fields.id.value ?? "").trim() !== item.id || hasAliasConflict(ts, row)) continue;
+              const staged = stagePendingModel(scopeKey, item.id, edit, {
+                row,
+                model: rec.model,
+                saved: rec.saved,
+                expectedRevision,
+                originalModelId,
+                preserveExistingOffEffort: true,
+              });
+              if (staged.contextSkipped) contextSkippedCount++;
+              projectRow(ts, row);
+              if (staged.staged || staged.contextApplied) stagedCount++;
+            }
+          }
+          if (!stillMounted(ts) || ts.providerId !== providerId) return;
+          const skipNote = contextSkippedCount ? `（${contextSkippedCount} 个上下文输入框正在编辑未覆盖）` : "";
           feedback(
             ts,
             savedEdits.size && stagedCount
-              ? `已更新 ${savedEdits.size} 个已保存模型，并为 ${stagedCount} 个未保存模型备好能力（点保存生效）。`
+              ? `已更新 ${savedEdits.size} 个已保存模型，并为 ${stagedCount} 个模型暂存能力${skipNote}（点保存生效）。`
               : savedEdits.size
                 ? `已按上游拉取与模型库更新 ${savedEdits.size} 个模型的配置。`
-                : `已为 ${stagedCount} 个模型填入推荐能力，点击官方表单「保存」生效。`,
+                : `已为 ${stagedCount} 个模型暂存推荐能力${skipNote}，点击官方表单「保存」生效。`,
             "ok",
           );
-          renderDiscoverDrawer(ts);
+          if (ts.discoverData === data) renderDiscoverDrawer(ts);
         });
         const actRow = createNode(doc, "div", "ekdp-mc-d-actions");
         actRow.append(applyBtn);
@@ -901,6 +1253,7 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
   async function runDiscoverModels(ts) {
     if (!stillMounted(ts) || ts.discovering || !canUseSmartTools(ts)) return;
     if (!close()) return;
+    const providerId = ts.providerId;
     setCatalogPreview(ts, null);
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 18_000);
@@ -911,12 +1264,12 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
     try {
       const conn = readFormConnectionInfo(ts.form);
       const result = await discoverUpstreamModels(ctx.core, {
-        providerId: ts.providerId,
+        providerId,
         type: conn.type,
         baseUrl: conn.baseUrl,
         apiKey: conn.apiKey,
       }, controller.signal);
-      if (!stillMounted(ts) || controller.signal.aborted) return;
+      if (!stillMounted(ts) || ts.providerId !== providerId || controller.signal.aborted) return;
       if (result?.catalogStatus) updateCatalogAge(ts, result.catalogStatus);
       const models = Array.isArray(result?.models) ? result.models : [];
       if (!models.length) {
@@ -966,23 +1319,28 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
   }
 
   async function catalogBackfill(ts, previewOnly = false, plan = null) {
-    if (!stillMounted(ts) || ts.catalog || !close()) return;
+    if (!stillMounted(ts) || ts.catalog || !canUseSmartTools(ts) || !close()) return;
     const newFormMode = isNewForm(ts);
-    const rows = newFormMode ? nonEmptyRows(ts) : [...(ts.selecting ? ts.selected : ts.eligible)];
+    const stageOnly = newFormMode || Boolean(ts.nativeGrid);
+    const rows = (newFormMode ? nonEmptyRows(ts) : [...(ts.selecting ? ts.selected : ts.eligible)])
+      .filter(row => !hasAliasConflict(ts, row) && !row.record?.model?.readonly && (newFormMode || ts.eligible.has(row)));
     const ids = rows.map(row => row.id);
     const requested = new Set(ids);
     const providerId = ts.providerId;
-    if (!newFormMode && plan && (plan.generation !== store.snapshot.generation || plan.providerId !== providerId
+    if (plan && ((!newFormMode && plan.generation !== store.snapshot.generation) || plan.providerId !== providerId
       || plan.ids.length !== ids.length || plan.ids.some(id => !requested.has(id)))) {
       setCatalogPreview(ts, null);
       feedback(ts, "模型或所选范围已变化。请重新预览目录建议。", "error");
       return;
     }
     if (!ids.length) return;
-    if (!newFormMode && !liveTargets(ts, providerId, ids)) return;
+    if (!newFormMode && !liveTargets(ts, providerId, ids, true)) return;
 
-    const release = newFormMode ? () => {} : store.lock(ids.map(id => `${providerId}/${id}`));
-    if (!release) return;
+    const release = stageOnly ? () => {} : store.lock(ids.map(id => `${providerId}/${id}`));
+    if (!release) {
+      feedback(ts, "所选模型正在保存中，请稍后再试。", "error");
+      return;
+    }
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 12_000);
     ts.catalog = controller;
@@ -992,6 +1350,9 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
     if (!plan) feedback(ts, "正在匹配公共模型库建议…");
     try {
       let edits = plan?.edits;
+      let expectedRevisions = plan?.expectedRevisions;
+      let originalModelIds = plan?.originalModelIds;
+      let models = plan?.models;
       if (!edits) {
         const conn = readFormConnectionInfo(ts.form);
         const suggestions = await loadCatalogSuggestions(
@@ -1001,32 +1362,42 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
           controller.signal,
           conn,
         );
-        if (!stillMounted(ts) || controller.signal.aborted) return;
+        if (!stillMounted(ts) || ts.providerId !== providerId || controller.signal.aborted) return;
         edits = new Map();
+        expectedRevisions = new Map();
+        originalModelIds = new Map();
+        models = new Map();
         const changes = [];
         if (newFormMode) {
           for (const row of rows) {
             const suggestion = suggestions[row.id];
-            const edit = suggestionToPendingEdit(suggestion);
+            const edit = sanitizeModelEdit(suggestionToPendingEdit(suggestion), null, { preserveExistingOffEffort: true });
             if (Object.keys(edit).length) {
               edits.set(row.id, edit);
               changes.push(`${row.id}：${formatSuggestionSummary(suggestion)}`);
             }
           }
         } else {
-          const current = liveTargets(ts, providerId, ids);
+          const current = liveTargets(ts, providerId, ids, true);
           if (!current) return;
           for (const [id, { record }] of current) {
             const suggestion = Object.hasOwn(suggestions, id) ? suggestions[id] : suggestions[record.writeKey];
-            const edit = buildCatalogBackfillEdit(record.model, suggestion);
+            const edit = sanitizeModelEdit(
+              buildCatalogBackfillEdit(record.model, suggestion),
+              record.model,
+              { preserveExistingOffEffort: true },
+            );
             if (Object.keys(edit).length) {
               edits.set(id, edit);
-              changes.push(`${id}：${describeChanges(record.model, edit).join("、")}`);
+              expectedRevisions.set(id, normalizeRevision(record.model));
+              originalModelIds.set(id, readOriginalModelId(record.model));
+              models.set(id, record.model);
+              changes.push(`${id}：${formatEditChanges(record.model, edit).join("、")}`);
             }
           }
         }
         if (previewOnly && edits.size) {
-          setCatalogPreview(ts, { ids, providerId, edits, changes, generation: store.snapshot.generation });
+          setCatalogPreview(ts, { ids, providerId, edits, expectedRevisions, originalModelIds, models, changes, generation: store.snapshot.generation });
           feedback(ts, `可预览 ${edits.size} 个模型的目录建议。`);
           return;
         }
@@ -1035,23 +1406,36 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
         feedback(ts, "公共模型库没有可套用的新建议。", "ok");
         return;
       }
-      if (newFormMode) {
-        const scopeKey = pendingScopeFor("");
+      if (stageOnly) {
+        const scopeKey = pendingScopeFor(newFormMode ? "" : providerId);
+        let stagedCount = 0;
+        let contextSkippedCount = 0;
         for (const row of rows) {
+          if (!row.node.isConnected || String(row.fields.id.value ?? "").trim() !== row.id || hasAliasConflict(ts, row)) continue;
           const edit = edits.get(row.id);
           if (!edit) continue;
-          if (Number.isSafeInteger(edit.max_context_size) && edit.max_context_size > 0) {
-            setNativeInputValue(row.fields.context, edit.max_context_size);
-          }
-          setPendingModel(scopeKey, row.id, edit);
+          const targetModel = newFormMode ? null : (models?.get(row.id) ?? row.record?.model ?? null);
+          const staged = stagePendingModel(scopeKey, row.id, edit, {
+            row,
+            model: targetModel,
+            saved: !newFormMode,
+            expectedRevision: newFormMode ? undefined : expectedRevisions?.get(row.id),
+            originalModelId: newFormMode ? undefined : (originalModelIds?.get(row.id) ?? readOriginalModelId(targetModel)),
+            preserveExistingOffEffort: true,
+          });
+          if (staged.contextSkipped) contextSkippedCount++;
           projectRow(ts, row);
+          if (staged.staged || staged.contextApplied) stagedCount++;
         }
+        ts.selecting = false;
+        ts.selected.clear();
         setCatalogPreview(ts, null);
-        feedback(ts, `已为 ${edits.size} 个未保存模型填入推荐能力，点击官方表单「保存」生效。`, "ok");
+        const skipNote = contextSkippedCount ? `（${contextSkippedCount} 个上下文输入框正在编辑未覆盖）` : "";
+        feedback(ts, `已为 ${stagedCount} 个模型暂存推荐能力${skipNote}，点击官方表单「保存」生效。`, "ok");
         return;
       }
       feedback(ts, `来源：models.dev 公共模型目录。正在套用 ${edits.size} 个模型的建议。`);
-      const result = await write(ts, providerId, [...edits.keys()], edits, true);
+      const result = await write(ts, providerId, [...edits.keys()], edits, true, expectedRevisions);
       if (!result.validRows) return;
       const summaries = [...result.validRows].slice(0, 3).map(([id, { record }]) => {
         const saved = result.receipt.get(record.writeKey) ?? (result.refreshed ? record.model : null);
@@ -1099,7 +1483,8 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
     });
     ts.batchEdit = button(doc, "ekdp-mc-d-primary", "编辑能力模板", "batch-edit", () => {
       if (!ts.selecting || !ts.selected.size) return;
-      const ids = [...ts.selected].map(row => row.id);
+      const ids = [...ts.selected].filter(row => ts.eligible.has(row) && !row.record?.model?.readonly && !hasAliasConflict(ts, row)).map(row => row.id);
+      if (!ids.length) return;
       openEditor(ts, ts.batchEdit, null, ids, true);
     });
     ts.batchEdit.setAttribute("aria-expanded", "false");
@@ -1174,10 +1559,16 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
   function projectRow(ts, row) {
     if (ts.nativeGrid) {
       row.record = recordFor(ts, row);
-      if (row.record.saved && !ts.readonly && !ts.managed) ts.eligible.add(row);
+      const readonlyRow = Boolean(ts.managed || row.record.model?.readonly);
+      const conflict = hasAliasConflict(ts, row);
+      if (row.record.saved && !ts.readonly && !readonlyRow && !conflict) ts.eligible.add(row);
       else {
         ts.eligible.delete(row);
         ts.selected.delete(row);
+      }
+      if (readonlyRow || conflict || !canUseSmartTools(ts)) {
+        cancelRowSuggest(row);
+        removeRowSuggestBar(row);
       }
       paintCheckbox(ts, row);
       return;
@@ -1189,10 +1580,16 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
       createTail(ts, row, passive);
     }
     row.record = recordFor(ts, row);
-    if (row.record.saved && !ts.readonly) ts.eligible.add(row);
+    const readonlyRow = Boolean(ts.managed || row.record.model?.readonly);
+    const conflict = hasAliasConflict(ts, row);
+    if (row.record.saved && !ts.readonly && !readonlyRow && !conflict) ts.eligible.add(row);
     else {
       ts.eligible.delete(row);
       ts.selected.delete(row);
+    }
+    if (readonlyRow || conflict || !canUseSmartTools(ts)) {
+      cancelRowSuggest(row);
+      removeRowSuggestBar(row);
     }
     const pending = row.id ? getPendingModel(pendingScopeFor(ts.providerId), row.id) : null;
     if (passive) {
@@ -1209,12 +1606,14 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
     } else {
       const summary = !row.record.saved && pending
         ? `待随保存写入：${formatSuggestionSummary(pending)}`
-        : (row.record.reason || (row.record.slashReadbackLimited ? "含 / 模型（可写入）" : summarizeModelCapabilities(row.record.model, ts.managed)));
-      setTextIfChanged(row.label, ts.managed ? "只读" : (!row.record.saved && pending ? "已配 · 待保存" : "能力与限制"));
+        : (row.record.reason || (readonlyRow && row.record.model?.readonlyReason
+          ? row.record.model.readonlyReason
+          : (row.record.slashReadbackLimited ? "含 / 模型（可写入）" : summarizeModelCapabilities(row.record.model, readonlyRow))));
+      setTextIfChanged(row.label, readonlyRow ? "只读" : (!row.record.saved && pending ? "已配 · 待保存" : "能力与限制"));
       row.tail.setAttribute("data-ekdp-mc-summary", summary);
       row.tail.setAttribute("aria-label", `${row.id || "新模型"}的能力与限制，${summary}`);
       row.tail.title = summary;
-      row.dot.hidden = ts.managed || (!pending && !hasCustomModelConfig(row.record.model));
+      row.dot.hidden = readonlyRow || (!pending && !hasCustomModelConfig(row.record.model));
     }
     row.select.setAttribute("aria-label", `选择模型 ${row.id}`);
     paintCheckbox(ts, row);
@@ -1228,6 +1627,22 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
     }
     const id = String(row.fields.id.value ?? "").trim();
     if (id === row.id) return;
+    const scope = pendingScopeFor(isNewForm(ts) ? "" : ts.providerId);
+    if (row.id && !hasAliasConflict(ts, row)) {
+      const draft = getPendingModel(scope, row.id);
+      if (draft) {
+        row.renamedDraft = draft;
+        deletePendingModel(scope, row.id);
+      }
+    }
+    if (id && row.renamedDraft && !ts.byId.has(id) && !getPendingModel(scope, id)) {
+      const targetAlias = rowAlias(id);
+      const aliasConflict = targetAlias && [...(ts.aliases.get(targetAlias) ?? [])].some(item => item !== row);
+      if (!aliasConflict) {
+        setPendingModel(scope, id, row.renamedDraft);
+        row.renamedDraft = null;
+      }
+    }
     const priorAlias = rowAlias(row.id);
     const nextAlias = rowAlias(id);
     if (opened?.row === row || opened?.ids?.includes(row.id)) close(true);
@@ -1248,7 +1663,7 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
       node.setAttribute("data-ekdp-mc-row", "1");
       const rowClick = event => {
         if (!ts.selecting || isNewForm(ts) || ts.catalog) return;
-        if (event.target?.closest?.("input, button, [data-ekdp-mc-mount]")) return;
+        if (event.target?.closest?.("input, button, select, textarea, label, a, [data-ekdp-mc-mount]")) return;
         const targetRow = ts.rows.get(node);
         if (!targetRow || !ts.eligible.has(targetRow)) return;
         event.preventDefault?.();
@@ -1264,10 +1679,18 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
         composingId: false, suggestTimer: null, suggestAbort: null, suggestSeq: 0,
         lastQueriedId: id, dismissedId: "", suggestBar: null, candidates: [], activeCandidateIdx: 0,
       };
+      const startIdComposition = () => { row.composingId = true; };
+      const endIdComposition = () => {
+        row.composingId = false;
+        handleRowInput(ts, row, true);
+        if (canUseSmartTools(ts) && !row.record?.model?.readonly && !hasAliasConflict(ts, row)) {
+          scheduleRowSuggest(ts, row, INLINE_SUGGEST_DEBOUNCE_MS);
+        }
+      };
       const idInput = event => {
         if (event.isComposing || row.composingId) return;
         handleRowInput(ts, row, true);
-        if (canUseSmartTools(ts)) {
+        if (canUseSmartTools(ts) && !row.record?.model?.readonly && !hasAliasConflict(ts, row)) {
           const nextId = String(row.fields.id.value ?? "").trim();
           if (nextId.length < 2) {
             cancelRowSuggest(row);
@@ -1275,18 +1698,28 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
           } else if (nextId !== row.dismissedId) {
             scheduleRowSuggest(ts, row, INLINE_SUGGEST_DEBOUNCE_MS);
           }
+        } else {
+          cancelRowSuggest(row);
+          removeRowSuggestBar(row);
         }
       };
       const idBlur = () => {
-        if (row.composingId || !canUseSmartTools(ts)) return;
+        if (row.composingId || !canUseSmartTools(ts) || row.record?.model?.readonly || hasAliasConflict(ts, row)) return;
         const nextId = String(row.fields.id.value ?? "").trim();
         if (nextId.length >= 2 && nextId !== row.lastQueriedId && nextId !== row.dismissedId) void runRowSuggest(ts, row);
       };
       const contextInput = event => { if (!event.isComposing) handleRowInput(ts, row, false); };
       const startComposition = () => officialCompositions.add(fields.context);
       const endComposition = event => { officialCompositions.delete(fields.context); contextInput(event); };
+      function projectAfterIdentityChange(event) {
+        idInput(event);
+        if (stillMounted(ts)) projectTable(ts);
+      }
       fields.id.addEventListener("input", idInput);
+      fields.id.addEventListener("compositionstart", startIdComposition);
+      fields.id.addEventListener("compositionend", endIdComposition);
       fields.id.addEventListener("blur", idBlur);
+      fields.id.addEventListener("change", projectAfterIdentityChange);
       fields.context.addEventListener("input", contextInput);
       fields.context.addEventListener("compositionstart", startComposition);
       fields.context.addEventListener("compositionend", endComposition);
@@ -1295,7 +1728,10 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
         removeRowSuggestBar(row);
         node.removeEventListener("click", rowClick);
         fields.id.removeEventListener("input", idInput);
+        fields.id.removeEventListener("compositionstart", startIdComposition);
+        fields.id.removeEventListener("compositionend", endIdComposition);
         fields.id.removeEventListener("blur", idBlur);
+        fields.id.removeEventListener("change", projectAfterIdentityChange);
         fields.context.removeEventListener("input", contextInput);
         fields.context.removeEventListener("compositionstart", startComposition);
         fields.context.removeEventListener("compositionend", endComposition);
@@ -1324,13 +1760,15 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
     const endIdComposition = (event) => {
       row.composingId = false;
       handleRowInput(ts, row, true);
-      if (canUseSmartTools(ts)) scheduleRowSuggest(ts, row, INLINE_SUGGEST_DEBOUNCE_MS);
+      if (canUseSmartTools(ts) && !row.record?.model?.readonly && !hasAliasConflict(ts, row)) {
+        scheduleRowSuggest(ts, row, INLINE_SUGGEST_DEBOUNCE_MS);
+      }
       void event;
     };
     const idInput = (event) => {
       if (event.isComposing || row.composingId) return;
       handleRowInput(ts, row, true);
-      if (canUseSmartTools(ts)) {
+      if (canUseSmartTools(ts) && !row.record?.model?.readonly && !hasAliasConflict(ts, row)) {
         const nextId = String(row.fields.id.value ?? "").trim();
         if (nextId.length < 2) {
           cancelRowSuggest(row);
@@ -1338,10 +1776,13 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
         } else if (nextId !== row.dismissedId) {
           scheduleRowSuggest(ts, row, INLINE_SUGGEST_DEBOUNCE_MS);
         }
+      } else {
+        cancelRowSuggest(row);
+        removeRowSuggestBar(row);
       }
     };
     const idBlur = () => {
-      if (row.composingId || !canUseSmartTools(ts)) return;
+      if (row.composingId || !canUseSmartTools(ts) || row.record?.model?.readonly || hasAliasConflict(ts, row)) return;
       const nextId = String(row.fields.id.value ?? "").trim();
       if (nextId.length >= 2 && nextId !== row.lastQueriedId && nextId !== row.dismissedId) {
         void runRowSuggest(ts, row);
@@ -1405,6 +1846,9 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
       ts.selected.delete(row);
       ts.busyEligible.delete(row);
       ts.busySelected.delete(row);
+      if (row.id && ![...shape.fields.values()].some(fields => String(fields.id.value ?? "").trim() === row.id)) {
+        deletePendingModel(pendingScopeFor(isNewForm(ts) ? "" : ts.providerId), row.id);
+      }
       row.dispose();
       ts.rows.delete(node);
     }
@@ -1424,8 +1868,18 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
     if (ts.providerId !== next.providerId) {
       close(true);
       closeDiscoverDrawer(ts);
+      setCatalogPreview(ts, null);
+      ts.catalog?.abort();
+      ts.discovering?.abort();
       ts.selecting = false;
       ts.selected.clear();
+      for (const row of ts.rows.values()) {
+        cancelRowSuggest(row);
+        removeRowSuggestBar(row);
+        row.renamedDraft = null;
+        row.dismissedId = "";
+        row.lastQueriedId = "";
+      }
     }
     Object.assign(ts, {
       providerId: next.providerId, managed: next.managed, readonly: next.readonly,

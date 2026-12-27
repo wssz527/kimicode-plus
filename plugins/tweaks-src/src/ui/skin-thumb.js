@@ -1,6 +1,6 @@
 import { el } from "../utils/dom.js";
 
-const PROCEDURAL_THUMB_BG = Object.freeze({
+export const PROCEDURAL_THUMB_BG = Object.freeze({
   "aurora-glass": "radial-gradient(circle at 20% 25%, rgba(59,130,246,.34), transparent 62%), radial-gradient(circle at 82% 72%, rgba(168,85,247,.28), transparent 60%)",
   "sakura-dusk": "radial-gradient(circle at 78% 22%, rgba(244,114,182,.36), transparent 60%), radial-gradient(circle at 20% 80%, rgba(251,146,60,.24), transparent 60%)",
   "cyber-grid": "radial-gradient(circle at 78% 22%, rgba(20,184,166,.32), transparent 60%), repeating-linear-gradient(90deg, rgba(45,212,191,.1) 0 1px, transparent 1px 10px)",
@@ -15,7 +15,12 @@ export function resolvePreviewScheme(skin, hostScheme) {
 }
 
 // Persistent miniature preview widget: updates in O(1) via inline styles with zero DOM recreation
-export function createSkinThumb(doc, skin, hostScheme) {
+export function createSkinThumb(doc, skin, hostScheme, options = null) {
+  const getThumbnail = typeof options?.getThumbnail === "function"
+    ? (blobId) => options.getThumbnail(blobId)
+    : null;
+  const SCRIM_BG = "linear-gradient(180deg, rgba(0,0,0,.04), rgba(0,0,0,.18))";
+
   const sideBar = el(doc, "div", { class: "ekds-thumb__side" },
     el(doc, "span", { class: "ekds-thumb__bar is-accent" }),
     el(doc, "span", { class: "ekds-thumb__bar" }),
@@ -34,28 +39,139 @@ export function createSkinThumb(doc, skin, hostScheme) {
   const composerSend = el(doc, "span", { class: "ekds-thumb__send" });
   const composer = el(doc, "div", { class: "ekds-thumb__composer" }, composerSend);
   const stage = el(doc, "div", { class: "ekds-thumb__stage" }, headerBar, userBubble, aiCard, composer);
+  const thumbImg = el(doc, "img", {
+    class: "ekds-thumb__img",
+    alt: "",
+    "aria-hidden": "true",
+    decoding: "async",
+    loading: "lazy",
+    hidden: true,
+  });
   const overlay = el(doc, "div", { class: "ekds-thumb__glow", "aria-hidden": "true" });
-  const root = el(doc, "div", { class: "ekds-thumb", "aria-hidden": "true" }, overlay, sideBar, stage);
+  const root = el(doc, "div", { class: "ekds-thumb", "aria-hidden": "true" }, thumbImg, overlay, sideBar, stage);
 
+  let disposed = false;
   let lastSig = "";
+  let lastFallbackBg = "none";
+  let reqSeq = 0;
+  let activeBlobId = "";
+  let pendingBlobId = "";
+  let loadedBlobId = "";
+  let loadedUrl = "";
+  let failedBlobId = "";
+
+  function clearThumbImg() {
+    thumbImg.hidden = true;
+    thumbImg.removeAttribute?.("src");
+  }
+
+  function onImgError() {
+    if (disposed || thumbImg.hidden) return;
+    const failedSrc = thumbImg.getAttribute?.("src") || "";
+    if (!failedSrc || (loadedUrl && failedSrc !== loadedUrl)) return;
+    failedBlobId = loadedBlobId || activeBlobId;
+    loadedBlobId = "";
+    loadedUrl = "";
+    clearThumbImg();
+    overlay.style.backgroundImage = lastFallbackBg;
+  }
+  thumbImg.addEventListener?.("error", onImgError);
+
+  function requestBlobThumb(blobId) {
+    if (!getThumbnail || !blobId) return;
+    if (pendingBlobId === blobId || loadedBlobId === blobId || failedBlobId === blobId) return;
+    const mySeq = ++reqSeq;
+    const myBlobId = blobId;
+    pendingBlobId = blobId;
+    const applyEmpty = () => {
+      if (disposed || mySeq !== reqSeq || myBlobId !== activeBlobId) return;
+      pendingBlobId = "";
+      loadedBlobId = "";
+      loadedUrl = "";
+      failedBlobId = myBlobId;
+      clearThumbImg();
+      overlay.style.backgroundImage = lastFallbackBg;
+    };
+    try {
+      Promise.resolve(getThumbnail(myBlobId)).then((url) => {
+        if (disposed || mySeq !== reqSeq || myBlobId !== activeBlobId) return;
+        const cleanUrl = typeof url === "string" ? url.trim() : "";
+        if (!cleanUrl) {
+          applyEmpty();
+          return;
+        }
+        pendingBlobId = "";
+        loadedBlobId = myBlobId;
+        loadedUrl = cleanUrl;
+        failedBlobId = "";
+        if (thumbImg.getAttribute?.("src") !== cleanUrl) {
+          thumbImg.src = cleanUrl;
+        }
+        thumbImg.hidden = false;
+        overlay.style.backgroundImage = SCRIM_BG;
+      }, applyEmpty);
+    } catch {
+      applyEmpty();
+    }
+  }
 
   function update(nextSkin, nextHostScheme) {
-    if (!nextSkin) return;
+    if (disposed || !nextSkin) return;
     const scheme = resolvePreviewScheme(nextSkin, nextHostScheme);
     const p = nextSkin.palette?.[scheme] || nextSkin.palette?.light;
     if (!p) return;
-    const wpKey = nextSkin.wallpaper?.mode === "procedural" ? nextSkin.wallpaper.procedural : nextSkin.wallpaper?.mode;
-    const sig = `${nextSkin.id}|${scheme}|${p.bg}|${p.sidebarBg}|${p.accent}|${p.text}|${p.userBubbleBg}|${p.composerBg}|${p.codeBg}|${wpKey}|${nextSkin.geometry?.radiusScale}`;
+    const wpMode = nextSkin.wallpaper?.mode;
+    const wpKey = wpMode === "procedural" ? nextSkin.wallpaper.procedural : wpMode;
+    const blobId = wpMode === "blob" && typeof nextSkin.wallpaper?.blobId === "string"
+      ? nextSkin.wallpaper.blobId.trim()
+      : "";
+    const wpOpacity = wpMode === "blob"
+      ? Math.max(0.25, Math.min(1, Number(nextSkin.wallpaper?.opacity ?? 92) / 100))
+      : 1;
+    const sig = `${nextSkin.id}|${scheme}|${p.bg}|${p.sidebarBg}|${p.accent}|${p.text}|${p.userBubbleBg}|${p.composerBg}|${p.codeBg}|${wpKey}|${blobId}|${wpOpacity}|${nextSkin.material?.readingPlate ? 1 : 0}|${nextSkin.geometry?.radiusScale}`;
     if (sig === lastSig) return;
     lastSig = sig;
 
     root.style.background = p.bg;
     root.style.borderColor = p.line;
-    overlay.style.backgroundImage = nextSkin.wallpaper?.mode === "procedural"
-      ? (PROCEDURAL_THUMB_BG[nextSkin.wallpaper.procedural] || "none")
-      : (nextSkin.wallpaper?.mode === "blob"
-        ? `radial-gradient(circle at 75% 24%, ${p.accentSoft}, transparent 68%)`
-        : "none");
+    if (wpMode === "blob" && blobId) {
+      const fallbackBg = `radial-gradient(circle at 75% 24%, ${p.accentSoft}, transparent 68%)`;
+      lastFallbackBg = fallbackBg;
+      thumbImg.style.opacity = String(wpOpacity);
+      if (blobId !== activeBlobId) {
+        reqSeq += 1;
+        activeBlobId = blobId;
+        pendingBlobId = "";
+        loadedBlobId = "";
+        loadedUrl = "";
+        failedBlobId = "";
+        clearThumbImg();
+      }
+      if (loadedBlobId === blobId && loadedUrl) {
+        if (thumbImg.getAttribute?.("src") !== loadedUrl) thumbImg.src = loadedUrl;
+        thumbImg.hidden = false;
+        overlay.style.backgroundImage = SCRIM_BG;
+      } else {
+        overlay.style.backgroundImage = fallbackBg;
+        requestBlobThumb(blobId);
+      }
+    } else {
+      if (activeBlobId || pendingBlobId || loadedBlobId || !thumbImg.hidden) {
+        reqSeq += 1;
+        activeBlobId = "";
+        pendingBlobId = "";
+        loadedBlobId = "";
+        loadedUrl = "";
+        failedBlobId = "";
+        clearThumbImg();
+      }
+      lastFallbackBg = wpMode === "procedural"
+        ? (PROCEDURAL_THUMB_BG[nextSkin.wallpaper.procedural] || "none")
+        : (wpMode === "blob"
+          ? `radial-gradient(circle at 75% 24%, ${p.accentSoft}, transparent 68%)`
+          : "none");
+      overlay.style.backgroundImage = lastFallbackBg;
+    }
 
     sideBar.style.background = p.sidebarBg;
     sideBar.style.borderRightColor = p.line;
@@ -80,6 +196,19 @@ export function createSkinThumb(doc, skin, hostScheme) {
     composerSend.style.background = p.accent;
   }
 
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    reqSeq += 1;
+    activeBlobId = "";
+    pendingBlobId = "";
+    loadedBlobId = "";
+    loadedUrl = "";
+    failedBlobId = "";
+    thumbImg.removeEventListener?.("error", onImgError);
+    clearThumbImg();
+  }
+
   update(skin, hostScheme);
-  return { el: root, update };
+  return { el: root, update, dispose };
 }

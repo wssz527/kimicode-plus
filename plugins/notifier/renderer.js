@@ -190,7 +190,7 @@ function inlineConfirmation(doc, { button, prompt, confirm, run, icons = [] }) {
 }
 
 // plugins/notifier-src/src/styles/notifier.css
-var notifier_default = '.ekdp-notifier-host { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; height: 100%; color-scheme: light; color: var(--ekdp-text); font: 13px/1.5 var(--ekdp-font-ui); }\n.ekdp-notifier-host:is([data-ekdp-scheme="dark"], [data-color-scheme="dark"]) { color-scheme: dark; }\n:where(.ekdp-notifier-host) * { box-sizing: border-box; }\n:where(.ekdp-notifier-host) .nt-shell { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; background: var(--ekdp-bg); -webkit-app-region: no-drag; }\n:where(.ekdp-notifier-host) .nt-shell.is-settings { border: 1px solid var(--ekdp-line); border-radius: 8px; overflow: hidden; }\n:where(.ekdp-notifier-host) button, :where(.ekdp-notifier-host) input, :where(.ekdp-notifier-host) select, :where(.ekdp-notifier-host) summary { -webkit-app-region: no-drag; font-family: inherit; }\n:where(.ekdp-notifier-host) button:focus-visible, :where(.ekdp-notifier-host) input:focus-visible, :where(.ekdp-notifier-host) select:focus-visible, :where(.ekdp-notifier-host) summary:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }\n:where(.ekdp-notifier-host) .nt-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 14px 10px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg); }\n:where(.ekdp-notifier-host) .nt-head-left { display: flex; align-items: center; gap: 8px; min-width: 0; }\n:where(.ekdp-notifier-host) .nt-head-icon { display: inline-flex; align-items: center; justify-content: center; color: var(--ekdp-accent); flex-shrink: 0; }\n:where(.ekdp-notifier-host) .nt-title-wrap { display: flex; flex-direction: column; min-width: 0; }\n:where(.ekdp-notifier-host) .nt-title-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n:where(.ekdp-notifier-host) .nt-title { line-height: 1.3; white-space: nowrap; }\n:where(.ekdp-notifier-host) .nt-sub { font-size: 11.5px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; }\n:where(.ekdp-notifier-host) .nt-pill { display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 500; background: var(--ekdp-bg-secondary); color: var(--ekdp-text-muted); white-space: nowrap; }\n:where(.ekdp-notifier-host) .nt-pill.is-ok { background: color-mix(in srgb, var(--ekdp-success) 14%, transparent); color: var(--ekdp-success); }\n:where(.ekdp-notifier-host) .nt-pill.is-warn { background: color-mix(in srgb, var(--ekdp-warning) 15%, transparent); color: var(--ekdp-warning); }\n:where(.ekdp-notifier-host) .nt-pill.is-danger { background: color-mix(in srgb, var(--ekdp-danger) 15%, transparent); color: var(--ekdp-danger); }\n:where(.ekdp-notifier-host) .nt-pill.is-accent { background: color-mix(in srgb, var(--ekdp-accent) 14%, transparent); color: var(--ekdp-accent); }\n.ekdp-notifier-host .nt-tabs { display: flex; flex-wrap: nowrap; align-items: center; gap: 4px; padding: 8px 12px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg); overflow-x: auto; scrollbar-width: none; }\n:where(.ekdp-notifier-host) .nt-tabs::-webkit-scrollbar { display: none; }\n:where(.ekdp-notifier-host) .nt-tab { flex: 1 0 auto; display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 28px; padding: 0 8px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--ekdp-text-muted); font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap; transition: background 120ms ease, color 120ms ease; }\n:where(.ekdp-notifier-host) .nt-tab:hover { background: var(--ekdp-hover); color: var(--ekdp-text); }\n:where(.ekdp-notifier-host) .nt-tab[aria-selected="true"] { background: var(--ekdp-bg-secondary); border-color: var(--ekdp-line); color: var(--ekdp-text); font-weight: 600; }\n:where(.ekdp-notifier-host) .nt-tab-count { font-size: 10.5px; padding: 0 5px; border-radius: 999px; background: var(--ekdp-hover); color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; }\n:where(.ekdp-notifier-host) .nt-tab[aria-selected="true"] .nt-tab-count { background: color-mix(in srgb, var(--ekdp-accent) 14%, transparent); color: var(--ekdp-accent); }\n:where(.ekdp-notifier-host) .nt-notice-wrap { padding: 8px 14px 0; }\n:where(.ekdp-notifier-host) .nt-notice { padding: 7px 10px; border-radius: 6px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); font-size: 12px; color: var(--ekdp-text); display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n:where(.ekdp-notifier-host) .nt-notice.is-ok { border-color: color-mix(in srgb, var(--ekdp-success) 36%, transparent); background: color-mix(in srgb, var(--ekdp-success) 10%, transparent); color: var(--ekdp-success); }\n:where(.ekdp-notifier-host) .nt-notice.is-warn { border-color: color-mix(in srgb, var(--ekdp-warning) 40%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 10%, transparent); color: var(--ekdp-warning); }\n:where(.ekdp-notifier-host) .nt-notice.is-error { border-color: color-mix(in srgb, var(--ekdp-danger) 40%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 10%, transparent); color: var(--ekdp-danger); }\n:where(.ekdp-notifier-host) .nt-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 12px 14px 18px; }\n:where(.ekdp-notifier-host) .nt-pane { display: flex; flex-direction: column; gap: 12px; }\n:where(.ekdp-notifier-host) .nt-pane[hidden] { display: none; }\n:where(.ekdp-notifier-host) .nt-sec-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n:where(.ekdp-notifier-host) .nt-sec-title { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--ekdp-text); }\n:where(.ekdp-notifier-host) .nt-sec-sub { font-size: 11.5px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; }\n:where(.ekdp-notifier-host) .nt-card { display: flex; flex-direction: column; gap: 8px; padding: 10px 11px; }\n:where(.ekdp-notifier-host) .nt-card.is-muted { opacity: 0.72; }\n:where(.ekdp-notifier-host) .nt-card.is-editor { background: var(--ekdp-bg-secondary); border-color: var(--ekdp-border); }\n:where(.ekdp-notifier-host) .nt-card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n:where(.ekdp-notifier-host) .nt-card-title-row { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; }\n:where(.ekdp-notifier-host) .nt-card-title { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n:where(.ekdp-notifier-host) .nt-url-preview { font-family: var(--ekdp-font-mono); font-size: 11.5px; color: var(--ekdp-text-muted); background: var(--ekdp-bg-secondary); padding: 4px 7px; border-radius: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n:where(.ekdp-notifier-host) .nt-chip-row { display: flex; flex-wrap: wrap; gap: 5px; }\n:where(.ekdp-notifier-host) .nt-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px; font-size: 11px; background: var(--ekdp-bg-secondary); border: 1px solid var(--ekdp-line); color: var(--ekdp-text-muted); }\n:where(.ekdp-notifier-host) .nt-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }\n:where(.ekdp-notifier-host) .nt-btn.is-primary { border-color: var(--ekdp-accent); }\n:where(.ekdp-notifier-host) .nt-btn.is-primary:hover:not(:disabled) { filter: brightness(0.95); }\n:where(.ekdp-notifier-host) .nt-btn.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 45%, transparent); }\n:where(.ekdp-notifier-host) .nt-btn.is-ghost { border-color: transparent; }\n:where(.ekdp-notifier-host) .nt-tpl-grid { display: flex; flex-wrap: wrap; gap: 5px; }\n:where(.ekdp-notifier-host) .nt-tpl-btn { height: 26px; padding: 0 9px; border-radius: 6px; border: 1px solid var(--ekdp-border); background: var(--ekdp-surface); color: var(--ekdp-text-muted); font-size: 12px; cursor: pointer; }\n:where(.ekdp-notifier-host) .nt-tpl-btn[aria-pressed="true"] { border-color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 12%, transparent); color: var(--ekdp-accent); font-weight: 600; }\n:where(.ekdp-notifier-host) .nt-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }\n:where(.ekdp-notifier-host) .nt-label { font-size: 11.5px; color: var(--ekdp-text-muted); font-weight: 500; }\n:where(.ekdp-notifier-host) .nt-input, :where(.ekdp-notifier-host) .nt-select { width: 100%; height: 30px; padding: 0 8px; }\n:where(.ekdp-notifier-host) .nt-input.is-mono { font-family: var(--ekdp-font-mono); font-size: 12px; }\n:where(.ekdp-notifier-host) .nt-grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }\n:where(.ekdp-notifier-host) .nt-hint { margin: 0; font-size: 11.5px; color: var(--ekdp-text-muted); line-height: 1.45; }\n:where(.ekdp-notifier-host) .nt-check-row { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--ekdp-text); cursor: pointer; }\n:where(.ekdp-notifier-host) .nt-check-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }\n:where(.ekdp-notifier-host) .nt-switch { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; user-select: none; }\n:where(.ekdp-notifier-host) .nt-switch input { accent-color: var(--ekdp-accent); margin: 0; cursor: pointer; }\n:where(.ekdp-notifier-host) .nt-test-res { font-size: 11.5px; padding: 6px 8px; border-radius: 6px; background: var(--ekdp-bg-secondary); border: 1px solid var(--ekdp-line); word-break: break-word; font-variant-numeric: tabular-nums; }\n:where(.ekdp-notifier-host) .nt-test-res.is-ok { border-color: color-mix(in srgb, var(--ekdp-success) 36%, transparent); background: color-mix(in srgb, var(--ekdp-success) 9%, transparent); color: var(--ekdp-success); }\n:where(.ekdp-notifier-host) .nt-test-res.is-error { border-color: color-mix(in srgb, var(--ekdp-danger) 38%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 9%, transparent); color: var(--ekdp-danger); }\n:where(.ekdp-notifier-host) .nt-empty { padding: 16px 12px; display: flex; flex-direction: column; gap: 6px; }\n:where(.ekdp-notifier-host) .nt-empty strong { font-size: 13px; }\n:where(.ekdp-notifier-host) .nt-empty p { margin: 0; font-size: 12px; color: var(--ekdp-text-muted); }\n:where(.ekdp-notifier-host) .nt-event-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }\n:where(.ekdp-notifier-host) .nt-sound-pick { display: flex; align-items: center; gap: 6px; }\n:where(.ekdp-notifier-host) .nt-sound-pick .nt-select { flex: 1 1 auto; height: 28px; }\n:where(.ekdp-notifier-host) .nt-slider-row { display: flex; align-items: center; gap: 10px; }\n:where(.ekdp-notifier-host) .nt-slider { flex: 1 1 auto; accent-color: var(--ekdp-accent); cursor: pointer; }\n:where(.ekdp-notifier-host) .nt-slider-val { min-width: 40px; text-align: right; font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; }\n:where(.ekdp-notifier-host) .nt-quota-bar { width: 100%; height: 6px; border-radius: 999px; background: var(--ekdp-bg-secondary); overflow: hidden; border: 1px solid var(--ekdp-line); }\n:where(.ekdp-notifier-host) .nt-quota-fill { height: 100%; background: var(--ekdp-accent); border-radius: 999px; }\n:where(.ekdp-notifier-host) .nt-quota-fill.is-warn { background: var(--ekdp-warning); }\n:where(.ekdp-notifier-host) .nt-quota-fill.is-danger { background: var(--ekdp-danger); }\n:where(.ekdp-notifier-host) .nt-list { display: flex; flex-direction: column; gap: 6px; }\n:where(.ekdp-notifier-host) .nt-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 9px; border-radius: 6px; background: var(--ekdp-bg-secondary); min-width: 0; }\n:where(.ekdp-notifier-host) .nt-row-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }\n:where(.ekdp-notifier-host) .nt-row-title { font-size: 12.5px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n:where(.ekdp-notifier-host) .nt-row-sub { font-size: 11px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n:where(.ekdp-notifier-host) .nt-audit-row { display: flex; flex-direction: column; gap: 4px; padding: 8px 9px; border-radius: 6px; background: var(--ekdp-bg-secondary); border: 1px solid var(--ekdp-line); font-size: 11.5px; }\n:where(.ekdp-notifier-host) .nt-audit-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }\n:where(.ekdp-notifier-host) .nt-audit-tags { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }\n:where(.ekdp-notifier-host) .nt-audit-target { font-family: var(--ekdp-font-mono); font-size: 11px; color: var(--ekdp-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n:where(.ekdp-notifier-host) .nt-audit-detail { color: var(--ekdp-text-muted); word-break: break-word; }\n:where(.ekdp-notifier-host) .nt-code { margin: 0; padding: 8px; border-radius: 6px; background: var(--ekdp-bg); border: 1px solid var(--ekdp-line); font-family: var(--ekdp-font-mono); font-size: 11px; line-height: 1.45; overflow-x: auto; color: var(--ekdp-text-muted); white-space: pre; }\n:where(.ekdp-notifier-host) .nt-file-input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }\n@media (prefers-reduced-motion: reduce) {\n  :where(.ekdp-notifier-host) .nt-tab, :where(.ekdp-notifier-host) .nt-btn, :where(.ekdp-notifier-host) .nt-quota-fill { transition: none; }\n}\n\n.ekdp-notifier-host .nt-slot { display: contents; }\n.ekdp-notifier-host .nt-confirm { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }\n.ekdp-notifier-host .nt-pill[hidden], .ekdp-notifier-host .nt-chip[hidden], .ekdp-notifier-host .nt-test-res[hidden] { display: none; }\n';
+var notifier_default = '.ekdp-notifier-host { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; height: 100%; color-scheme: light; color: var(--ekdp-text); font: 13px/1.5 var(--ekdp-font-ui); }\n.ekdp-notifier-host:is([data-ekdp-scheme="dark"], [data-color-scheme="dark"]) { color-scheme: dark; }\n:where(.ekdp-notifier-host) * { box-sizing: border-box; }\n:where(.ekdp-notifier-host) .nt-shell { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; background: var(--ekdp-bg); -webkit-app-region: no-drag; }\n:where(.ekdp-notifier-host) .nt-shell.is-settings { border: 1px solid var(--ekdp-line); border-radius: 8px; overflow: hidden; }\n:where(.ekdp-notifier-host) button, :where(.ekdp-notifier-host) input, :where(.ekdp-notifier-host) select, :where(.ekdp-notifier-host) summary { -webkit-app-region: no-drag; font-family: inherit; }\n:where(.ekdp-notifier-host) button:focus-visible, :where(.ekdp-notifier-host) input:focus-visible, :where(.ekdp-notifier-host) select:focus-visible, :where(.ekdp-notifier-host) summary:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }\n:where(.ekdp-notifier-host) .nt-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 12px 14px 10px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg); }\n:where(.ekdp-notifier-host) .nt-head-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 180px; }\n:where(.ekdp-notifier-host) .nt-head > .nt-btn { flex-shrink: 0; }\n:where(.ekdp-notifier-host) .nt-head-icon { display: inline-flex; align-items: center; justify-content: center; color: var(--ekdp-accent); flex-shrink: 0; }\n:where(.ekdp-notifier-host) .nt-title-wrap { display: flex; flex-direction: column; min-width: 0; }\n:where(.ekdp-notifier-host) .nt-title-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n:where(.ekdp-notifier-host) .nt-title { line-height: 1.3; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n:where(.ekdp-notifier-host) .nt-sub { font-size: 11.5px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; }\n:where(.ekdp-notifier-host) .nt-pill { display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 500; background: var(--ekdp-bg-secondary); color: var(--ekdp-text-muted); white-space: nowrap; }\n:where(.ekdp-notifier-host) .nt-pill.is-ok { background: color-mix(in srgb, var(--ekdp-success) 14%, transparent); color: var(--ekdp-success); }\n:where(.ekdp-notifier-host) .nt-pill.is-warn { background: color-mix(in srgb, var(--ekdp-warning) 15%, transparent); color: var(--ekdp-warning); }\n:where(.ekdp-notifier-host) .nt-pill.is-danger { background: color-mix(in srgb, var(--ekdp-danger) 15%, transparent); color: var(--ekdp-danger); }\n:where(.ekdp-notifier-host) .nt-pill.is-accent { background: color-mix(in srgb, var(--ekdp-accent) 14%, transparent); color: var(--ekdp-accent); }\n.ekdp-notifier-host .nt-tabs { display: flex; flex-wrap: nowrap; align-items: center; flex-shrink: 0; gap: 2px; margin: 10px 14px 0; padding: 2px; border: 1px solid var(--ekdp-line); border-radius: 8px; background: var(--ekdp-bg); overflow-x: auto; scrollbar-width: none; }\n:where(.ekdp-notifier-host) .nt-tabs::-webkit-scrollbar { display: none; }\n:where(.ekdp-notifier-host) .nt-tab { flex: 1 0 auto; display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-height: 23px; padding: 5px 12px; border: 0; border-radius: 6px; background: transparent; color: var(--ekdp-text-muted); font-size: 13px; font-weight: 500; cursor: pointer; white-space: nowrap; transition: background 120ms ease, color 120ms ease; }\n:where(.ekdp-notifier-host) .nt-tab:hover { background: var(--ekdp-hover); color: var(--ekdp-text); }\n:where(.ekdp-notifier-host) .nt-tab[aria-selected="true"] { background: var(--color-surface-raised, var(--ekdp-active)); border-color: transparent; color: var(--ekdp-text); font-weight: 500; }\n:where(.ekdp-notifier-host) .nt-tab-count { font-size: 10.5px; padding: 0 5px; border-radius: 999px; background: var(--ekdp-hover); color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; }\n:where(.ekdp-notifier-host) .nt-tab[aria-selected="true"] .nt-tab-count { background: color-mix(in srgb, var(--ekdp-accent) 14%, transparent); color: var(--ekdp-accent); }\n:where(.ekdp-notifier-host) .nt-notice-wrap { padding: 8px 14px 0; }\n:where(.ekdp-notifier-host) .nt-notice { padding: 7px 10px; border-radius: 6px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); font-size: 12px; color: var(--ekdp-text); display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n:where(.ekdp-notifier-host) .nt-notice.is-ok { border-color: color-mix(in srgb, var(--ekdp-success) 36%, transparent); background: color-mix(in srgb, var(--ekdp-success) 10%, transparent); color: var(--ekdp-success); }\n:where(.ekdp-notifier-host) .nt-notice.is-warn { border-color: color-mix(in srgb, var(--ekdp-warning) 40%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 10%, transparent); color: var(--ekdp-warning); }\n:where(.ekdp-notifier-host) .nt-notice.is-error { border-color: color-mix(in srgb, var(--ekdp-danger) 40%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 10%, transparent); color: var(--ekdp-danger); }\n:where(.ekdp-notifier-host) .nt-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 12px 14px 18px; }\n:where(.ekdp-notifier-host) .nt-pane { display: flex; flex-direction: column; gap: 12px; }\n:where(.ekdp-notifier-host) .nt-pane[hidden] { display: none; }\n:where(.ekdp-notifier-host) .nt-sec-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n:where(.ekdp-notifier-host) .nt-sec-title { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--ekdp-text); }\n:where(.ekdp-notifier-host) .nt-sec-sub { font-size: 11.5px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; }\n:where(.ekdp-notifier-host) .nt-card { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; background: var(--ekdp-surface); border: 0; border-radius: var(--radius-xl, 16px); }\n:where(.ekdp-notifier-host) .nt-card.is-muted { opacity: 0.72; }\n:where(.ekdp-notifier-host) .nt-card.is-editor { background: var(--ekdp-bg-secondary); border: 1px solid var(--ekdp-border); }\n:where(.ekdp-notifier-host) .nt-card-top { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 8px; }\n:where(.ekdp-notifier-host) .nt-card-top > .nt-switch { flex-shrink: 0; }\n:where(.ekdp-notifier-host) .nt-card-title-row { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; }\n:where(.ekdp-notifier-host) .nt-card-title { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n:where(.ekdp-notifier-host) .nt-url-preview { font-family: var(--ekdp-font-mono); font-size: 11.5px; color: var(--ekdp-text-muted); background: var(--ekdp-bg-secondary); padding: 4px 7px; border-radius: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n:where(.ekdp-notifier-host) .nt-chip-row { display: flex; flex-wrap: wrap; gap: 5px; }\n:where(.ekdp-notifier-host) .nt-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px; font-size: 11px; background: var(--ekdp-bg-secondary); border: 1px solid var(--ekdp-line); color: var(--ekdp-text-muted); }\n:where(.ekdp-notifier-host) .nt-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }\n:where(.ekdp-notifier-host) .nt-btn { display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 32px; padding: 0 12px; border: 1px solid transparent; border-radius: var(--radius-button, 10px); font-size: 13px; font-weight: 500; cursor: pointer; white-space: nowrap; }\n:where(.ekdp-notifier-host) .nt-btn:where(:not(.is-primary,.is-danger,.is-ghost)):hover:not(:disabled) { background: color-mix(in srgb, var(--ekdp-text) 6%, var(--ekdp-hover)); }\n:where(.ekdp-notifier-host) .nt-btn:disabled { opacity: 0.5; cursor: not-allowed; }\n:where(.ekdp-notifier-host) .nt-btn.is-xs { height: 28px; padding: 0 10px; border-radius: 8px; font-size: 12px; }\n:where(.ekdp-notifier-host) .nt-btn.is-primary { border-color: var(--ekdp-accent); }\n:where(.ekdp-notifier-host) .nt-btn.is-primary:hover:not(:disabled) { filter: brightness(0.95); }\n:where(.ekdp-notifier-host) .nt-btn.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 45%, transparent); }\n:where(.ekdp-notifier-host) .nt-btn.is-ghost { background: transparent; border-color: transparent; }\n:where(.ekdp-notifier-host) .nt-btn.is-ghost:hover:not(:disabled) { background: var(--ekdp-hover); }\n:where(.ekdp-notifier-host) .nt-tpl-grid { display: flex; flex-wrap: wrap; gap: 5px; }\n:where(.ekdp-notifier-host) .nt-tpl-btn { height: 28px; padding: 0 10px; border-radius: 8px; border: 1px solid transparent; background: var(--ekdp-hover); color: var(--ekdp-text-muted); font-size: 12px; font-weight: 500; cursor: pointer; }\n:where(.ekdp-notifier-host) .nt-tpl-btn[aria-pressed="true"] { border-color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 12%, transparent); color: var(--ekdp-accent); font-weight: 500; }\n:where(.ekdp-notifier-host) .nt-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }\n:where(.ekdp-notifier-host) .nt-label { font-size: 11.5px; color: var(--ekdp-text-muted); font-weight: 500; }\n:where(.ekdp-notifier-host) .nt-input, :where(.ekdp-notifier-host) .nt-select { width: 100%; height: 30px; padding: 0 8px; }\n:where(.ekdp-notifier-host) .nt-input.is-mono { font-family: var(--ekdp-font-mono); font-size: 12px; }\n:where(.ekdp-notifier-host) .nt-grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(136px, 1fr)); gap: 8px; }\n:where(.ekdp-notifier-host) .nt-setting-rows { display: flex; flex-direction: column; gap: 0; border-top: 1px solid var(--ekdp-line); }\n:where(.ekdp-notifier-host) .nt-setting-rows > .nt-field { display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; padding: 8px 0; }\n:where(.ekdp-notifier-host) .nt-setting-rows > .nt-field + .nt-field { border-top: 1px solid var(--ekdp-line); }\n:where(.ekdp-notifier-host) .nt-setting-rows .nt-label { flex: 1 1 140px; min-width: 0; font-size: 12.5px; color: var(--ekdp-text); font-weight: 400; line-height: 1.4; }\n:where(.ekdp-notifier-host) .nt-setting-rows .nt-input { flex: 0 0 auto; min-height: 28px; width: 108px; max-width: 100%; height: 28px; font-variant-numeric: tabular-nums; }\n:where(.ekdp-notifier-host) .nt-setting-rows .nt-input[type="number"] { width: 88px; text-align: right; }\n:where(.ekdp-notifier-host) .nt-setting-rows .nt-input:disabled { opacity: 0.5; cursor: not-allowed; }\n:where(.ekdp-notifier-host) .nt-hint { margin: 0; font-size: 11.5px; color: var(--ekdp-text-muted); line-height: 1.45; }\n:where(.ekdp-notifier-host) .nt-check-row { display: flex; align-items: flex-start; gap: 7px; font-size: 12px; line-height: 1.45; color: var(--ekdp-text); cursor: pointer; }\n:where(.ekdp-notifier-host) .nt-check-row input { flex: 0 0 auto; margin: 2px 0 0; accent-color: var(--ekdp-accent); cursor: pointer; }\n:where(.ekdp-notifier-host) .nt-check-row input:disabled { cursor: not-allowed; opacity: 0.5; }\n:where(.ekdp-notifier-host) .nt-check-row:has(input:disabled) { color: var(--ekdp-text-muted); cursor: not-allowed; }\n:where(.ekdp-notifier-host) .nt-setting-rows + .nt-check-row { border-top: 1px solid var(--ekdp-line); padding-top: 8px; }\n:where(.ekdp-notifier-host) .nt-check-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 6px; }\n:where(.ekdp-notifier-host) .nt-switch { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--ekdp-text); cursor: pointer; user-select: none; min-width: 0; }\n:where(.ekdp-notifier-host) .nt-switch-text { font-size: 12px; color: var(--ekdp-text-muted); white-space: nowrap; }\n:where(.ekdp-notifier-host) .nt-switch input { margin: 0; cursor: pointer; flex: 0 0 auto; }\n:where(.ekdp-notifier-host) .nt-switch input:not(.ekdp-p-switch) { accent-color: var(--ekdp-accent); }\n:where(.ekdp-notifier-host) .nt-switch input:disabled { cursor: not-allowed; opacity: 0.5; }\n:where(.ekdp-notifier-host) .nt-setting-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; width: 100%; padding: 8px 0; }\n:where(.ekdp-notifier-host) .nt-setting-label { flex: 1 1 140px; min-width: 0; font-size: 12.5px; color: var(--ekdp-text); line-height: 1.4; }\n:where(.ekdp-notifier-host) .nt-test-res { font-size: 11.5px; padding: 6px 8px; border-radius: 6px; background: var(--ekdp-bg-secondary); border: 1px solid var(--ekdp-line); word-break: break-word; font-variant-numeric: tabular-nums; }\n:where(.ekdp-notifier-host) .nt-test-res.is-ok { border-color: color-mix(in srgb, var(--ekdp-success) 36%, transparent); background: color-mix(in srgb, var(--ekdp-success) 9%, transparent); color: var(--ekdp-success); }\n:where(.ekdp-notifier-host) .nt-test-res.is-error { border-color: color-mix(in srgb, var(--ekdp-danger) 38%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 9%, transparent); color: var(--ekdp-danger); }\n:where(.ekdp-notifier-host) .nt-empty { padding: 16px 12px; display: flex; flex-direction: column; gap: 6px; }\n:where(.ekdp-notifier-host) .nt-empty strong { font-size: 13px; }\n:where(.ekdp-notifier-host) .nt-empty p { margin: 0; font-size: 12px; color: var(--ekdp-text-muted); }\n:where(.ekdp-notifier-host) .nt-event-controls { display: flex; flex-direction: column; gap: 0; margin-top: 2px; border-top: 1px solid var(--ekdp-line); }\n:where(.ekdp-notifier-host) .nt-event-controls > .nt-switch + .nt-switch { border-top: 1px solid var(--ekdp-line); }\n:where(.ekdp-notifier-host) .nt-sound-pick { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 8px; padding-top: 8px; border-top: 1px solid var(--ekdp-line); }\n:where(.ekdp-notifier-host) .nt-sound-pick .nt-select { flex: 1 1 150px; min-width: 0; min-height: 28px; height: 28px; }\n:where(.ekdp-notifier-host) .nt-sound-pick .nt-btn { flex: 0 0 auto; }\n:where(.ekdp-notifier-host) .nt-sound-pick:has(.nt-select:disabled) { opacity: 0.65; }\n:where(.ekdp-notifier-host) .nt-slider-row { display: flex; align-items: center; gap: 10px; }\n:where(.ekdp-notifier-host) .nt-slider { flex: 1 1 auto; accent-color: var(--ekdp-accent); cursor: pointer; }\n:where(.ekdp-notifier-host) .nt-slider-val { min-width: 40px; text-align: right; font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; }\n:where(.ekdp-notifier-host) .nt-quota-bar { width: 100%; height: 6px; border-radius: 999px; background: var(--ekdp-bg-secondary); overflow: hidden; border: 1px solid var(--ekdp-line); }\n:where(.ekdp-notifier-host) .nt-quota-fill { height: 100%; background: var(--ekdp-accent); border-radius: 999px; }\n:where(.ekdp-notifier-host) .nt-quota-fill.is-warn { background: var(--ekdp-warning); }\n:where(.ekdp-notifier-host) .nt-quota-fill.is-danger { background: var(--ekdp-danger); }\n:where(.ekdp-notifier-host) .nt-list { display: flex; flex-direction: column; gap: 6px; }\n:where(.ekdp-notifier-host) .nt-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 9px; border-radius: 6px; background: var(--ekdp-bg-secondary); min-width: 0; }\n:where(.ekdp-notifier-host) .nt-row-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }\n:where(.ekdp-notifier-host) .nt-row-title { font-size: 12.5px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n:where(.ekdp-notifier-host) .nt-row-sub { font-size: 11px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n:where(.ekdp-notifier-host) .nt-audit-row { display: flex; flex-direction: column; gap: 4px; padding: 8px 9px; border-radius: 6px; background: var(--ekdp-bg-secondary); border: 1px solid var(--ekdp-line); font-size: 11.5px; }\n:where(.ekdp-notifier-host) .nt-audit-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }\n:where(.ekdp-notifier-host) .nt-audit-tags { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }\n:where(.ekdp-notifier-host) .nt-audit-target { font-family: var(--ekdp-font-mono); font-size: 11px; color: var(--ekdp-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n:where(.ekdp-notifier-host) .nt-audit-detail { color: var(--ekdp-text-muted); word-break: break-word; }\n:where(.ekdp-notifier-host) .nt-code { margin: 0; padding: 8px; border-radius: 6px; background: var(--ekdp-bg); border: 1px solid var(--ekdp-line); font-family: var(--ekdp-font-mono); font-size: 11px; line-height: 1.45; overflow-x: auto; color: var(--ekdp-text-muted); white-space: pre; }\n:where(.ekdp-notifier-host) .nt-file-input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }\n@media (prefers-reduced-motion: reduce) {\n  :where(.ekdp-notifier-host) .nt-tab, :where(.ekdp-notifier-host) .nt-btn, :where(.ekdp-notifier-host) .nt-quota-fill { transition: none; }\n}\n\n.ekdp-notifier-host .nt-slot { display: contents; }\n.ekdp-notifier-host .nt-confirm { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }\n.ekdp-notifier-host .nt-pill[hidden], .ekdp-notifier-host .nt-chip[hidden], .ekdp-notifier-host .nt-test-res[hidden] { display: none; }\n';
 
 // plugins/notifier-src/src/model/events.js
 var EVENT_REPLAY_GRACE_MS = 5e3;
@@ -768,9 +768,15 @@ function createChannelPane({ doc, state, channelsPane, actions, testSingleChanne
     const keepPlaceholder = "留空则保留已加密保存的凭据";
     const vaultBadge = el(doc, "span", { class: "nt-pill", role: "status" });
     const credentialBadge = el(doc, "span", { class: "nt-pill" });
+    const statusRow = el(doc, "div", { class: "nt-chip-row" }, [vaultBadge, credentialBadge]);
     const credentialHint = el(doc, "p", { class: "nt-hint" });
     const credentialFields = [];
     const error = el(doc, "div", { class: "nt-test-res is-error", role: "alert" });
+    let attemptedSecretSave = false;
+    function needsSecretSave() {
+      if (isNew || draft.type !== draft.originalType || !channelCanSend(draft)) return true;
+      return credentialFields.some(({ key }) => Boolean(String(draft[key] || "").trim()));
+    }
     function credentialField(label, key, flag, placeholder) {
       const caption = el(doc, "span", { class: "nt-label" });
       const input = el(doc, "input", {
@@ -796,7 +802,7 @@ function createChannelPane({ doc, state, channelsPane, actions, testSingleChanne
           onClick: () => switchChannelDraftType(t.id)
         }))),
         el(doc, "p", { class: "nt-hint", text: typeMeta.hint }),
-        el(doc, "div", { class: "nt-chip-row" }, [vaultBadge, credentialBadge]),
+        statusRow,
         credentialHint
       ]),
       el(doc, "div", { class: "nt-field" }, [
@@ -932,7 +938,15 @@ function createChannelPane({ doc, state, channelsPane, actions, testSingleChanne
         ])))
       ])
     );
-    const save = el(doc, "button", { type: "button", class: "nt-btn is-primary", onClick: () => void saveChannelDraft() });
+    const save = el(doc, "button", {
+      type: "button",
+      class: "nt-btn is-primary",
+      onClick: async () => {
+        attemptedSecretSave = needsSecretSave();
+        await saveChannelDraft();
+        if (editor?.draft === draft) sync();
+      }
+    });
     const cancel = el(doc, "button", { type: "button", class: "nt-btn", text: "取消", onClick: cancelEditChannel });
     fields.push(error, el(doc, "div", { class: "nt-actions" }, [save, cancel]));
     const node = el(doc, "div", { class: "nt-card is-editor" }, [
@@ -943,10 +957,17 @@ function createChannelPane({ doc, state, channelsPane, actions, testSingleChanne
       ...fields
     ]);
     const sync = () => {
-      vaultBadge.className = `nt-pill ${state.vaultUnlocked ? "is-ok" : "is-warn"}`;
-      vaultBadge.textContent = state.vaultError ? "凭据状态不可用" : !state.vaultLoaded ? "正在检查凭据库" : state.vaultUnlocked ? "凭据库已解锁" : "凭据库已锁定";
-      credentialHint.textContent = !state.vaultLoaded ? "保存前会重新核对凭据库状态。" : state.vaultUnlocked ? "保存后，密钥由凭据库加密保管。" : "请先在凭据页解锁，再保存渠道。";
-      credentialBadge.textContent = channelCanSend(draft) ? `已加密保存 · ${describeChannelTarget(draft)}` : "未保存凭据";
+      const vaultChecked = state.vaultLoaded || state.vaultError;
+      const showVaultNotice = attemptedSecretSave && vaultChecked && !state.vaultUnlocked;
+      const canSend = channelCanSend(draft);
+      vaultBadge.hidden = !showVaultNotice;
+      vaultBadge.className = "nt-pill is-warn";
+      vaultBadge.textContent = state.vaultError ? "密钥保护暂不可用" : "请先解锁密钥保护";
+      credentialBadge.hidden = !canSend;
+      credentialBadge.textContent = canSend ? `已保存密钥 · ${describeChannelTarget(draft)}` : "";
+      statusRow.hidden = vaultBadge.hidden && credentialBadge.hidden;
+      credentialHint.hidden = !showVaultNotice || Boolean(state.channelFormError);
+      credentialHint.textContent = state.vaultError ? "当前无法保存渠道密钥，本地提示音和过滤规则仍可直接设置。" : "请先解锁密钥保护再保存渠道，本地提示音和过滤规则仍可直接设置。";
       for (const { caption, input, key, flag, label, placeholder } of credentialFields) {
         const stored = draft[flag];
         caption.textContent = stored ? `${label}（已保存）` : label;
@@ -996,7 +1017,10 @@ function createChannelPane({ doc, state, channelsPane, actions, testSingleChanne
             el(doc, "button", { type: "button", class: "nt-btn is-primary", onClick: () => {
               openPanel("sounds", false);
               void previewSound("builtin:chime");
-            } }, [createSvg(doc, ICONS.play, 12), "试听本地铃声"])
+            } }, [createSvg(doc, ICONS.play, 12), "试听本地铃声"]),
+            el(doc, "button", { type: "button", class: "nt-btn", onClick: () => {
+              openPanel("rules", false);
+            } }, "设置提醒规则")
           ])
         ])
       );
@@ -1028,15 +1052,17 @@ function createChannelPane({ doc, state, channelsPane, actions, testSingleChanne
                 el(doc, "span", { class: "nt-card-title", text: ch.name || "未命名渠道" })
               ]),
               el(doc, "label", { class: "nt-switch" }, [
+                el(doc, "span", { class: "nt-switch-text", text: ch.enabled ? "已启用" : "已停用" }),
                 el(doc, "input", {
                   type: "checkbox",
+                  role: "switch",
+                  class: "ekdp-p-switch",
                   checked: ch.enabled,
                   "aria-label": `启用 ${ch.name}`,
                   onChange: (e) => {
                     void toggleChannelEnabled(ch.id, e.target.checked);
                   }
-                }),
-                ch.enabled ? "已启用" : "已停用"
+                })
               ])
             ]),
             target,
@@ -1896,25 +1922,29 @@ function createPanel(ctx, {
           ]),
           el(doc, "p", { class: "nt-hint", text: ev.desc }),
           el(doc, "div", { class: "nt-event-controls" }, [
-            el(doc, "label", { class: "nt-switch" }, [
+            el(doc, "label", { class: "nt-switch nt-setting-row" }, [
+              el(doc, "span", { class: "nt-setting-label", text: "发手机/群通知" }),
               el(doc, "input", {
                 type: "checkbox",
+                role: "switch",
+                class: "ekdp-p-switch",
                 checked: rule.webhook,
                 onChange: (e) => {
                   void updateEventRule(ev.id, { webhook: e.target.checked });
                 }
-              }),
-              "发手机/群通知"
+              })
             ]),
-            el(doc, "label", { class: "nt-switch" }, [
+            el(doc, "label", { class: "nt-switch nt-setting-row" }, [
+              el(doc, "span", { class: "nt-setting-label", text: "播放提示音" }),
               el(doc, "input", {
                 type: "checkbox",
+                role: "switch",
+                class: "ekdp-p-switch",
                 checked: rule.sound,
                 onChange: (e) => {
                   void updateEventRule(ev.id, { sound: e.target.checked });
                 }
-              }),
-              "播放提示音"
+              })
             ])
           ]),
           el(doc, "div", { class: "nt-sound-pick" }, [
@@ -1942,7 +1972,7 @@ function createPanel(ctx, {
         el(doc, "div", { class: "nt-sec-head" }, [
           el(doc, "h3", { class: "nt-sec-title", text: "防刷屏设置" })
         ]),
-        el(doc, "div", { class: "nt-grid2" }, [
+        el(doc, "div", { class: "nt-grid2 nt-setting-rows" }, [
           filterField(fDraft, "minTurnDurationSec", "回合完成最小耗时（秒）", "number", { min: "0", max: "3600" }),
           filterField(fDraft, "cooldownSec", "同会话同事件冷却（秒）", "number", { min: "0", max: "3600" })
         ]),
@@ -1956,18 +1986,20 @@ function createPanel(ctx, {
             rulesDndStatus
           ]),
           el(doc, "label", { class: "nt-switch" }, [
+            el(doc, "span", { class: "nt-switch-text", text: fDraft.dndEnabled ? "已开启" : "已关闭" }),
             el(doc, "input", {
               type: "checkbox",
+              role: "switch",
+              class: "ekdp-p-switch",
               checked: fDraft.dndEnabled,
               onChange: (e) => {
                 fDraft.dndEnabled = e.target.checked;
                 bump("rules");
               }
-            }),
-            fDraft.dndEnabled ? "已开启" : "已关闭"
+            })
           ])
         ]),
-        el(doc, "div", { class: "nt-grid2" }, [
+        el(doc, "div", { class: "nt-grid2 nt-setting-rows" }, [
           filterField(fDraft, "dndStart", "开始时间", "time", { disabled: !fDraft.dndEnabled }),
           filterField(fDraft, "dndEnd", "结束时间（支持跨午夜）", "time", { disabled: !fDraft.dndEnabled })
         ]),
@@ -2310,6 +2342,10 @@ var LruMap = class extends Map {
 
 // plugins/notifier-src/src/state/controller.js
 var SEEN_EVENT_LIMIT = 1e3;
+var CONFIG_RETRY_DELAYS_MS = [150, 300, 600, 1200];
+var CONFIG_LOAD_ERROR_TEXT = "读取已有设置失败，稍后会自动重试，恢复前不会覆盖旧规则。";
+var CONFIG_UNLOADED_WRITE_ERROR = "还没读到原有设置，暂不能覆盖保存";
+var FILTER_DRAFT_KEYS = ["minTurnDurationSec", "cooldownSec", "dndEnabled", "dndStart", "dndEnd", "dndAllowUrgent"];
 function safeSubscribe(ctx, scope, handler) {
   if (!ctx?.events?.on) return { dispose() {
   } };
@@ -2339,6 +2375,17 @@ function resolvePayloadDurationSec(payload) {
   }
   return null;
 }
+function resolveInteractionKind(rawKind) {
+  if (rawKind === void 0 || rawKind === null) return "";
+  if (typeof rawKind !== "string") return null;
+  const kind = rawKind.trim().toLowerCase();
+  if (!kind) return "";
+  if (kind === "approval" || kind === "question") return kind;
+  return null;
+}
+function isEndedInteraction(record) {
+  return String(record?.status ?? "").trim().toLowerCase() === "ended";
+}
 function getActiveSessionId(ctx) {
   try {
     const id = typeof ctx?.activeSessionId === "function" ? ctx.activeSessionId() : typeof ctx?.sessions?.activeId === "function" ? ctx.sessions.activeId() : "";
@@ -2365,8 +2412,16 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
   const quotaBlockedSessions = new LruMap(SEEN_EVENT_LIMIT);
   const recentFallbackRecoveries = new LruMap(SEEN_EVENT_LIMIT);
   let vaultRefresh;
+  let vaultChannelSummaries = null;
   let configWrites = Promise.resolve();
-  let committedConfig = createDefaultConfig();
+  let committedConfig = ctx?.storage?.get ? null : createDefaultConfig();
+  let configLoaded = !ctx?.storage?.get;
+  let configLoadNotified = false;
+  let configRetryIndex = 0;
+  let configRetryTimer = null;
+  let configLoadPromise = null;
+  let configLoadSeq = 0;
+  let configSavedVersion = 0;
   const pendingConfigChanges = [];
   const activatedAtMs = Date.now();
   const redact = (str) => ctx?.redact?.text ? ctx.redact.text(str) : str;
@@ -2408,6 +2463,7 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
       logs: 0
     }
   };
+  let filterDraftBase = { ...state.config.filters };
   function bump(...keys) {
     for (const k of keys) {
       if (Object.prototype.hasOwnProperty.call(state.versions, k)) {
@@ -2458,6 +2514,7 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
         state.vaultUnlocked = status?.unlocked === true;
         state.vaultLoaded = typeof status?.unlocked === "boolean";
         state.vaultError = !state.vaultLoaded;
+        vaultChannelSummaries = state.vaultUnlocked ? status.channels || null : null;
         if (state.vaultUnlocked) {
           for (const channel of state.config.channels) {
             applyChannelSummary(channel, status.channels?.[channel.id]);
@@ -2470,6 +2527,7 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
         state.vaultLoaded = false;
         state.vaultError = true;
         state.vaultUnlocked = false;
+        vaultChannelSummaries = null;
         ctx.log?.("warn", `读取凭据库渠道状态失败：${errorText(err)}`);
       } finally {
         vaultRefresh = void 0;
@@ -2478,32 +2536,86 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
     })();
     return vaultRefresh;
   }
-  async function loadConfig() {
-    if (!ctx?.storage?.get) return;
-    let rawConfig;
-    try {
-      rawConfig = await ctx.storage.get(STORAGE_CONFIG_KEY);
-    } catch (err) {
-      ctx.log?.("warn", `读取通知配置失败：${errorText(err)}`);
-    }
-    if (disposed) return;
-    state.config = normalizeConfig(rawConfig);
-    committedConfig = state.config;
-    state.filterDraft = { ...state.config.filters };
-    bump("header", "tabs", "channels", "rules", "sounds");
+  function refreshVaultIfNeeded() {
+    if (!state.channelDraft && state.config.channels.length === 0) return Promise.resolve();
+    return refreshVaultStatus();
   }
-  async function commitNextConfig() {
-    const change = pendingConfigChanges[0];
-    try {
-      const saved = await updateStoredValue(
-        ctx.storage,
-        STORAGE_CONFIG_KEY,
-        (current) => configSnapshot(normalizeConfig(change(normalizeConfig(current)))),
-        { fallback: committedConfig }
-      );
-      committedConfig = normalizeConfig(saved);
-    } finally {
-      pendingConfigChanges.shift();
+  function applyVaultSummaries(config) {
+    if (!state.vaultUnlocked || !vaultChannelSummaries) return;
+    for (const channel of config.channels) {
+      applyChannelSummary(channel, vaultChannelSummaries[channel.id]);
+    }
+  }
+  function clearConfigRetry() {
+    if (configRetryTimer) {
+      clearTimeout(configRetryTimer);
+      configRetryTimer = null;
+    }
+  }
+  function clearConfigLoadFailure() {
+    clearConfigRetry();
+    configRetryIndex = 0;
+    configLoadNotified = false;
+    if (state.notice?.text === CONFIG_LOAD_ERROR_TEXT) {
+      setNotice("", "");
+    }
+  }
+  function scheduleConfigRetry() {
+    if (disposed || configLoaded || configRetryTimer) return;
+    if (configRetryIndex >= CONFIG_RETRY_DELAYS_MS.length) return;
+    const delayMs = CONFIG_RETRY_DELAYS_MS[configRetryIndex];
+    configRetryIndex += 1;
+    configRetryTimer = setTimeout(() => {
+      configRetryTimer = null;
+      if (!disposed && !configLoaded) {
+        void loadConfig();
+      }
+    }, delayMs);
+  }
+  function syncFilterDraftFromConfig(filters) {
+    if (!state.filterDraft) {
+      state.filterDraft = { ...filters };
+    } else {
+      const nextDraft = { ...state.filterDraft };
+      for (const key of FILTER_DRAFT_KEYS) {
+        if (nextDraft[key] === filterDraftBase[key]) {
+          nextDraft[key] = filters[key];
+        }
+      }
+      state.filterDraft = nextDraft;
+    }
+    filterDraftBase = { ...filters };
+  }
+  async function loadConfig() {
+    if (disposed || !ctx?.storage?.get || configLoaded) return configLoaded;
+    if (configLoadPromise) return configLoadPromise;
+    clearConfigRetry();
+    const reqSeq = ++configLoadSeq;
+    const startSavedVersion = configSavedVersion;
+    const task = (async () => {
+      let rawConfig;
+      try {
+        rawConfig = await ctx.storage.get(STORAGE_CONFIG_KEY);
+      } catch (err) {
+        if (disposed) return false;
+        ctx.log?.("warn", `读取通知配置失败：${errorText(err)}`);
+        if (!configLoaded) {
+          if (!configLoadNotified) {
+            configLoadNotified = true;
+            setNotice("error", CONFIG_LOAD_ERROR_TEXT, 0);
+          }
+          scheduleConfigRetry();
+        }
+        return false;
+      }
+      if (disposed || reqSeq !== configLoadSeq) return configLoaded;
+      if (configSavedVersion !== startSavedVersion) {
+        if (configLoaded) clearConfigLoadFailure();
+        return configLoaded;
+      }
+      committedConfig = normalizeConfig(rawConfig);
+      configLoaded = true;
+      clearConfigLoadFailure();
       let view = committedConfig;
       for (const pending of pendingConfigChanges) {
         try {
@@ -2511,6 +2623,50 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
         } catch {
         }
       }
+      applyVaultSummaries(view);
+      state.config = view;
+      syncFilterDraftFromConfig(state.config.filters);
+      bump("header", "tabs", "channels", "rules", "sounds");
+      if (surfaces.size > 0 && state.config.channels.length > 0 && !state.vaultLoaded) {
+        void refreshVaultStatus();
+      }
+      return true;
+    })().finally(() => {
+      if (configLoadPromise === task) configLoadPromise = null;
+    });
+    configLoadPromise = task;
+    return task;
+  }
+  async function commitNextConfig() {
+    const change = pendingConfigChanges[0];
+    try {
+      if (!configLoaded && ctx?.storage?.get) {
+        const loaded = await loadConfig();
+        if (disposed) return;
+        if (!loaded || !committedConfig) {
+          throw new Error(CONFIG_UNLOADED_WRITE_ERROR);
+        }
+      }
+      const saved = await updateStoredValue(
+        ctx.storage,
+        STORAGE_CONFIG_KEY,
+        (current) => configSnapshot(normalizeConfig(change(normalizeConfig(current ?? committedConfig)))),
+        committedConfig ? { fallback: committedConfig } : void 0
+      );
+      committedConfig = normalizeConfig(saved);
+      configLoaded = true;
+      configSavedVersion += 1;
+      clearConfigLoadFailure();
+    } finally {
+      pendingConfigChanges.shift();
+      let view = committedConfig || createDefaultConfig();
+      for (const pending of pendingConfigChanges) {
+        try {
+          view = normalizeConfig(pending(view));
+        } catch {
+        }
+      }
+      applyVaultSummaries(view);
       state.config = view;
     }
   }
@@ -2862,9 +3018,14 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
       turnStartedAt.set(sessionId, { startedAt: timestamp || nowMs, turnId });
       return;
     }
-    if (type === "interaction.pending" && String(payload.status || "").toLowerCase() !== "ended") {
-      const id = String(payload.interactionId || payload.interaction_id || "").trim();
-      notifyApproval(sessionId, id, streamIdentity || timestamp, 1, payload.kind, timestamp, nowMs);
+    if (type === "interaction.pending") {
+      if (!isEndedInteraction(payload)) {
+        const kind = resolveInteractionKind(payload.kind);
+        if (kind === "approval" || kind === "") {
+          const id = String(payload.interactionId || payload.interaction_id || "").trim();
+          notifyApproval(sessionId, id, streamIdentity || timestamp, 1, kind, timestamp, nowMs);
+        }
+      }
       return;
     }
     if (type !== "turn.ended" && type !== "turns.failed") return;
@@ -2953,10 +3114,15 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
     const timestamp = stableEventTimestampMs(raw) || Date.parse(session?.updated_at || session?.updatedAt || "") || 0;
     if (!sessionId || isHistorical(timestamp)) return;
     if (Array.isArray(raw.approvals)) {
-      for (const approval of raw.approvals) {
-        const id = String(approval?.id || "").trim();
+      const pendingApprovals = raw.approvals.filter((approval) => {
+        if (!approval || typeof approval !== "object" || isEndedInteraction(approval)) return false;
+        const kind = resolveInteractionKind(approval.kind);
+        return Boolean(String(approval.id || "").trim()) && (kind === "approval" || kind === "");
+      });
+      for (const approval of pendingApprovals) {
+        const id = String(approval.id).trim();
         const approvalAt = stableEventTimestampMs(approval);
-        if (id && !isHistorical(approvalAt)) notifyApproval(sessionId, id, "", raw.approvals.length, "", approvalAt);
+        if (!isHistorical(approvalAt)) notifyApproval(sessionId, id, "", pendingApprovals.length, "", approvalAt);
       }
     }
     let turn = null;
@@ -3017,6 +3183,7 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
       await write;
     } catch (err) {
       setNotice("error", `保存事件规则失败：${errorText(err)}`);
+      bump("rules");
     }
   }
   async function saveFilterDraft() {
@@ -3042,10 +3209,24 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
       dndEnd: normalizeHHMM(state.filterDraft.dndEnd, "08:00"),
       dndAllowUrgent: Boolean(state.filterDraft.dndAllowUrgent)
     };
+    const hadLoaded = configLoaded;
+    const draftPatch = {};
+    if (!hadLoaded) {
+      for (const key of FILTER_DRAFT_KEYS) {
+        if (state.filterDraft[key] !== filterDraftBase[key]) {
+          draftPatch[key] = nextFilters[key];
+        }
+      }
+    }
     try {
-      const write = persistConfig((config) => ({ ...config, filters: { ...nextFilters } }));
-      state.filterDraft = { ...nextFilters };
+      const write = persistConfig((config) => ({
+        ...config,
+        filters: hadLoaded ? { ...nextFilters } : { ...config.filters, ...draftPatch }
+      }));
       await write;
+      if (disposed) return;
+      state.filterDraft = { ...state.config.filters };
+      filterDraftBase = { ...state.config.filters };
       setNotice("ok", "过滤与静默时段规则已保存并生效。");
     } catch (err) {
       setNotice("error", `保存规则失败：${errorText(err)}`);
@@ -3070,13 +3251,14 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
     }
   }
   function openPanel(tab = null, reveal = true) {
+    if (!disposed && !configLoaded && !configLoadPromise) void loadConfig();
     if (tab && ["channels", "rules", "sounds", "logs"].includes(tab)) {
       state.activeTab = tab;
       bump("tabs");
     }
     if (reveal) {
       activePanelHandle?.open?.();
-      if (typeof IntersectionObserver !== "function") void refreshVaultStatus();
+      if (typeof IntersectionObserver !== "function") void refreshVaultIfNeeded();
     }
   }
   async function init() {
@@ -3140,6 +3322,8 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
     disposed = true;
     onDispose?.(controller);
     clearTimeout(noticeTimer);
+    clearConfigRetry();
+    vaultChannelSummaries = null;
     wipeChannelDraft(state.channelDraft);
     state.channelDraft = null;
     state.filterDraft = null;
@@ -3177,7 +3361,7 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
   const isDisposed = () => disposed;
   const { loadAuditLog, appendAudit, clearAuditLog } = createAuditStore({ ctx, state, isDisposed, bump, errorText, setNotice });
   const channelActions = createChannelActions({ state, isDisposed, bump, refreshVaultStatus, coreRequest, persistConfig, setNotice, errorText });
-  const renderSurface = createPanel(ctx, {
+  const mountSurface = createPanel(ctx, {
     state,
     bump,
     surfaces,
@@ -3185,7 +3369,7 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
     testSingleChannel,
     testAllEnabledChannels,
     clearAuditLog,
-    refreshVaultStatus,
+    refreshVaultStatus: refreshVaultIfNeeded,
     setNotice,
     setMasterVolume,
     previewSound,
@@ -3196,6 +3380,10 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
     saveFilterDraft,
     openPanel
   });
+  function renderSurface(container, options) {
+    if (!disposed && !configLoaded && !configLoadPromise) void loadConfig();
+    return mountSurface(container, options);
+  }
   const controller = {
     init,
     dispose,

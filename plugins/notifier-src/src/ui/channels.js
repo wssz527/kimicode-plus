@@ -32,9 +32,16 @@ export function createChannelPane({ doc, state, channelsPane, actions, testSingl
       const keepPlaceholder = "留空则保留已加密保存的凭据";
       const vaultBadge = el(doc, "span", { class: "nt-pill", role: "status" });
       const credentialBadge = el(doc, "span", { class: "nt-pill" });
+      const statusRow = el(doc, "div", { class: "nt-chip-row" }, [vaultBadge, credentialBadge]);
       const credentialHint = el(doc, "p", { class: "nt-hint" });
       const credentialFields = [];
       const error = el(doc, "div", { class: "nt-test-res is-error", role: "alert" });
+      let attemptedSecretSave = false;
+
+      function needsSecretSave() {
+        if (isNew || draft.type !== draft.originalType || !channelCanSend(draft)) return true;
+        return credentialFields.some(({ key }) => Boolean(String(draft[key] || "").trim()));
+      }
 
       function credentialField(label, key, flag, placeholder) {
         const caption = el(doc, "span", { class: "nt-label" });
@@ -57,7 +64,7 @@ export function createChannelPane({ doc, state, channelsPane, actions, testSingl
             onClick: () => switchChannelDraftType(t.id),
           }))),
           el(doc, "p", { class: "nt-hint", text: typeMeta.hint }),
-          el(doc, "div", { class: "nt-chip-row" }, [vaultBadge, credentialBadge]),
+          statusRow,
           credentialHint,
         ]),
         el(doc, "div", { class: "nt-field" }, [
@@ -185,7 +192,15 @@ export function createChannelPane({ doc, state, channelsPane, actions, testSingl
         ]),
       );
 
-      const save = el(doc, "button", { type: "button", class: "nt-btn is-primary", onClick: () => void saveChannelDraft() });
+      const save = el(doc, "button", {
+        type: "button",
+        class: "nt-btn is-primary",
+        onClick: async () => {
+          attemptedSecretSave = needsSecretSave();
+          await saveChannelDraft();
+          if (editor?.draft === draft) sync();
+        },
+      });
       const cancel = el(doc, "button", { type: "button", class: "nt-btn", text: "取消", onClick: cancelEditChannel });
       fields.push(error, el(doc, "div", { class: "nt-actions" }, [save, cancel]));
 
@@ -197,11 +212,19 @@ export function createChannelPane({ doc, state, channelsPane, actions, testSingl
         ...fields,
       ]);
       const sync = () => {
-        vaultBadge.className = `nt-pill ${state.vaultUnlocked ? "is-ok" : "is-warn"}`;
-        vaultBadge.textContent = state.vaultError ? "凭据状态不可用" : !state.vaultLoaded ? "正在检查凭据库" : state.vaultUnlocked ? "凭据库已解锁" : "凭据库已锁定";
-        credentialHint.textContent = !state.vaultLoaded ? "保存前会重新核对凭据库状态。"
-          : state.vaultUnlocked ? "保存后，密钥由凭据库加密保管。" : "请先在凭据页解锁，再保存渠道。";
-        credentialBadge.textContent = channelCanSend(draft) ? `已加密保存 · ${describeChannelTarget(draft)}` : "未保存凭据";
+        const vaultChecked = state.vaultLoaded || state.vaultError;
+        const showVaultNotice = attemptedSecretSave && vaultChecked && !state.vaultUnlocked;
+        const canSend = channelCanSend(draft);
+        vaultBadge.hidden = !showVaultNotice;
+        vaultBadge.className = "nt-pill is-warn";
+        vaultBadge.textContent = state.vaultError ? "密钥保护暂不可用" : "请先解锁密钥保护";
+        credentialBadge.hidden = !canSend;
+        credentialBadge.textContent = canSend ? `已保存密钥 · ${describeChannelTarget(draft)}` : "";
+        statusRow.hidden = vaultBadge.hidden && credentialBadge.hidden;
+        credentialHint.hidden = !showVaultNotice || Boolean(state.channelFormError);
+        credentialHint.textContent = state.vaultError
+          ? "当前无法保存渠道密钥，本地提示音和过滤规则仍可直接设置。"
+          : "请先解锁密钥保护再保存渠道，本地提示音和过滤规则仍可直接设置。";
         for (const { caption, input, key, flag, label, placeholder } of credentialFields) {
           const stored = draft[flag];
           caption.textContent = stored ? `${label}（已保存）` : label;
@@ -254,6 +277,9 @@ export function createChannelPane({ doc, state, channelsPane, actions, testSingl
                 openPanel("sounds", false);
                 void previewSound("builtin:chime");
               } }, [createSvg(doc, ICONS.play, 12), "试听本地铃声"]),
+              el(doc, "button", { type: "button", class: "nt-btn", onClick: () => {
+                openPanel("rules", false);
+              } }, "设置提醒规则"),
             ]),
           ]),
         );
@@ -288,13 +314,15 @@ export function createChannelPane({ doc, state, channelsPane, actions, testSingl
                   el(doc, "span", { class: "nt-card-title", text: ch.name || "未命名渠道" }),
                 ]),
                 el(doc, "label", { class: "nt-switch" }, [
+                  el(doc, "span", { class: "nt-switch-text", text: ch.enabled ? "已启用" : "已停用" }),
                   el(doc, "input", {
                     type: "checkbox",
+                    role: "switch",
+                    class: "ekdp-p-switch",
                     checked: ch.enabled,
                     "aria-label": `启用 ${ch.name}`,
                     onChange: e => { void toggleChannelEnabled(ch.id, e.target.checked); },
                   }),
-                  ch.enabled ? "已启用" : "已停用",
                 ]),
               ]),
               target,

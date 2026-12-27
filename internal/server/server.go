@@ -39,7 +39,7 @@ import (
 	bundledPlugins "enhancedkimi/plugins"
 )
 
-var Version = "0.2.35"
+var Version = "0.2.36"
 
 type Module struct {
 	ID      string `json:"id"`
@@ -65,6 +65,7 @@ type NativeOptions struct {
 	VaultKeyStore                 credentials.OSKeyStore
 	EnableOSKeyStore              bool
 	EnableAutoUpdateCheck         bool
+	SupervisedStartup             bool
 }
 
 type App struct {
@@ -74,6 +75,7 @@ type App struct {
 	pluginClose      func() error
 	pluginSafe       func()
 	pluginManager    *plugins.Manager
+	bundleFailed     atomic.Bool
 	adapter          *desktop.Mock
 	native           *desktop.NativeService
 	hostUI           *desktop.HostUIManager
@@ -253,7 +255,7 @@ func NewWithNative(db *sql.DB, guard *security.Guard, forceSafe bool, gatewayTok
 				s.UseEnableGate(monitorMig)
 				app.monitorMigration = monitorMig
 			}
-			if native.DataDir != "" {
+			if native.DataDir != "" && !native.SupervisedStartup {
 				return s.ReleaseBundledOnStartup(context.Background())
 			}
 		}
@@ -513,17 +515,14 @@ func NewWithNative(db *sql.DB, guard *security.Guard, forceSafe bool, gatewayTok
 				currentCredentials = "ENCRYPTED_VAULT_MANUAL_UNLOCK"
 			}
 		}
-		payload := map[string]any{"status": "OK", "version": Version, "safeMode": cfg.Safe(), "modules": app.modules, "uptimeMs": time.Since(app.started).Milliseconds(), "adapter": app.adapter.Status(r.Context()), "compaction": compactionStatus, "credentials": currentCredentials}
+		payload := map[string]any{"status": "OK", "version": Version, "safeMode": cfg.Safe(), "modules": app.moduleStatus(), "uptimeMs": time.Since(app.started).Milliseconds(), "adapter": app.adapter.Status(r.Context()), "compaction": compactionStatus, "credentials": currentCredentials}
 		if chatReady {
 			payload["chatUsageWriteFailures"] = chats.UsageWriteFailures()
 		}
 		httpx.JSON(w, 200, payload)
 	})
-	if native.EnableAutoUpdateCheck && app.updater != nil {
-		app.updater.StartAutoCheck()
-	}
-	if native.EnableAutoUpdateCheck && app.pluginManager != nil {
-		app.pluginManager.StartAutoUpdateCheck()
+	if native.EnableAutoUpdateCheck && !native.SupervisedStartup {
+		app.startAutoChecks()
 	}
 	mux.HandleFunc("GET /enhance/v1/settings", func(w http.ResponseWriter, r *http.Request) {
 		v, e := cfg.Get()
@@ -655,6 +654,31 @@ func gatewayURLForRequest(app *App, r *http.Request, guard *security.Guard) stri
 	return base + "/v1"
 }
 
+func (a *App) startAutoChecks() {
+	if a.updater != nil {
+		a.updater.StartAutoCheck()
+	}
+	if a.pluginManager != nil {
+		a.pluginManager.StartAutoUpdateCheck()
+	}
+}
+
+func (a *App) FinishSupervisedStartup(ctx context.Context, dir string, autoCheck bool) error {
+	if err := updater.WaitForStartupResult(ctx, dir, Version); err != nil {
+		return err
+	}
+	if a.pluginManager != nil {
+		if err := a.pluginManager.ReleaseBundledOnStartup(ctx); err != nil {
+			a.bundleFailed.Store(true)
+			log.Printf("module plugins initialization failed after core update")
+		}
+	}
+	if autoCheck {
+		a.startAutoChecks()
+	}
+	return nil
+}
+
 // StopEventPolling releases pending event long-polls before HTTP shutdown.
 func (a *App) StopEventPolling() {
 	if a != nil && a.native != nil {
@@ -681,10 +705,23 @@ func (a *App) Close() error {
 	return nil
 }
 
+func (a *App) moduleStatus() []Module {
+	if !a.bundleFailed.Load() {
+		return a.modules
+	}
+	modules := append([]Module(nil), a.modules...)
+	for i := range modules {
+		if modules[i].ID == "plugins" {
+			modules[i] = Module{"plugins", "FAULTED", "预装插件更新失败，其余模块仍可使用"}
+		}
+	}
+	return modules
+}
+
 // healthyModules reports the modules this core has running right now.
 func (a *App) healthyModules() []string {
 	ids := make([]string, 0, len(a.modules))
-	for _, module := range a.modules {
+	for _, module := range a.moduleStatus() {
 		if module.State == "READY" {
 			ids = append(ids, module.ID)
 		}

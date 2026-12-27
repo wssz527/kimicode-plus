@@ -184,6 +184,10 @@ const tweaks = (await import(tweaksUrl)) as {
       updatePreferences(patch: Record<string, unknown>): Promise<void>;
       resetToOfficial(): Promise<void>;
       selectSkin(id: string): Promise<void>;
+      saveCustomSkin(skin: SkinPack, options?: { imported?: boolean; activate?: boolean }): Promise<SkinPack>;
+      deleteCustomSkin(id: string): Promise<void>;
+      importSkinZip(file: Blob): Promise<{ skin: SkinPack; importedMediaCount: number }>;
+      exportSkinZip(skin: SkinPack): Promise<{ bytes: Uint8Array; fileCount: number }>;
       getSnapshot(): { preferences: Record<string, unknown>; effectiveSkin: SkinPack };
       setPreviewHotVars(skin: SkinPack): void;
       getActiveBlobUrlCount(): number;
@@ -2102,7 +2106,7 @@ test("Skin 2.0 readability & plugin surface sync: overrides stale [data-ekdp-sch
   assert.match(compiled.css, /color-scheme:light/);
   assert.match(compiled.css, /color-scheme:dark/);
   assert.match(compiled.css, /\.ProseMirror/);
-  assert.match(compiled.css, /caret-color:var\(--color-accent\)/);
+  assert.match(compiled.css, /caret-color:var\(--ekdp-composer-caret,var\(--color-accent\)\)/);
 
   // Standalone snowing composer effect works even on official skin without altering official colors
   const storage = new Map<string, unknown>();
@@ -3006,4 +3010,121 @@ test("tweaks 2.0.6: cleanupOrphans never deletes referenced blobs after transien
   assert.equal((afterRecovery as { skipped?: boolean }).skipped, false);
   assert.deepEqual(deletedBlobIds, ["blob-orphan"], "referenced wallpaper blob is preserved after recovery");
   assert.ok(blobItems.has("blob-used"));
+});
+
+
+test("skin 2.1 validates rendered composer colors and separates reading preferences from the pack", () => {
+  const skin = tweaks.cloneSkin(tweaks.BUILTIN_SKINS.find(s => s.id === "cyber-terminal")!);
+  const palette = skin.palette.dark;
+  palette.composerBg = palette.text;
+  const original = JSON.stringify(skin);
+  const render = (readingFont: string) => tweaks.buildCompositeStylesheet({
+    tweaksConfig: tweaks.DEFAULT_CONFIG, skin, preferences: { readingFont },
+  }).css;
+  const css = render("serif");
+  for (const [name, min] of [["fg", 4.5], ["placeholder", 4.5], ["caret", 3]] as const) {
+    const value = css.match(new RegExp(`--ekdp-composer-${name}:(#[0-9a-f]{6});`, "i"))?.[1];
+    assert.ok(value && tweaks.contrastRatio(value, palette.composerBg) >= min, `${name} ${value} on ${palette.composerBg}`);
+  }
+  const font = (text: string, key: string) => text.match(new RegExp(`--user-font-${key}:([^;]+);`))?.[1];
+  const normal = render("skin");
+  assert.notEqual(font(css, "transcript"), font(normal, "transcript"));
+  for (const key of ["mono", "ui"]) assert.equal(font(css, key), font(normal, key));
+  assert.equal(JSON.stringify(skin), original);
+});
+
+test("skin 2.1 serializes rapid selections and keeps old packs on import collisions or an index write failure", async t => {
+  installTestEnv(t);
+  const data = new Map<string, unknown>();
+  let rejectIndex = false;
+  const instance = await tweaks.activate({ storage: {
+    async get(key: string) { return structuredClone(data.get(key)); },
+    async set(key: string, value: unknown) {
+      if (rejectIndex && key === "skin.state") throw new Error("index offline");
+      data.set(key, structuredClone(value));
+    },
+    async delete(key: string) { data.delete(key); },
+  } });
+  t.after(() => instance.dispose());
+  const rt = instance.runtime!;
+  const state = () => data.get("skin.state") as { activeSkinId: string; customSkinIds: string[]; preferences: { recentSkinIds: string[] } };
+  await Promise.all(["claude-warm", "nord-mist", "rose-pine", "dream-glass"].map(id => rt.selectSkin(id)));
+  assert.equal(state().activeSkinId, "dream-glass");
+  assert.deepEqual(state().preferences.recentSkinIds, ["rose-pine", "nord-mist", "claude-warm"]);
+  const builtin = tweaks.BUILTIN_SKINS.find(s => s.id === "claude-studio")!;
+  const imported = await rt.saveCustomSkin(builtin, { imported: true });
+  assert.equal(imported.id, "claude-studio-2");
+  const longId = "a".repeat(48);
+  const saved = await rt.saveCustomSkin({ ...imported, id: longId, name: "原作" });
+  const duplicate = await rt.saveCustomSkin({ ...saved, name: "副本" }, { imported: true });
+  assert.equal(duplicate.id, `${"a".repeat(46)}-2`);
+  const key = `skin.pack.${longId}`;
+  const before = structuredClone(data.get(key));
+  rejectIndex = true;
+  await assert.rejects(rt.saveCustomSkin({ ...saved, name: "未保存" }), /index offline/);
+  assert.deepEqual(data.get(key), before);
+  await assert.rejects(rt.saveCustomSkin({ ...saved, id: "new-pack" }), /index offline/);
+  assert.equal(data.has("skin.pack.new-pack"), false);
+  await assert.rejects(rt.deleteCustomSkin(longId), /index offline/);
+  assert.deepEqual(data.get(key), before);
+  rejectIndex = false;
+  data.set(key, { ...saved, name: "另一窗口" });
+  await assert.rejects(rt.saveCustomSkin(saved), /另存/);
+  assert.equal((data.get(key) as SkinPack).name, "另一窗口");
+  await rt.deleteCustomSkin(duplicate.id);
+  assert.ok(!state().preferences.recentSkinIds.includes(duplicate.id));
+  assert.ok(!state().customSkinIds.includes(duplicate.id));
+});
+
+test("skin 2.1 shares no local media and binds ZIP assets only to matching files from that import", async t => {
+  installTestEnv(t);
+  const base = tweaks.cloneSkin(tweaks.BUILTIN_SKINS.find(s => s.id === "claude-studio")!);
+  const pack = { ...base, id: "demo-wall", builtin: false,
+    wallpaper: { ...base.wallpaper, mode: "blob", blobId: "local-a", assetName: "old-wall.png" },
+    sticker: { enabled: true, blobId: "local-b", assetName: "old-sticker.png" },
+    sound: { ...base.sound, enabled: true, preset: "custom", onStart: true, startBlobId: "local-c", startAssetName: "voice.mp3" },
+  };
+  const code = tweaks.encodeSkinShareCode(pack);
+  assert.doesNotMatch(Buffer.from(code.split(":")[1]!, "base64url").toString(), /local-[abc]|old-wall|old-sticker|voice\.mp3/);
+  const decoded = tweaks.decodeSkinShareCode(code);
+  assert.ok(decoded.ok);
+  if (!decoded.ok) return;
+  assert.equal(decoded.skin.wallpaper.mode, "none");
+  assert.equal((decoded.skin as SkinPack & {sticker:{enabled:boolean}}).sticker.enabled, false);
+  assert.equal(decoded.skin.sound.enabled, false);
+  const data = new Map<string, unknown>();
+  const deleted: string[] = [];
+  let mediaType = "audio/mpeg";
+  const manifest = { ...base, id: "zip-pack", hero: "assets/old-wall.png", wallpaper: {}, sticker: { enabled: false }, sound: { enabled: false } };
+  const instance = await tweaks.activate({ storage: {
+    async get(key: string) { return data.get(key); },
+    async set(key: string, value: unknown) { data.set(key, value); },
+    async delete(key: string) { data.delete(key); },
+    blobs: {
+      async list() { return { items: [] }; }, async put() { throw new Error("unused"); },
+      async delete(id: string) { deleted.push(id); },
+      async get(id: string) {
+        if (id === "imported-wall") return { dataBase64: "YWJj", contentType: "image/png", name: "old-wall.png" };
+        return id === "json" ? { dataBase64: Buffer.from(JSON.stringify(manifest)).toString("base64") } : null;
+      },
+      async importZip() { return { items: [{ id: "json", name: "theme.json" }, { id: "imported-wall", name: "assets/old-wall.png", contentType: mediaType }] }; },
+    },
+  } });
+  t.after(() => instance.dispose());
+  const rt = instance.runtime!;
+  assert.equal((await rt.exportSkinZip(decoded.skin)).fileCount, 1);
+  await assert.rejects(rt.exportSkinZip(pack), /壁纸/);
+  const file = new Blob(["fixture"]);
+  await assert.rejects(rt.importSkinZip(file), /缺少.*壁纸/);
+  assert.ok(deleted.includes("imported-wall"));
+  mediaType = "image/png";
+  const result = await rt.importSkinZip(file);
+  assert.equal(result.importedMediaCount, 1);
+  assert.equal(result.skin.wallpaper.blobId, "imported-wall");
+  const zip = await rt.exportSkinZip(result.skin);
+  assert.equal(zip.fileCount, 2);
+  const packed = new TextDecoder().decode(zip.bytes);
+  assert.match(packed, /"mode": "blob"/);
+  assert.match(packed, /assets\/wallpaper\.png/);
+  assert.doesNotMatch(packed, /imported-wall|old-wall\.png/);
 });

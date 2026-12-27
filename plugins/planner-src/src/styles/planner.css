@@ -5,7 +5,9 @@
 .ekd-p button{cursor:pointer;background:none;border:0;border-radius:6px;padding:4px 8px;min-height:26px}
 .ekd-p button:hover:not(:disabled){background:var(--color-hover,color-mix(in srgb,var(--ekdp-text) 7%,transparent))}
 .ekd-p button:focus-visible,.ekd-p input:focus-visible,.ekd-p select:focus-visible,.ekd-p textarea:focus-visible{outline:2px solid var(--ekdp-accent);outline-offset:1px}
-.ekd-p button:disabled{opacity:.45;cursor:not-allowed}
+.ekd-p button:disabled,.ekd-export[aria-disabled=true]{opacity:.45;cursor:not-allowed}
+.ekd-export{color:var(--ekdp-accent);padding:4px 8px;text-underline-offset:3px;border-radius:6px}
+.ekd-export:focus-visible{outline:2px solid var(--ekdp-accent);outline-offset:1px}
 .ekd-p :is(input:not([type="checkbox"]),select,textarea){border:1px solid var(--ekdp-line);border-radius:6px;background:var(--ekdp-bg)}
 .ekd-p [hidden]{display:none!important}
 .ekd-bar{display:flex;align-items:center;gap:6px;padding:6px 10px;border-bottom:1px solid var(--ekdp-line);flex:0 0 auto;min-width:0}

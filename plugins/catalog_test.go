@@ -46,6 +46,21 @@ func TestOfficialDigestSetsPreservesWave1AHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tt := range []struct{ id, version, digest string }{
+		{"kimicode-plus.worktree", "1.0.3", "dc057608bd9c633127012ad19e3cfdcec6f41fbe1e9625c942040c62f709f0a1"},
+		{"kimicode-plus.pass", "1.0.6", "5db03d46494072eea089c66c6b336563c6d03cf7ba397749644c675e5b6b92c3"},
+		{"kimicode-plus.guard", "1.0.6", "4f15328c8443c781bd26987400718f253482d7dc2085c1a7c6977680224b199a"},
+		{"kimicode-plus.snippets", "1.0.5", "98710ec51c5f201863fa9eb63d71a53380d342a0baaa8d5a0cab331e5d9ede22"},
+		{"kimicode-plus.relay", "1.0.7", "13c98b3ed6d471dfdce45601331e92989472470ec6a83eaedf556c7cc91ba6b0"},
+		{"kimicode-plus.planner", "1.0.14", "e246fb71aba21d4b4a6de8543c6371721df938fac9893a191b114d221bac08de"},
+		{"kimicode-plus.pet", "1.0.7", "f634327a697aa3cb2bac1a3dfeb7b8fa65b1f3edb3eb90b2f094c7c337f650e9"},
+		{"kimicode-plus.notifier", "1.1.5", "4c72a1394aa8bd23d7fede02c372dc0cf209279f8ddc55859cf94b7ed83983f1"},
+		{"kimicode-plus.kct", "1.0.12", "d82e37ff1a16f8be38a6bc94f488dbdd162ddc433ec3cb247670e6a616f6d611"},
+		{"kimicode-plus.cache-guard", "1.0.8", "98b7bdcfe5135c39878fc1373b6fa877b30fe35753765654c6ce10e300596cb0"},
+		{"kimicode-plus.model-config", "1.0.7", "a002728d2c4c498752534a87023af8382bca58e2ca7fc43f753d6b819e8f69fd"},
+		{"kimicode-plus.profiles", "1.0.4", "bc4fb45cb7f6370d863eba991c58ad6eefabeafd0e6dfe6406cbfce219db0cfc"},
+		{"kimicode-plus.agent-config", "1.0.5", "5682adfe7197a6b50b6477662fad210af1f30ff48c6938a4db8b8ca8470352b1"},
+		{"kimicode-plus.scheduler", "1.1.5", "4463eac53aa5579f67cd45c0cb1d4089331ca903f2fb45e4b4ee21190ae31868"},
+		{"kimicode-plus.tweaks", "2.0.6", "5da3ebcaa07ddd3bf7d554b2756ec6d87e494a4532b4a9df1b6bd6e6517874bc"},
 		{"kimicode-plus.cockpit", "1.0.4", "e3ede7f37204f371e0468a5c29c4ea277b6165fbe7c6a7333e7a9c2e75b8af50"},
 		{"kimicode-plus.cockpit", "1.0.5", "34548783703acd4aaeb4ef7d836df815ea1d41e1bfc2294fed00b9bb0c1ddd1b"},
 		{"kimicode-plus.cockpit", "1.0.6", "54ff16dfb5796ce1c3a8ab6215b2e7915e42e42478eb1f46cf082a523d5a2306"},
@@ -87,6 +102,8 @@ func TestOfficialDigestSetsPreservesWave1AHistory(t *testing.T) {
 		{"kimicode-plus.accounts", "1.1.3", "b60491a4ff115118aa8d61a0904f007d19b98137fad23442abbe4317497bcd0d"},
 		{"kimicode-plus.cache-guard", "1.0.5", "dd4d0dca7aeee97bd45f78f2de640bf24185aaa9a40bc61a7251c57e44f07ee2"},
 		{"kimicode-plus.cache-guard", "1.0.4", "790bda70de4a8332d05227b6636ead35ae8d0753a8dcc67989441bd50637bc36"},
+		{"kimicode-plus.accounts", "1.1.6", "91b72c18641bd64e0c8fc16db5a1dd05d0d0b44105ff064689665080aec2fbac"},
+		{"kimicode-plus.cockpit", "1.0.12", "04db08db2989d427ce45ab155e6643924378a10cc940eb43d4528e00b0bb90b5"},
 	} {
 		if got := sets[tt.id][tt.version]; !slices.Contains(got, tt.digest) {
 			t.Errorf("%s %s trusted digests = %v, missing %s", tt.id, tt.version, got, tt.digest)

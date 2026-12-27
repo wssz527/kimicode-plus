@@ -71,14 +71,14 @@ export async function readSkinStateMetaOnly(ctx) {
   if (!ctx?.storage?.get) {
     return {
       activeSkinId: OFFICIAL_SKIN_ID,
-      preferences: { ...DEFAULT_PREFERENCES, favoriteSkinIds: [] },
+      preferences: normalizePreferences(DEFAULT_PREFERENCES),
       customSkinIds: [],
       metaReadFailed: false,
       found: false,
     };
   }
   let activeSkinId = OFFICIAL_SKIN_ID;
-  let preferences = { ...DEFAULT_PREFERENCES, favoriteSkinIds: [] };
+  let preferences = normalizePreferences(DEFAULT_PREFERENCES);
   let indexItems = [];
   let metaReadFailed = false;
   let found = false;
@@ -116,7 +116,7 @@ export async function readSkinStateFromStorage(ctx) {
   if (!ctx?.storage?.get) {
     return {
       activeSkinId: OFFICIAL_SKIN_ID,
-      preferences: { ...DEFAULT_PREFERENCES, favoriteSkinIds: [] },
+      preferences: normalizePreferences(DEFAULT_PREFERENCES),
       customSkins: [],
       customSkinIds: [],
       hadError: false,
@@ -127,7 +127,7 @@ export async function readSkinStateFromStorage(ctx) {
   }
 
   let activeSkinId = OFFICIAL_SKIN_ID;
-  let preferences = { ...DEFAULT_PREFERENCES, favoriteSkinIds: [] };
+  let preferences = normalizePreferences(DEFAULT_PREFERENCES);
   let indexItems = [];
   let metaReadFailed = false;
   let found = false;
@@ -218,12 +218,41 @@ export async function saveCustomSkinToStorage(ctx, skin, metaState) {
     throw new Error(`自建皮肤数量已达上限（最多 ${MAX_CUSTOM_SKINS} 套），请先删除旧皮肤`);
   }
 
-  await ctx.storage.set(`${SKIN_PACK_KEY_PREFIX}${normalized.id}`, normalized);
-  await writeSkinStateMeta(ctx, {
-    activeSkinId: metaState?.activate ? normalized.id : (metaState?.activeSkinId || OFFICIAL_SKIN_ID),
-    preferences: metaState?.preferences,
-    customSkinIds: nextIds,
-  });
+  const key = `${SKIN_PACK_KEY_PREFIX}${normalized.id}`;
+  const previous = await ctx.storage.get(key);
+  if (existingIds.includes(normalized.id)) {
+    const expected = metaState.expectedSkin;
+    if (!previous || !expected || JSON.stringify(normalizeSkin({ ...previous, id: normalized.id, builtin: false, tier: "custom" })) !== JSON.stringify(normalizeSkin(expected))) {
+      throw new Error("原皮肤已更新或暂时无法读取，请另存新皮肤");
+    }
+  } else if (previous != null) {
+    throw new Error("已有同名标识的皮肤，请另存新皮肤");
+  }
+  await ctx.storage.set(key, normalized);
+  try {
+    await writeSkinStateMeta(ctx, {
+      activeSkinId: metaState?.activate ? normalized.id : (metaState?.activeSkinId || OFFICIAL_SKIN_ID),
+      preferences: metaState?.preferences,
+      customSkinIds: nextIds,
+    });
+  } catch (error) {
+    // The storage API has no multi-key transaction. Only compensate our own
+    // write if the index still has the pre-save value and the pack is ours.
+    try {
+      const state = await readSkinStateMetaOnly(ctx);
+      const current = await ctx.storage.get(key);
+      if (state.metaReadFailed || state.activeSkinId !== metaState.activeSkinId ||
+          JSON.stringify(state.customSkinIds) !== JSON.stringify(existingIds) ||
+          !current || JSON.stringify(normalizeSkin(current)) !== JSON.stringify(normalized)) {
+        throw new Error("storage changed");
+      }
+      if (previous != null) await ctx.storage.set(key, previous);
+      else await ctx.storage.delete(key);
+    } catch {
+      throw new Error("无法确认保存结果，已保留草稿。请重新打开皮肤中心核对作品");
+    }
+    throw error;
+  }
   return { skin: normalized, index: nextIds };
 }
 
@@ -232,14 +261,17 @@ export async function deleteCustomSkinFromStorage(ctx, skinId, metaState) {
   const existingIds = Array.isArray(metaState?.customSkinIds) ? metaState.customSkinIds : [];
   if (!clean) return existingIds;
   const nextIds = existingIds.filter((id) => id !== clean);
-  if (ctx?.storage?.delete) {
-    await ctx.storage.delete(`${SKIN_PACK_KEY_PREFIX}${clean}`).catch(() => {});
-  }
   const nextActive = metaState?.activeSkinId === clean ? OFFICIAL_SKIN_ID : (metaState?.activeSkinId || OFFICIAL_SKIN_ID);
-  await writeSkinStateMeta(ctx, {
+  const wrote = await writeSkinStateMeta(ctx, {
     activeSkinId: nextActive,
     preferences: metaState?.preferences,
     customSkinIds: nextIds,
   });
+  if (!wrote) {
+    throw new Error("当前运行环境缺少存储写入能力");
+  }
+  if (ctx?.storage?.delete) {
+    await ctx.storage.delete(`${SKIN_PACK_KEY_PREFIX}${clean}`).catch(() => {});
+  }
   return nextIds;
 }

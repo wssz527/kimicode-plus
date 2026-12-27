@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -105,5 +106,39 @@ func TestChatResponseSurvivesServerWriteDeadline(t *testing.T) {
 	n, _ := res.Body.Read(buf)
 	if n == 0 {
 		t.Fatal("no bytes streamed back")
+	}
+}
+
+func TestShutdownReleasesReadsAndLetsSavesFinish(t *testing.T) {
+	stopping, stop := context.WithCancel(context.Background())
+	defer stop()
+	open := make(chan string, 2)
+	finishSave := make(chan struct{})
+	done := make(chan string, 2)
+	handler := drainReads(stopping, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		open <- r.URL.Path
+		select {
+		case <-r.Context().Done():
+			done <- r.URL.Path
+		case <-finishSave:
+			done <- "saved"
+		}
+	}))
+	const base = "/enhance/v1/plugin-runtime/"
+	for _, path := range []string{"models.list", "storage.set"} {
+		go handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, base+path, nil))
+	}
+	<-open
+	<-open
+	stop()
+	select {
+	case got := <-done:
+		close(finishSave)
+		if got != base+"models.list" || <-done != "saved" {
+			t.Fatal("shutdown interrupted a write")
+		}
+	case <-time.After(time.Second):
+		close(finishSave)
+		t.Fatal("reader still waiting after shutdown")
 	}
 }

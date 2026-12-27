@@ -25,7 +25,7 @@ function observeTheme(ctx, root, applyScheme = () => {
 }
 
 // plugins/agent-config-src/src/styles/settings.css
-var settings_default = '.ekdp-ac-page {\n  container-type: inline-size; color: var(--ekdp-text); font-family: var(--ekdp-font-ui);\n  font-size: var(--ekdp-text-sm); line-height: 1.5; display: flex; flex-direction: column;\n  gap: var(--ekdp-space-4); width: 100%; box-sizing: border-box;\n}\n.ekdp-ac-page *, .ekdp-ac-page *::before, .ekdp-ac-page *::after { box-sizing: border-box; }\n.ekdp-ac-page-header {\n  display: flex; align-items: flex-start; gap: var(--ekdp-space-3); padding-bottom: var(--ekdp-space-3);\n  border-bottom: 1px solid var(--ekdp-line);\n}\n.ekdp-ac-page-heading { gap: 4px; min-width: 0; flex: 1 1 240px; }\n.ekdp-ac-page-title { margin: 0; font-size: 16px; font-weight: 600; color: var(--ekdp-text); }\n.ekdp-ac-page-subtitle { margin: 0; font-size: var(--ekdp-text-xs); line-height: 1.5; color: var(--ekdp-text-secondary); }\n.ekdp-ac-page-actions { display: inline-flex; align-items: center; gap: var(--ekdp-space-2); }\n.ekdp-ac-divider { height: 1px; background: var(--ekdp-line); border: 0; margin: var(--ekdp-space-1) 0; }\n.ekdp-ac-root {\n  container-type: inline-size; color: var(--ekdp-text); font-family: var(--ekdp-font-ui);\n  font-size: var(--ekdp-text-sm); line-height: 1.5; display: flex; flex-direction: column;\n  gap: var(--ekdp-space-3); width: 100%; box-sizing: border-box; outline: none;\n}\n.ekdp-ac-root *, .ekdp-ac-root *::before, .ekdp-ac-root *::after { box-sizing: border-box; }\n.ekdp-ac-section-head {\n  display: flex; align-items: center; justify-content: space-between; gap: var(--ekdp-space-2); flex-wrap: wrap;\n}\n.ekdp-ac-section-title { margin: 0; font-size: var(--ekdp-text-md); font-weight: 600; color: var(--ekdp-text); }\n.ekdp-ac-card { width: 100%; }\n.ekdp-ac-card .ekdp-kit-card-body { display: flex; flex-direction: column; gap: var(--ekdp-space-3); }\n.ekdp-ac-card .ekdp-kit-card-foot { justify-content: space-between; flex-wrap: wrap; }\n.ekdp-ac-card-head { gap: var(--ekdp-space-2); }\n.ekdp-ac-card-title-group { display: inline-flex; align-items: center; gap: var(--ekdp-space-2); min-width: 0; }\n.ekdp-ac-card-title { margin: 0; font-size: var(--ekdp-text-md); font-weight: 600; color: var(--ekdp-text); }\n.ekdp-ac-purpose { margin: 0; font-size: var(--ekdp-text-xs); line-height: 1.5; color: var(--ekdp-text-secondary); }\n.ekdp-ac-toolbar { gap: var(--ekdp-space-2); }\n.ekdp-ac-toolbar-label { font-size: var(--ekdp-text-xs); font-weight: 500; color: var(--ekdp-text-secondary); }\n.ekdp-ac-toolbar-actions { display: inline-flex; align-items: center; gap: var(--ekdp-space-1); }\n.ekdp-ac-pool-list { gap: 6px; }\n.ekdp-ac-pool-card {\n  position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px;\n  align-items: center; padding: 8px 10px; border: 1px solid var(--ekdp-line);\n  border-radius: var(--ekdp-radius-md); background: var(--ekdp-bg-secondary);\n  transition: border-color 120ms ease, background-color 120ms ease, opacity 120ms ease, box-shadow 120ms ease;\n}\n.ekdp-ac-pool-card:hover { border-color: var(--ekdp-border); }\n.ekdp-ac-pool-card:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }\n.ekdp-ac-pool-card.is-default { border-color: color-mix(in srgb, var(--ekdp-accent) 38%, var(--ekdp-line)); }\n.ekdp-ac-pool-card.is-dragging { opacity: 0.45; border-style: dashed; border-color: var(--ekdp-accent); }\n.ekdp-ac-pool-card.is-drop-before {\n  border-color: var(--ekdp-accent);\n  background: color-mix(in srgb, var(--ekdp-accent) 10%, var(--ekdp-bg-secondary));\n  box-shadow: 0 -2px 0 0 var(--ekdp-accent);\n}\n.ekdp-ac-pool-card.is-drop-after {\n  border-color: var(--ekdp-accent);\n  background: color-mix(in srgb, var(--ekdp-accent) 10%, var(--ekdp-bg-secondary));\n  box-shadow: 0 2px 0 0 var(--ekdp-accent);\n}\n.ekdp-ac-pool-handle { display: inline-flex; align-items: center; gap: 6px; flex: none; }\n.ekdp-ac-grip {\n  display: inline-grid; place-items: center; width: 18px; height: 24px; color: var(--ekdp-text-muted);\n  cursor: grab; user-select: none;\n}\n.ekdp-ac-pool-card:hover .ekdp-ac-grip { color: var(--ekdp-text-secondary); }\n.ekdp-ac-grip:active { cursor: grabbing; color: var(--ekdp-text); }\n.ekdp-ac-rank {\n  display: inline-grid; place-items: center; min-width: 22px; height: 22px; padding: 0 6px;\n  border: 1px solid var(--ekdp-line); border-radius: var(--ekdp-radius-sm); background: var(--ekdp-surface);\n  color: var(--ekdp-text); font-family: var(--ekdp-font-mono); font-size: 11px; font-weight: 600;\n  font-variant-numeric: tabular-nums;\n}\n.ekdp-ac-pool-card:first-child .ekdp-ac-rank {\n  border-color: color-mix(in srgb, var(--ekdp-accent) 45%, transparent);\n  background: color-mix(in srgb, var(--ekdp-accent) 14%, transparent); color: var(--ekdp-accent);\n}\n.ekdp-ac-pool-fields {\n  display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 8px; min-width: 0;\n  align-items: center;\n}\n.ekdp-ac-pool-model, .ekdp-ac-pool-desc { min-width: 0; width: 100%; }\n.ekdp-ac-pool-model .ekdp-kit-select { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ekdp-ac-pool-actions { display: inline-flex; align-items: center; gap: 4px; flex: none; }\n.ekdp-ac-default-btn { min-width: 58px; }\n.ekdp-ac-icon-btn {\n  display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0;\n  border: 1px solid transparent; border-radius: var(--ekdp-radius-sm); background: transparent;\n  color: var(--ekdp-text-secondary); cursor: pointer;\n  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;\n}\n.ekdp-ac-icon-btn:hover:not(:disabled) { background: var(--ekdp-hover); color: var(--ekdp-text); }\n.ekdp-ac-icon-btn:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }\n.ekdp-ac-icon-btn:disabled { opacity: 0.35; cursor: not-allowed; }\n.ekdp-ac-icon-btn.is-danger:hover:not(:disabled) {\n  background: color-mix(in srgb, var(--ekdp-danger) 14%, transparent); color: var(--ekdp-danger);\n}\n.ekdp-ac-number-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--ekdp-space-3); }\n.ekdp-ac-number-row { gap: var(--ekdp-space-2); }\n.ekdp-ac-number-input-wrap { display: inline-flex; align-items: center; gap: 6px; }\n.ekdp-ac-number-input { width: 108px !important; font-family: var(--ekdp-font-mono); font-variant-numeric: tabular-nums; }\n.ekdp-ac-unit { font-size: var(--ekdp-text-xs); color: var(--ekdp-text-secondary); white-space: nowrap; }\n.ekdp-ac-rule-head {\n  display: grid; grid-template-columns: 92px minmax(0, 1.3fr) 96px minmax(0, 1fr) 112px; gap: 8px;\n  padding: 0 0 6px; border-bottom: 1px solid var(--ekdp-line); font-size: 11px; font-weight: 500;\n  color: var(--ekdp-text-muted);\n}\n.ekdp-ac-rule-row {\n  display: grid; grid-template-columns: 92px minmax(0, 1.3fr) 96px minmax(0, 1fr) 112px;\n  grid-template-areas: "decision pattern scope reason remove"; gap: 8px; align-items: center; padding: 8px 0;\n  border-bottom: 1px solid var(--ekdp-line);\n}\n.ekdp-ac-rule-row:last-child { border-bottom: 0; }\n.ekdp-ac-rule-decision { grid-area: decision; }\n.ekdp-ac-rule-pattern { grid-area: pattern; }\n.ekdp-ac-rule-pattern .ekdp-kit-input { font-family: var(--ekdp-font-mono); }\n.ekdp-ac-rule-scope { grid-area: scope; }\n.ekdp-ac-rule-reason { grid-area: reason; }\n.ekdp-ac-rule-remove { grid-area: remove; justify-self: end; }\n.ekdp-ac-rule-meta { grid-column: 1 / -1; gap: var(--ekdp-space-2); }\n.ekdp-ac-rule-extra { font-size: 11px; color: var(--ekdp-text-muted); }\n.ekdp-ac-hint { margin: 0; font-size: var(--ekdp-text-xs); line-height: 1.5; color: var(--ekdp-text-muted); }\n.ekdp-ac-inline-link {\n  display: inline; padding: 0; border: 0; background: none; color: var(--ekdp-accent); font: inherit;\n  text-decoration: underline; text-underline-offset: 2px; cursor: pointer;\n}\n.ekdp-ac-inline-link:hover { opacity: 0.85; }\n.ekdp-ac-issue {\n  margin: 0; padding: 6px 9px; border-radius: var(--ekdp-radius-sm);\n  background: color-mix(in srgb, var(--ekdp-danger) 12%, transparent); color: var(--ekdp-danger);\n  font-size: var(--ekdp-text-xs); line-height: 1.45; width: 100%;\n}\n.ekdp-ac-banner {\n  display: flex; align-items: flex-start; justify-content: space-between; gap: var(--ekdp-space-2);\n  padding: 8px 10px; border: 1px solid var(--ekdp-line); border-radius: var(--ekdp-radius-md);\n  font-size: var(--ekdp-text-xs); line-height: 1.45;\n}\n.ekdp-ac-banner-copy { gap: 2px; min-width: 0; flex: 1 1 auto; }\n.ekdp-ac-banner-title { font-weight: 600; }\n.ekdp-ac-banner-actions { display: inline-flex; align-items: center; gap: 6px; flex: none; }\n.ekdp-ac-banner.is-error {\n  border-color: color-mix(in srgb, var(--ekdp-danger) 38%, transparent);\n  background: color-mix(in srgb, var(--ekdp-danger) 10%, transparent); color: var(--ekdp-danger);\n}\n.ekdp-ac-banner.is-warning {\n  border-color: color-mix(in srgb, var(--ekdp-warning) 42%, transparent);\n  background: color-mix(in srgb, var(--ekdp-warning) 11%, transparent); color: var(--ekdp-warning);\n}\n.ekdp-ac-banner.is-success {\n  border-color: color-mix(in srgb, var(--ekdp-success) 38%, transparent);\n  background: color-mix(in srgb, var(--ekdp-success) 10%, transparent); color: var(--ekdp-success);\n}\n.ekdp-ac-foot-bar { width: 100%; gap: var(--ekdp-space-2); }\n.ekdp-ac-foot-left { display: inline-flex; align-items: center; gap: var(--ekdp-space-2); }\n.ekdp-ac-foot-right { display: inline-flex; align-items: center; gap: var(--ekdp-space-2); }\n.ekdp-ac-status { font-size: var(--ekdp-text-xs); color: var(--ekdp-text-secondary); }\n.ekdp-ac-status.is-success { color: var(--ekdp-success); }\n.ekdp-ac-status.is-warning { color: var(--ekdp-warning); }\n.ekdp-ac-status.is-error { color: var(--ekdp-danger); }\n.ekdp-ac-empty-box .ekdp-kit-empty { padding: var(--ekdp-space-4) var(--ekdp-space-3); }\n.ekdp-ac-empty-box .ekdp-kit-empty-title { font-size: var(--ekdp-text-sm); }\n.ekdp-ac-invalid-input { border-color: var(--ekdp-danger) !important; }\n@container (max-width: 560px) {\n  .ekdp-ac-number-grid { grid-template-columns: minmax(0, 1fr); }\n  .ekdp-ac-pool-card { grid-template-columns: auto minmax(0, 1fr); align-items: start; }\n  .ekdp-ac-pool-fields { grid-template-columns: minmax(0, 1fr); gap: 6px; }\n  .ekdp-ac-pool-actions { grid-column: 1 / -1; justify-content: flex-end; padding-top: 2px; }\n  .ekdp-ac-rule-head { display: none; }\n  .ekdp-ac-rule-row {\n    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);\n    grid-template-areas: "decision scope"\n      "pattern pattern"\n      "reason remove";\n  }\n}\n@media (prefers-reduced-motion: reduce) {\n  .ekdp-ac-pool-card, .ekdp-ac-icon-btn { transition: none !important; }\n}\n\n:where(.ekdp-ac-root) [hidden] { display: none !important; }\n:where(.ekdp-ac-root) .ekdp-ac-rule-controls { grid-area: remove; display: flex; gap: 3px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }\n:where(.ekdp-ac-root) .ekdp-ac-rule-row.is-rule-match { outline: 1px solid var(--ekdp-accent); outline-offset: 2px; }\n:where(.ekdp-ac-root) .ekdp-ac-comparison { max-width: 100%; min-width: 0; }\n:where(.ekdp-ac-root) .ekdp-ac-comparison pre { margin: 4px 0 8px; max-height: 12rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }\n';
+var settings_default = '.ekdp-ac-page {\n  container-type: inline-size; color: var(--ekdp-text); font-family: var(--ekdp-font-ui);\n  font-size: var(--ekdp-text-sm); line-height: 1.5; display: flex; flex-direction: column;\n  gap: var(--ekdp-space-4); width: 100%; box-sizing: border-box;\n}\n.ekdp-ac-page *, .ekdp-ac-page *::before, .ekdp-ac-page *::after { box-sizing: border-box; }\n.ekdp-ac-page-header {\n  display: flex; align-items: flex-start; gap: var(--ekdp-space-3); padding-bottom: var(--ekdp-space-3);\n  border-bottom: 1px solid var(--ekdp-line);\n}\n.ekdp-ac-page-heading { gap: 4px; min-width: 0; flex: 1 1 240px; }\n.ekdp-ac-page-title { margin: 0; font-size: 16px; font-weight: 600; color: var(--ekdp-text); }\n.ekdp-ac-page-subtitle { margin: 0; font-size: var(--ekdp-text-xs); line-height: 1.5; color: var(--ekdp-text-secondary); }\n.ekdp-ac-page-actions { display: inline-flex; align-items: center; gap: var(--ekdp-space-2); }\n.ekdp-ac-divider { height: 1px; background: var(--ekdp-line); border: 0; margin: var(--ekdp-space-1) 0; }\n.ekdp-ac-root {\n  container-type: inline-size; color: var(--ekdp-text); font-family: var(--ekdp-font-ui);\n  font-size: var(--ekdp-text-sm); line-height: 1.5; display: flex; flex-direction: column;\n  gap: var(--ekdp-space-3); width: 100%; box-sizing: border-box; outline: none;\n}\n.ekdp-ac-root *, .ekdp-ac-root *::before, .ekdp-ac-root *::after { box-sizing: border-box; }\n.ekdp-ac-section-head {\n  display: flex; align-items: center; justify-content: space-between; gap: var(--ekdp-space-2); flex-wrap: wrap;\n}\n.ekdp-ac-section-title { margin: 0; font-size: var(--ekdp-text-md); font-weight: 600; color: var(--ekdp-text); }\n.ekdp-ac-root .ekdp-ac-card { width: 100%; border: 0; border-radius: var(--radius-xl, 16px); box-shadow: none; }\n.ekdp-ac-card .ekdp-kit-card-body { display: flex; flex-direction: column; gap: var(--ekdp-space-3); }\n.ekdp-ac-card .ekdp-kit-card-foot { justify-content: space-between; flex-wrap: wrap; }\n.ekdp-ac-card-head { gap: var(--ekdp-space-2); }\n.ekdp-ac-card-title-group { display: inline-flex; align-items: center; gap: var(--ekdp-space-2); min-width: 0; }\n.ekdp-ac-card-title { margin: 0; font-size: var(--ekdp-text-md); font-weight: 600; color: var(--ekdp-text); }\n.ekdp-ac-purpose { margin: 0; font-size: var(--ekdp-text-xs); line-height: 1.5; color: var(--ekdp-text-secondary); }\n.ekdp-ac-toolbar { gap: var(--ekdp-space-2); }\n.ekdp-ac-toolbar-label { font-size: var(--ekdp-text-xs); font-weight: 500; color: var(--ekdp-text-secondary); }\n.ekdp-ac-toolbar-actions { display: inline-flex; align-items: center; gap: var(--ekdp-space-1); }\n.ekdp-ac-pool-list { gap: 6px; }\n.ekdp-ac-pool-card {\n  position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px;\n  align-items: center; padding: 8px 10px; border: 1px solid var(--ekdp-line);\n  border-radius: var(--ekdp-radius-md); background: var(--ekdp-bg-secondary);\n  transition: border-color 120ms ease, background-color 120ms ease, opacity 120ms ease, box-shadow 120ms ease;\n}\n.ekdp-ac-pool-card:hover { border-color: var(--ekdp-border); }\n.ekdp-ac-pool-card:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }\n.ekdp-ac-pool-card.is-default { border-color: color-mix(in srgb, var(--ekdp-accent) 38%, var(--ekdp-line)); }\n.ekdp-ac-pool-card.is-dragging { opacity: 0.45; border-style: dashed; border-color: var(--ekdp-accent); }\n.ekdp-ac-pool-card.is-drop-before {\n  border-color: var(--ekdp-accent);\n  background: color-mix(in srgb, var(--ekdp-accent) 10%, var(--ekdp-bg-secondary));\n  box-shadow: 0 -2px 0 0 var(--ekdp-accent);\n}\n.ekdp-ac-pool-card.is-drop-after {\n  border-color: var(--ekdp-accent);\n  background: color-mix(in srgb, var(--ekdp-accent) 10%, var(--ekdp-bg-secondary));\n  box-shadow: 0 2px 0 0 var(--ekdp-accent);\n}\n.ekdp-ac-pool-handle { display: inline-flex; align-items: center; gap: 6px; flex: none; }\n.ekdp-ac-grip {\n  display: inline-grid; place-items: center; width: 18px; height: 24px; color: var(--ekdp-text-muted);\n  cursor: grab; user-select: none;\n}\n.ekdp-ac-pool-card:hover .ekdp-ac-grip { color: var(--ekdp-text-secondary); }\n.ekdp-ac-grip:active { cursor: grabbing; color: var(--ekdp-text); }\n.ekdp-ac-rank {\n  display: inline-grid; place-items: center; min-width: 22px; height: 22px; padding: 0 6px;\n  border: 1px solid var(--ekdp-line); border-radius: var(--ekdp-radius-sm); background: var(--ekdp-surface);\n  color: var(--ekdp-text); font-family: var(--ekdp-font-mono); font-size: 11px; font-weight: 600;\n  font-variant-numeric: tabular-nums;\n}\n.ekdp-ac-pool-card:first-child .ekdp-ac-rank {\n  border-color: color-mix(in srgb, var(--ekdp-accent) 45%, transparent);\n  background: color-mix(in srgb, var(--ekdp-accent) 14%, transparent); color: var(--ekdp-accent);\n}\n.ekdp-ac-pool-fields {\n  display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 8px; min-width: 0;\n  align-items: center;\n}\n.ekdp-ac-pool-model, .ekdp-ac-pool-desc { min-width: 0; width: 100%; }\n.ekdp-ac-pool-model .ekdp-kit-select { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ekdp-ac-pool-actions { display: inline-flex; align-items: center; gap: 4px; flex: none; }\n.ekdp-ac-default-btn { min-width: 58px; }\n.ekdp-ac-icon-btn {\n  display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0;\n  border: 1px solid transparent; border-radius: var(--ekdp-radius-sm); background: transparent;\n  color: var(--ekdp-text-secondary); cursor: pointer;\n  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;\n}\n.ekdp-ac-icon-btn:hover:not(:disabled) { background: var(--ekdp-hover); color: var(--ekdp-text); }\n.ekdp-ac-icon-btn:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }\n.ekdp-ac-icon-btn:disabled { opacity: 0.35; cursor: not-allowed; }\n.ekdp-ac-icon-btn.is-danger:hover:not(:disabled) {\n  background: color-mix(in srgb, var(--ekdp-danger) 14%, transparent); color: var(--ekdp-danger);\n}\n.ekdp-ac-number-grid { display: flex; flex-direction: column; background: var(--ekdp-surface); border-radius: var(--radius-xl, 16px); }\n.ekdp-ac-number-grid .ekdp-ac-card { background: transparent; border-radius: 0; }\n.ekdp-ac-number-grid .ekdp-ac-card + .ekdp-ac-card { border-top: 1px solid var(--ekdp-line); }\n.ekdp-ac-number-grid .ekdp-kit-card-body > div { display: grid; align-items: center; gap: 4px 16px; }\n.ekdp-ac-number-grid .ekdp-ac-status:empty { display: none; }\n@container (min-width: 561px) {\n  .ekdp-ac-number-grid .ekdp-kit-card-body > div { grid-template-columns: minmax(0, 1fr) auto; }\n  .ekdp-ac-number-grid .ekdp-ac-number-row { grid-column: 2; grid-row: 1 / 3; }\n  .ekdp-ac-number-grid :is(.ekdp-ac-status,.ekdp-ac-issue) { grid-column: 1 / -1; }\n}\n.ekdp-ac-number-row { gap: var(--ekdp-space-2); }\n.ekdp-ac-number-input-wrap { display: inline-flex; align-items: center; gap: 6px; }\n.ekdp-ac-number-input { width: 108px !important; font-family: var(--ekdp-font-mono); font-variant-numeric: tabular-nums; }\n.ekdp-ac-unit { font-size: var(--ekdp-text-xs); color: var(--ekdp-text-secondary); white-space: nowrap; }\n.ekdp-ac-rule-head {\n  display: grid; grid-template-columns: 92px minmax(0, 1.3fr) 96px minmax(0, 1fr) 112px; gap: 8px;\n  padding: 0 0 6px; border-bottom: 1px solid var(--ekdp-line); font-size: 11px; font-weight: 500;\n  color: var(--ekdp-text-muted);\n}\n.ekdp-ac-rule-row {\n  display: grid; grid-template-columns: 92px minmax(0, 1.3fr) 96px minmax(0, 1fr) 112px;\n  grid-template-areas: "decision pattern scope reason remove"; gap: 8px; align-items: center; padding: 8px 0;\n  border-bottom: 1px solid var(--ekdp-line);\n}\n.ekdp-ac-rule-row:last-child { border-bottom: 0; }\n.ekdp-ac-rule-decision { grid-area: decision; }\n.ekdp-ac-rule-pattern { grid-area: pattern; }\n.ekdp-ac-rule-pattern .ekdp-kit-input { font-family: var(--ekdp-font-mono); }\n.ekdp-ac-rule-scope { grid-area: scope; }\n.ekdp-ac-rule-reason { grid-area: reason; }\n.ekdp-ac-rule-remove { grid-area: remove; justify-self: end; }\n.ekdp-ac-rule-meta { grid-column: 1 / -1; gap: var(--ekdp-space-2); }\n.ekdp-ac-rule-extra { font-size: 11px; color: var(--ekdp-text-muted); }\n.ekdp-ac-hint { margin: 0; font-size: var(--ekdp-text-xs); line-height: 1.5; color: var(--ekdp-text-muted); }\n.ekdp-ac-inline-link {\n  display: inline; padding: 0; border: 0; background: none; color: var(--ekdp-accent); font: inherit;\n  text-decoration: underline; text-underline-offset: 2px; cursor: pointer;\n}\n.ekdp-ac-inline-link:hover { opacity: 0.85; }\n.ekdp-ac-issue {\n  margin: 0; padding: 6px 9px; border-radius: var(--ekdp-radius-sm);\n  background: color-mix(in srgb, var(--ekdp-danger) 12%, transparent); color: var(--ekdp-danger);\n  font-size: var(--ekdp-text-xs); line-height: 1.45; width: 100%;\n}\n.ekdp-ac-banner {\n  display: flex; align-items: flex-start; justify-content: space-between; gap: var(--ekdp-space-2);\n  padding: 8px 10px; border: 1px solid var(--ekdp-line); border-radius: var(--ekdp-radius-md);\n  font-size: var(--ekdp-text-xs); line-height: 1.45;\n}\n.ekdp-ac-banner-copy { gap: 2px; min-width: 0; flex: 1 1 auto; }\n.ekdp-ac-banner-title { font-weight: 600; }\n.ekdp-ac-banner-actions { display: inline-flex; align-items: center; gap: 6px; flex: none; }\n.ekdp-ac-banner.is-error {\n  border-color: color-mix(in srgb, var(--ekdp-danger) 38%, transparent);\n  background: color-mix(in srgb, var(--ekdp-danger) 10%, transparent); color: var(--ekdp-danger);\n}\n.ekdp-ac-banner.is-warning {\n  border-color: color-mix(in srgb, var(--ekdp-warning) 42%, transparent);\n  background: color-mix(in srgb, var(--ekdp-warning) 11%, transparent); color: var(--ekdp-warning);\n}\n.ekdp-ac-banner.is-success {\n  border-color: color-mix(in srgb, var(--ekdp-success) 38%, transparent);\n  background: color-mix(in srgb, var(--ekdp-success) 10%, transparent); color: var(--ekdp-success);\n}\n.ekdp-ac-foot-bar { width: 100%; gap: var(--ekdp-space-2); }\n.ekdp-ac-foot-left { display: inline-flex; align-items: center; gap: var(--ekdp-space-2); }\n.ekdp-ac-foot-right { display: inline-flex; align-items: center; gap: var(--ekdp-space-2); }\n.ekdp-ac-status { font-size: var(--ekdp-text-xs); color: var(--ekdp-text-secondary); }\n.ekdp-ac-status.is-success { color: var(--ekdp-success); }\n.ekdp-ac-status.is-warning { color: var(--ekdp-warning); }\n.ekdp-ac-status.is-error { color: var(--ekdp-danger); }\n.ekdp-ac-empty-box .ekdp-kit-empty { padding: var(--ekdp-space-4) var(--ekdp-space-3); }\n.ekdp-ac-empty-box .ekdp-kit-empty-title { font-size: var(--ekdp-text-sm); }\n.ekdp-ac-invalid-input { border-color: var(--ekdp-danger) !important; }\n@container (max-width: 560px) {\n  .ekdp-ac-pool-card { grid-template-columns: auto minmax(0, 1fr); align-items: start; }\n  .ekdp-ac-pool-fields { grid-template-columns: minmax(0, 1fr); gap: 6px; }\n  .ekdp-ac-pool-actions { grid-column: 1 / -1; justify-content: flex-end; padding-top: 2px; }\n  .ekdp-ac-rule-head { display: none; }\n  .ekdp-ac-rule-row {\n    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);\n    grid-template-areas: "decision scope"\n      "pattern pattern"\n      "reason remove";\n  }\n}\n@media (prefers-reduced-motion: reduce) {\n  .ekdp-ac-pool-card, .ekdp-ac-icon-btn { transition: none !important; }\n}\n\n:where(.ekdp-ac-root) [hidden] { display: none !important; }\n:where(.ekdp-ac-root) .ekdp-ac-rule-controls { grid-area: remove; display: flex; gap: 3px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }\n:where(.ekdp-ac-root) .ekdp-ac-rule-row.is-rule-match { outline: 1px solid var(--ekdp-accent); outline-offset: 2px; }\n:where(.ekdp-ac-root) .ekdp-ac-comparison { max-width: 100%; min-width: 0; }\n:where(.ekdp-ac-root) .ekdp-ac-comparison pre { margin: 4px 0 8px; max-height: 12rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }\n';
 
 // plugins/agent-config-src/src/ui/shared.js
 var STYLE_ATTR = "data-ekdp-ac-styles";
@@ -481,6 +481,59 @@ function conflictBanner({ refresh, latest, draft, retry, canRetry }) {
 // plugins/agent-config-src/src/ui/pool-section.js
 var STEPS_MIN = 1;
 var STEPS_MAX = 5e3;
+function readTimeoutValue(raw, snap) {
+  const data = raw && typeof raw === "object" ? raw : null;
+  if (data) {
+    const ms = readTimeoutMs(data);
+    if (typeof ms === "number" && Number.isFinite(ms)) return { kind: "ms", value: ms };
+    if (Object.prototype.hasOwnProperty.call(data, "timeoutMs")) {
+      const value = data.timeoutMs;
+      if (value === null || value === void 0 || value === "") return { kind: "unset" };
+      if (typeof value === "number") return Number.isFinite(value) ? { kind: "raw", value } : { kind: "invalid" };
+      return { kind: "invalid" };
+    }
+  }
+  if (snap?.timeoutText) {
+    const parsed = parseTimeout(snap.timeoutText);
+    if (!parsed.error && typeof parsed.value === "number" && Number.isFinite(parsed.value)) {
+      return { kind: "ms", value: parsed.value };
+    }
+    return { kind: "invalid" };
+  }
+  return { kind: "unset" };
+}
+function readStepsValue(raw, snap) {
+  const data = raw && typeof raw === "object" ? raw : null;
+  if (data && Object.prototype.hasOwnProperty.call(data, "maxStepsPerTurn")) {
+    const value = data.maxStepsPerTurn;
+    if (value === null || value === void 0 || value === "") return { kind: "unset" };
+    if (typeof value === "number") return Number.isFinite(value) ? { kind: "num", value } : { kind: "invalid" };
+    if (typeof value === "string") {
+      const trimmed = value.trim();
+      if (!trimmed) return { kind: "unset" };
+      const num = Number(trimmed);
+      return Number.isFinite(num) ? { kind: "num", value: num } : { kind: "invalid" };
+    }
+    return { kind: "invalid" };
+  }
+  if (snap?.stepsText) {
+    const num = parseIntInRange(snap.stepsText, STEPS_MIN, STEPS_MAX);
+    return num !== null ? { kind: "num", value: num } : { kind: "invalid" };
+  }
+  return { kind: "unset" };
+}
+function readLimitValues(raw, snap) {
+  return {
+    timeout: readTimeoutValue(raw, snap),
+    steps: readStepsValue(raw, snap)
+  };
+}
+function sameLimitValue(a, b) {
+  if (!a || !b || a.kind !== b.kind) return false;
+  if (a.kind === "unset") return true;
+  if (a.kind === "invalid") return false;
+  return a.value === b.value;
+}
 function mountRuntimeLimitsSection(ctx, hostEl, options = {}) {
   const doc = hostEl.ownerDocument || document;
   const kit = ctx.ui.kit;
@@ -503,12 +556,17 @@ function mountRuntimeLimitsSection(ctx, hostEl, options = {}) {
     loaded: false,
     loadError: null,
     remote: null,
+    remoteValues: { timeout: null, steps: null },
+    savedRevision: {},
     baseRevision: {},
+    baseValue: {},
     refreshing: false,
     timeoutSaved: "",
+    timeoutSavedValue: null,
     timeoutText: "",
     timeoutDirty: false,
     stepsSaved: "",
+    stepsSavedValue: null,
     stepsText: "",
     stepsDirty: false,
     saving: null,
@@ -527,26 +585,40 @@ function mountRuntimeLimitsSection(ctx, hostEl, options = {}) {
   };
   const hasDraft = () => state.timeoutDirty || state.stepsDirty;
   function updateDraft(key, dirty) {
-    if (dirty && !state[`${key}Dirty`]) state.baseRevision[key] = state.remote?.revision;
-    if (!dirty) delete state.baseRevision[key];
+    if (dirty && !state[`${key}Dirty`]) {
+      state.baseRevision[key] = state.savedRevision[key] ?? state.remote?.revision;
+      state.baseValue[key] = state[`${key}SavedValue`];
+    }
+    if (!dirty) {
+      delete state.baseRevision[key];
+      delete state.baseValue[key];
+    }
     state[`${key}Dirty`] = dirty;
     state[`${key}Notice`] = null;
   }
   function applyPoolSnapshot(raw, { preserveTimeoutDraft = false, preserveStepsDraft = false } = {}) {
     const snap = normalizePoolResponse(raw);
+    const values = readLimitValues(raw, snap);
     state.remote = snap;
+    state.remoteValues = values;
     state.loaded = true;
     state.loadError = null;
     if (!preserveTimeoutDraft) {
       state.timeoutSaved = snap.timeoutText;
+      state.timeoutSavedValue = values.timeout;
+      state.savedRevision.timeout = snap.revision;
       state.timeoutText = snap.timeoutText;
       delete state.baseRevision.timeout;
+      delete state.baseValue.timeout;
       state.timeoutDirty = false;
     }
     if (!preserveStepsDraft) {
       state.stepsSaved = snap.stepsText;
+      state.stepsSavedValue = values.steps;
+      state.savedRevision.steps = snap.revision;
       state.stepsText = snap.stepsText;
       delete state.baseRevision.steps;
+      delete state.baseValue.steps;
       state.stepsDirty = false;
     }
     return snap;
@@ -561,9 +633,10 @@ function mountRuntimeLimitsSection(ctx, hostEl, options = {}) {
       const raw = await ctx.core.request("agents.pool.get", void 0, { signal });
       if (disposed || !isCurrent()) return;
       const preserve = !discard;
+      const skipRender = silent && hasDraft();
       applyPoolSnapshot(raw, {
-        preserveTimeoutDraft: preserve && state.timeoutDirty,
-        preserveStepsDraft: preserve && state.stepsDirty
+        preserveTimeoutDraft: preserve && (state.timeoutDirty || skipRender),
+        preserveStepsDraft: preserve && (state.stepsDirty || skipRender)
       });
       if (discard) state.banner = null;
     } catch (err) {
@@ -644,7 +717,9 @@ function mountRuntimeLimitsSection(ctx, hostEl, options = {}) {
     state[`${key}Notice`] = null;
     render();
     try {
-      let sentRevision = forceRevision ?? state.baseRevision[key] ?? state.remote?.revision;
+      let sentRevision = forceRevision ?? state.baseRevision[key] ?? state.savedRevision[key] ?? state.remote?.revision;
+      const editStartValue = state.baseValue[key];
+      const canCompareRetry = forceRevision == null && Boolean(editStartValue);
       for (let attempt = 0; attempt < 2; attempt += 1) {
         try {
           const response = await ctx.core.request("agents.pool.set", {
@@ -657,8 +732,11 @@ function mountRuntimeLimitsSection(ctx, hostEl, options = {}) {
             preserveStepsDraft: key !== "steps" && state.stepsDirty
           });
           if (snapshot.revision) {
-            if (key !== "timeout" && state.timeoutDirty && state.baseRevision.timeout === sentRevision) state.baseRevision.timeout = snapshot.revision;
-            if (key !== "steps" && state.stepsDirty && state.baseRevision.steps === sentRevision) state.baseRevision.steps = snapshot.revision;
+            const otherKey = key === "timeout" ? "steps" : "timeout";
+            if (state[`${otherKey}Dirty`] && state.baseRevision[otherKey] === sentRevision && state.baseValue[otherKey] && sameLimitValue(state.baseValue[otherKey], state.remoteValues[otherKey])) {
+              state.baseRevision[otherKey] = snapshot.revision;
+              state.savedRevision[otherKey] = snapshot.revision;
+            }
           }
           notifyChange("pool", panelId);
           if (!snapshot.readbackMatched) {
@@ -675,16 +753,23 @@ function mountRuntimeLimitsSection(ctx, hostEl, options = {}) {
           return;
         } catch (err) {
           if (disposed) return;
-          if (attempt === 0 && isConflictError(err)) {
-            const raw = await ctx.core.request("agents.pool.get");
+          if (attempt === 0 && isConflictError(err) && canCompareRetry) {
+            let raw;
+            try {
+              raw = await ctx.core.request("agents.pool.get");
+            } catch {
+              handleSaveError(key, err);
+              return;
+            }
             if (disposed) return;
             const latest = applyPoolSnapshot(raw, {
               preserveTimeoutDraft: key === "timeout" || state.timeoutDirty,
               preserveStepsDraft: key === "steps" || state.stepsDirty
             });
-            if (latest.revision && latest.revision !== sentRevision) {
+            if (latest.revision && latest.revision !== sentRevision && sameLimitValue(editStartValue, state.remoteValues[key])) {
               sentRevision = latest.revision;
               state.baseRevision[key] = latest.revision;
+              state.savedRevision[key] = latest.revision;
               continue;
             }
           }
@@ -1097,7 +1182,7 @@ function mountPermissionsSection(ctx, hostEl, options = {}) {
       if (!snap.readbackMatched) {
         state.banner = {
           tone: "warning",
-          title: "读回校验不一致",
+          title: "未能确认已保存",
           message: READBACK_MISMATCH_MESSAGE,
           actionLabel: "重新读取",
           onAction: () => void refreshAll()
@@ -1105,7 +1190,7 @@ function mountPermissionsSection(ctx, hostEl, options = {}) {
       } else {
         state.guardNotice = {
           tone: "success",
-          text: snap.dangerousCommandGuard ? "危险命令防护已开启并读回核对，下一次权限判定立即生效。" : "危险命令防护已关闭并读回核对，下一次权限判定立即生效。"
+          text: snap.dangerousCommandGuard ? "已保存，危险命令防护已开启，下次操作生效。" : "已保存，危险命令防护已关闭，下次操作生效。"
         };
       }
     } catch (err) {
@@ -1139,7 +1224,7 @@ function mountPermissionsSection(ctx, hostEl, options = {}) {
       if (!snap.readbackMatched) {
         state.banner = {
           tone: "warning",
-          title: "读回校验不一致",
+          title: "未能确认已保存",
           message: READBACK_MISMATCH_MESSAGE,
           actionLabel: "重新读取",
           onAction: () => void refreshAll()
@@ -1147,7 +1232,7 @@ function mountPermissionsSection(ctx, hostEl, options = {}) {
       } else {
         state.rulesNotice = {
           tone: "success",
-          text: `已保存 ${serialized.length} 条权限规则并读回核对，下一次权限判定立即生效。`
+          text: `已保存 ${serialized.length} 条规则，下次操作生效。`
         };
       }
     } catch (err) {
@@ -1330,7 +1415,7 @@ function mountPermissionsSection(ctx, hostEl, options = {}) {
         issueEl.hidden = !initialIssue;
         issueEl.textContent = initialIssue || "";
         if (extraKeys.length > 0) {
-          const extraNote = createNode(doc, "span", "ekdp-ac-rule-extra", `保留扩展字段：${extraKeys.join("、")}`);
+          const extraNote = createNode(doc, "span", "ekdp-ac-rule-extra", `已保留其他字段 ${extraKeys.join("、")}`);
           meta.append(extraNote);
         }
         meta.append(issueEl);
@@ -1444,9 +1529,9 @@ function mountPermissionsSection(ctx, hostEl, options = {}) {
     function updateSimulation() {
       const match = simulateRules(state.rules, state.simulation);
       for (const [index, row] of ruleRows.entries()) row.classList.toggle("is-rule-match", match?.index === index);
-      if (!match) simulationResult.textContent = "只模拟列表中的规则。未命中时由宿主权限流程决定。";
-      else if (match.error) simulationResult.textContent = `第 ${match.error.position + 1} 个字符：${match.error.message}`;
-      else if (match.index < 0) simulationResult.textContent = "未命中，交由宿主权限流程。";
+      if (!match) simulationResult.textContent = "仅按当前列表试算，未命中时按默认处理。";
+      else if (match.error) simulationResult.textContent = `第 ${match.error.position + 1} 个字符，${match.error.message}`;
+      else if (match.index < 0) simulationResult.textContent = "未命中，按默认处理。";
       else simulationResult.textContent = `命中第 ${match.index + 1} 条 · ${{ allow: "放行", ask: "确认", deny: "拦截" }[match.decision] ?? match.decision}`;
     }
     const simulationInput = kit.createInput({

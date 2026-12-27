@@ -20,10 +20,6 @@ export function renderMainArea(element, { ctx, state, notify, listeners, card, r
       el(doc, "div", { class: "sched-head-main" }, [
         el(doc, "div", { class: "sched-head-title-row" }, [
           el(doc, "h2", { class: "sched-title", text: "定时任务" }),
-          el(doc, "span", {
-            class: `sched-pill ${state.kapConnected ? "ok" : "warn"}`,
-            text: state.kapConnected ? "KAP 已连接" : "KAP 未连接",
-          }),
         ]),
         el(doc, "p", {
           class: "sched-subtitle",
@@ -57,7 +53,7 @@ export function renderMainArea(element, { ctx, state, notify, listeners, card, r
         onClick: () => { state.activeTab = "tasks"; draw(); },
       }, [
         "任务",
-        el(doc, "span", { class: "sched-badge", text: String(state.tasks.length) }),
+        state.loading ? null : el(doc, "span", { class: "sched-badge", text: String(state.tasks.length) }),
       ]),
       el(doc, "button", {
         type: "button",
@@ -72,13 +68,13 @@ export function renderMainArea(element, { ctx, state, notify, listeners, card, r
     ]);
 
     const banners = [];
-    if (!state.kapConnected) {
+    if (!state.loading && state.kapConnected === false) {
       banners.push(el(doc, "div", {
         class: "sched-banner warn",
-        text: "官方客户端当前未连接。定时任务会在恢复连接后，按每个任务的「错过的运行」设置自动补跑一次或跳过。",
+        text: "请打开官方客户端并保持登录。恢复连接后，任务会按「错过的运行」设置补跑一次或跳过。",
       }));
     }
-    if (state.autoAttach && state.autoAttach.available !== false && !state.autoAttach.enabled) {
+    if (!state.loading && state.tasks.some(task => task.enabled === true) && state.autoAttach && state.autoAttach.available !== false && !state.autoAttach.enabled) {
       banners.push(el(doc, "div", { class: "sched-banner warn", "data-ekd-autoattach-banner": "true" }, [
         el(doc, "div", { class: "sched-banner-row" }, [
           el(doc, "span", {
@@ -168,6 +164,7 @@ export function renderMainArea(element, { ctx, state, notify, listeners, card, r
         el(doc, "label", { class: "sched-check" }, [
           el(doc, "input", {
             type: "checkbox",
+            role: "switch", class: "ekdp-p-switch",
             checked: Boolean(state.prefs?.autoMarkRead),
             onChange: async e => {
               try {

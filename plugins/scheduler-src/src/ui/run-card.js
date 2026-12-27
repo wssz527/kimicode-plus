@@ -1,6 +1,13 @@
 import { RUN_STATUS_LABELS, FAILURE_KIND_LABELS, TRIGGER_LABELS } from '../model/schedule-rule.js';
 import { el, formatDateTime } from './dom.js';
 
+const openingRunsByState = new WeakMap();
+const getOpeningRuns = state => openingRunsByState.get(state) || openingRunsByState.set(state, new Set()).get(state);
+const formatErr = err => (err instanceof Error ? err.message : typeof err === "string" ? err : typeof err?.message === "string" ? err.message : "").trim();
+const getFailure = res => res === false ? "返回失败" : res && typeof res === "object" && (res.ok === false || res.success === false || res.error) ? (formatErr(res.error) || formatErr(res) || "返回失败") : "";
+const openErr = (err, unread) => `无法打开会话${err ? `（${err}）` : ""}${unread ? "，已保留未读状态" : ""}，请查看运行记录。`;
+const markReadErr = err => `会话已打开，但标记已读失败${err ? `（${err}）` : ""}，未读状态可能尚未更新，请查看运行记录。`;
+
 export function renderRunCard(doc, run, { ctx, state, refreshAll, notify, closeMainArea }) {
   const statusLabel = RUN_STATUS_LABELS[run.status] || run.status;
   let pillClass = "sched-pill";
@@ -41,24 +48,47 @@ export function renderRunCard(doc, run, { ctx, state, refreshAll, notify, closeM
     meta.push(el(doc, "div", { class: "sched-meta-warn", text: "等待人工批准：请点击「打开会话」前往处理。" }));
   }
 
+  const openingRuns = getOpeningRuns(state);
   const actions = [];
   if (run.sessionId) {
     actions.push(el(doc, "button", {
       type: "button",
       class: "sched-btn primary",
       text: "打开会话",
-      onClick: async () => {
+      disabled: openingRuns.has(run.id),
+      onClick: async (event) => {
+        if (openingRuns.has(run.id)) return;
+        openingRuns.add(run.id);
+        const btn = event?.currentTarget;
+        if (btn) btn.disabled = true;
+        let errorText = "";
+        let opened = false;
         try {
-          if (run.unread) {
-            await ctx.core.request("schedule.markRead", { id: run.id, read: true, archive: false });
+          if (typeof ctx?.sessions?.open !== "function") errorText = openErr("打开功能不可用", run.unread);
+          else {
+            const fail = getFailure(await ctx.sessions.open(run.sessionId));
+            if (fail) errorText = openErr(fail, run.unread);
+            else opened = true;
           }
-          closeMainArea();
-          await ctx.sessions?.open(run.sessionId);
-          await refreshAll();
+          if (opened && run.unread) {
+            try {
+              const fail = getFailure(await ctx.core.request("schedule.markRead", { id: run.id, read: true, archive: false }));
+              if (fail) errorText = markReadErr(fail);
+            } catch (error) {
+              errorText = markReadErr(formatErr(error));
+            }
+          }
+          if (opened && !errorText) {
+            closeMainArea();
+            await refreshAll();
+          }
         } catch (error) {
-          state.error = error instanceof Error ? error.message : String(error);
-          notify();
+          errorText = opened ? (formatErr(error) || String(error)) : openErr(formatErr(error), run.unread);
+        } finally {
+          openingRuns.delete(run.id);
+          if (btn) btn.disabled = false;
         }
+        if (errorText) { state.error = errorText; notify(); }
       },
     }));
   }

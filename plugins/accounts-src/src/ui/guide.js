@@ -48,15 +48,15 @@ function buildSwitchFlow(doc) {
   wrap.append(
     createFlowNode(doc, {
       tag: "步骤 1",
-      title: "系统钥匙串托管多个账号 + 多窗口额度核对",
-      desc: "通过 macOS Keychain / Windows DPAPI 加密保存多个账号的凭据。可对比各账号的 5 小时额度、月额度与按量钱包状态。",
+      title: "保存多个账号并查看额度",
+      desc: "按账号查看 5 小时额度、月额度和按量钱包，以各账号实际提供的信息为准。",
       tone: "info",
     }),
-    createFlowConnector(doc, "手动点击直切，或业务回合遇 429 撞限"),
+    createFlowConnector(doc, "点击切换，或按设置接力"),
     createFlowNode(doc, {
       tag: "步骤 2",
-      title: "服务端候选排序 + 跨会话忙碌预检",
-      desc: "核心按失败关闭原则筛除不可用账号并推荐最佳候补，同时扫描所有会话运行状态与待处理审批。",
+      title: "后台检查当前会话状态",
+      desc: "点击切换后自动核对账号和运行中的会话，优先选出可用账号。",
       tone: "neutral",
     }),
   );
@@ -65,31 +65,31 @@ function buildSwitchFlow(doc) {
   branches.append(
     createFlowNode(doc, {
       tag: "全部空闲",
-      title: "零中断原子直切",
-      desc: "先备份原凭据再原子写入新号，不退出客户端，现有全部对话完整保留。",
+      title: "空闲无影响时直接切换",
+      desc: "确认全部空闲且无影响后直接完成切换，无需再次确认，现有对话完整保留。",
       tone: "success",
     }),
     createFlowNode(doc, {
       tag: "有会话运行中",
-      title: "默认排队 / 二次确认直切",
-      desc: "主操作为「排队等空闲后自动切」；急需切号可经绑定会话周期的二次确认立即切号，状态变化由 409 自动拦截重检。",
+      title: "忙碌或有影响时再确认",
+      desc: "可选择空闲后自动切换，或确认后立即切换。状态变化时会自动重新核对。",
       tone: "info",
     }),
     createFlowNode(doc, {
       tag: "全部暂不可用",
-      title: "提示最早恢复等待目标",
-      desc: "给出最早窗口重置的账号与预计恢复时刻，不盲切也不空耗额度。",
+      title: "提示最早恢复的账号",
+      desc: "展示最快恢复额度的账号和预计时间，避免盲目切换。",
       tone: "warning",
     }),
   );
 
   wrap.append(
     branches,
-    createFlowConnector(doc, "切号原子提交成功"),
+    createFlowConnector(doc, "切换完成"),
     createFlowNode(doc, {
       tag: "步骤 3",
-      title: "保留全部对话 + 单回合授权续跑",
-      desc: "新账号立即接管后续请求；若由 429 撞限触发，可按用户授权只续跑当前单个失败业务回合。",
+      title: "保留全部对话并继续任务",
+      desc: "新账号立即接管后续请求，因限额中断的任务可在确认后继续执行。",
       tone: "success",
     }),
   );
@@ -104,22 +104,22 @@ function buildKeepAliveLinkFlow(doc) {
   wrap.append(
     createFlowNode(doc, {
       tag: "协同 1",
-      title: "切号瞬间自动清理原账号保活，保留常驻标记",
-      desc: "切换完成后自动清空原账号的保活任务与临时免确认通行证，防止跨账号串状态；你给重要会话打的「常驻标记」会保留，方便新号继续接管。",
+      title: "切换后清理旧保活，保留常驻标记",
+      desc: "切换后自动清理原账号的保活任务，避免串号，已标记常驻的会话会继续保留。",
       tone: "info",
     }),
-    createFlowConnector(doc, "主任务遇到 429 限流暂停时"),
+    createFlowConnector(doc, "任务遇到限额暂停时"),
     createFlowNode(doc, {
       tag: "协同 2",
-      title: "额度刷新优先续跑原任务，或直接切备用号",
-      desc: "单账号等待额度刷新时，核心会自动暂停保活让路并优先续跑原任务；配置了多个账号时可直接一键切备用号接着跑当前失败回合。",
+      title: "优先继续原任务，或切换备用号",
+      desc: "单账号等待恢复时会自动暂停保活让路；有多个账号时可直接切换备用号继续任务。",
       tone: "neutral",
     }),
-    createFlowConnector(doc, "在新账号上需要短离 1–8 小时"),
+    createFlowConnector(doc, "短时间离开 1–8 小时"),
     createFlowNode(doc, {
       tag: "协同 3",
-      title: "右侧面板「缓存保活」滚轮一键保活或标记常驻",
-      desc: "切到新号后可在右侧「缓存保活」面板用 1–8 小时滚轮开启单次或常驻保活（L5 自动折叠），并可按需开启「临期趁热自动压缩」在保活尾声自动瘦身。",
+      title: "在右侧面板开启保活或常驻",
+      desc: "切到新号后可在右侧保活面板设置 1–8 小时单次或常驻保活，也可按需开启自动压缩。",
       tone: "success",
     }),
   );
@@ -158,8 +158,8 @@ export function createAccountsOnboardingGuide(doc, { storageKey = "ekdp:acc:guid
   const head = createNode(doc, "div", "ekdp-acc-guide-head");
   const titleWrap = createNode(doc, "div", "ekdp-acc-guide-title-wrap");
   titleWrap.append(
-    createNode(doc, "strong", "ekdp-acc-guide-title", "新手引导 · 多账号直切与联动图解"),
-    createNode(doc, "span", "ekdp-acc-guide-lead", "一图看懂零中断直切、429 撞限接力及与缓存保活的协同"),
+    createNode(doc, "strong", "ekdp-acc-guide-title", "使用引导 · 多账号切换说明"),
+    createNode(doc, "span", "ekdp-acc-guide-lead", "查看切换方式、限额接力与保活联动"),
   );
   const toggleBtn = createNode(doc, "button", "ekdp-kit-btn ekdp-kit-btn--ghost ekdp-kit-btn--sm ekdp-acc-guide-toggle");
   toggleBtn.type = "button";
@@ -170,11 +170,11 @@ export function createAccountsOnboardingGuide(doc, { storageKey = "ekdp:acc:guid
   switcher.setAttribute("role", "tablist");
   switcher.setAttribute("aria-label", "多账号流程图切换");
 
-  const switchTab = createNode(doc, "button", "ekdp-acc-guide-tab", "多账号直切流程");
+  const switchTab = createNode(doc, "button", "ekdp-acc-guide-tab", "切换流程");
   switchTab.type = "button";
   switchTab.setAttribute("role", "tab");
 
-  const linkTab = createNode(doc, "button", "ekdp-acc-guide-tab", "缓存保活联动");
+  const linkTab = createNode(doc, "button", "ekdp-acc-guide-tab", "保活联动");
   linkTab.type = "button";
   linkTab.setAttribute("role", "tab");
 

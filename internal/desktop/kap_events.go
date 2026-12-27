@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -1010,10 +1011,140 @@ func decodeWSFrames(data []byte) []NativeFrame {
 	return []NativeFrame{frame}
 }
 
+const (
+	defaultEventPingInterval     = 20 * time.Second
+	defaultEventPingTimeout      = 10 * time.Second
+	defaultEventReplayAckTimeout = 15 * time.Second
+)
+
+type eventConnProbe interface {
+	Ping(ctx context.Context) error
+	CloseNow() error
+}
+
+type replayTarget struct {
+	kind      string
+	sessionID string
+	agentIDs  []string
+	agentGens map[string]uint64
+	taskKey   watchedTaskKey
+	taskSpec  watchedTaskSpec
+}
+
+func startEventConnProbe(
+	ctx context.Context,
+	conn eventConnProbe,
+	hasPendingReplay bool,
+	pingInterval, pingTimeout, replayAckTimeout time.Duration,
+) (markReplaySettled func(), stop func()) {
+	noop := func() {}
+	if conn == nil || ctx.Err() != nil || (pingInterval <= 0 && (!hasPendingReplay || replayAckTimeout <= 0)) {
+		return noop, noop
+	}
+
+	probeCtx, probeCancel := context.WithCancel(ctx)
+	replaySettled := make(chan struct{})
+	var settleOnce sync.Once
+	markReplaySettled = func() {
+		settleOnce.Do(func() {
+			close(replaySettled)
+		})
+	}
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		var probeTimer *time.Timer
+		var probeC <-chan time.Time
+		if pingInterval > 0 {
+			probeTimer = time.NewTimer(pingInterval)
+			defer probeTimer.Stop()
+			probeC = probeTimer.C
+		}
+
+		var replayTimer *time.Timer
+		var replayC <-chan time.Time
+		var settledC <-chan struct{}
+		if hasPendingReplay && replayAckTimeout > 0 {
+			replayTimer = time.NewTimer(replayAckTimeout)
+			defer replayTimer.Stop()
+			replayC = replayTimer.C
+			settledC = replaySettled
+		}
+
+		for {
+			select {
+			case <-probeCtx.Done():
+				return
+			case <-settledC:
+				if replayTimer != nil {
+					replayTimer.Stop()
+				}
+				replayC = nil
+				settledC = nil
+				if probeC == nil {
+					return
+				}
+			case <-replayC:
+				select {
+				case <-replaySettled:
+					replayC = nil
+					settledC = nil
+					if probeC == nil {
+						return
+					}
+					continue
+				default:
+				}
+				if probeCtx.Err() != nil {
+					return
+				}
+				_ = conn.CloseNow()
+				return
+			case <-probeC:
+				if probeCtx.Err() != nil {
+					return
+				}
+				pingCtx := probeCtx
+				var pingCancel context.CancelFunc
+				if pingTimeout > 0 {
+					pingCtx, pingCancel = context.WithTimeout(probeCtx, pingTimeout)
+				}
+				err := conn.Ping(pingCtx)
+				if pingCancel != nil {
+					pingCancel()
+				}
+				if err != nil {
+					if probeCtx.Err() != nil {
+						return
+					}
+					_ = conn.CloseNow()
+					return
+				}
+				if probeCtx.Err() != nil {
+					return
+				}
+				probeTimer.Reset(pingInterval)
+			}
+		}
+	}()
+
+	stop = func() {
+		probeCancel()
+		<-done
+	}
+	return markReplaySettled, stop
+}
+
 func (k *KAPClient) RunEvents(ctx context.Context, onFrame func(NativeFrame)) {
+	k.runEventsLoop(ctx, onFrame, k.runEventConnection)
+}
+
+func (k *KAPClient) runEventsLoop(ctx context.Context, onFrame func(NativeFrame), runConn func(context.Context, func(NativeFrame)) (bool, error)) {
 	backoff := k.backoffMin
 	for ctx.Err() == nil {
-		connected, err := k.runEventConnection(ctx, onFrame)
+		connected, err := runConn(ctx, onFrame)
 		if ctx.Err() != nil {
 			return
 		}
@@ -1051,14 +1182,6 @@ func (k *KAPClient) runEventConnection(ctx context.Context, onFrame func(NativeF
 		return false, err
 	}
 	conn.SetReadLimit(8 << 20)
-	type replayTarget struct {
-		kind      string
-		sessionID string
-		agentIDs  []string
-		agentGens map[string]uint64
-		taskKey   watchedTaskKey
-		taskSpec  watchedTaskSpec
-	}
 	// Replay subscriptions onto conn before publishing k.socket so a concurrent
 	// UnwatchAgents/UnwatchTask can never overtake an older replay subscribe frame.
 	sentSessions := map[string]map[string]uint64{}
@@ -1204,39 +1327,114 @@ func (k *KAPClient) runEventConnection(ctx context.Context, onFrame func(NativeF
 		}
 	}
 	subscribed := err == nil
-	for subscribed && ctx.Err() == nil {
-		_, data, readErr := conn.Read(ctx)
+	if subscribed {
+		k.runPublishedEventLoop(
+			ctx,
+			func(readCtx context.Context) ([]byte, error) {
+				_, data, readErr := conn.Read(readCtx)
+				return data, readErr
+			},
+			conn,
+			func() bool { return k.socket == conn },
+			func() { _ = k.sendFrameTo(conn, map[string]any{"type": "pong"}) },
+			epoch,
+			replayTargets,
+			onFrame,
+			defaultEventPingInterval,
+			defaultEventPingTimeout,
+			defaultEventReplayAckTimeout,
+		)
+	}
+	k.mu.Lock()
+	if k.socket == conn {
+		k.socket = nil
+		k.activeAgents, k.activeTasks = nil, nil
+	}
+	onDisconnect := k.onDisconnect
+	k.mu.Unlock()
+	if epoch != 0 && onDisconnect != nil {
+		onDisconnect(epoch)
+	}
+	if ctx.Err() != nil {
+		_ = conn.CloseNow()
+	} else {
+		_ = conn.Close(websocket.StatusNormalClosure, "reconnect")
+	}
+	if !subscribed {
+		return false, errors.New("官方事件连接未能恢复订阅")
+	}
+	return true, nil
+}
+
+func (k *KAPClient) runPublishedEventLoop(
+	ctx context.Context,
+	readFrame func(context.Context) ([]byte, error),
+	probe eventConnProbe,
+	isCurrentSocket func() bool,
+	sendPong func(),
+	epoch uint64,
+	replayTargets map[string]replayTarget,
+	onFrame func(NativeFrame),
+	pingInterval, pingTimeout, replayAckTimeout time.Duration,
+) {
+	if ctx.Err() != nil {
+		return
+	}
+	markReplaySettled, stopProbe := startEventConnProbe(
+		ctx,
+		probe,
+		len(replayTargets) > 0,
+		pingInterval,
+		pingTimeout,
+		replayAckTimeout,
+	)
+	defer stopProbe()
+
+	for ctx.Err() == nil {
+		data, readErr := readFrame(ctx)
 		if readErr != nil {
 			break
 		}
 		frames := decodeWSFrames(data)
 		for _, frame := range frames {
 			if frame.Type == "ping" {
-				_ = k.sendFrameTo(conn, map[string]any{"type": "pong"})
+				if sendPong != nil {
+					sendPong()
+				}
 				continue
 			}
 			if frame.Type == "response" {
+				// Desktop requires an integer response code. A malformed reply is
+				// not an ACK: leave the request pending for a valid reply or timeout.
+				var code *int
+				if frame.RequestID == "" || json.Unmarshal(frame.Code, &code) != nil || code == nil {
+					continue
+				}
+				k.mu.Lock()
+				if isCurrentSocket != nil && !isCurrentSocket() {
+					k.mu.Unlock()
+					continue
+				}
 				if target, isReplay := replayTargets[frame.RequestID]; isReplay {
 					delete(replayTargets, frame.RequestID)
-					if frame.CodeInt() == 0 {
-						k.mu.Lock()
-						if k.socket == conn {
-							if target.kind == "session" {
-								for aid, gen := range target.agentGens {
-									if k.watched[target.sessionID][aid] == gen {
-										k.activateAgentLocked(target.sessionID, aid, gen)
-									}
+					if len(replayTargets) == 0 {
+						markReplaySettled()
+					}
+					if *code == 0 {
+						if target.kind == "session" {
+							for aid, gen := range target.agentGens {
+								if k.watched[target.sessionID][aid] == gen {
+									k.activateAgentLocked(target.sessionID, aid, gen)
 								}
-							} else if k.watchedTasks[target.taskKey].gen == target.taskSpec.gen {
-								k.activateTaskLocked(target.taskKey, target.taskSpec.gen)
 							}
+						} else if k.watchedTasks[target.taskKey].gen == target.taskSpec.gen {
+							k.activateTaskLocked(target.taskKey, target.taskSpec.gen)
 						}
 						k.mu.Unlock()
 					} else {
 						var droppedKind, droppedSession, droppedTask string
 						var droppedAgents []string
 						var droppedGens map[string]uint64
-						k.mu.Lock()
 						switch target.kind {
 						case "task":
 							if cur, ok := k.watchedTasks[target.taskKey]; ok && cur.gen == target.taskSpec.gen {
@@ -1290,6 +1488,7 @@ func (k *KAPClient) runEventConnection(ctx context.Context, onFrame func(NativeF
 					}
 					continue
 				}
+				k.mu.Unlock()
 				k.deliverResponseFrame(frame)
 				continue
 			}
@@ -1297,19 +1496,4 @@ func (k *KAPClient) runEventConnection(ctx context.Context, onFrame func(NativeF
 			onFrame(frame)
 		}
 	}
-	k.mu.Lock()
-	if k.socket == conn {
-		k.socket = nil
-		k.activeAgents, k.activeTasks = nil, nil
-	}
-	onDisconnect := k.onDisconnect
-	k.mu.Unlock()
-	if epoch != 0 && onDisconnect != nil {
-		onDisconnect(epoch)
-	}
-	_ = conn.Close(websocket.StatusNormalClosure, "reconnect")
-	if !subscribed {
-		return false, errors.New("官方事件连接未能恢复订阅")
-	}
-	return true, nil
 }

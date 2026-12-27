@@ -110,7 +110,7 @@ func TestHostUIReleaseMinCoreGate(t *testing.T) {
 		t.Fatalf("hostUi.minCoreVersion %q is not a valid core version", version)
 	}
 	if cmp, ok := CompareCoreSemver(version, MinHostUICoreVersion); !ok || cmp < 0 {
-		t.Fatalf("hostUi.minCoreVersion %q must be >= %q: the current Host UI line needs the shared DOM/sidebar host bus", version, MinHostUICoreVersion)
+		t.Fatalf("hostUi.minCoreVersion %q must be >= %q: the provider form needs core revision checks", version, MinHostUICoreVersion)
 	}
 }
 

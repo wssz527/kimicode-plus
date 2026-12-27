@@ -96,6 +96,7 @@ function setPermission(dialog: FakeElement, mode: string) {
 
 async function mount(t: TestContext, options: {
   events?: boolean;
+  openSession?: (id: string) => Promise<void>;
   request?(action: string, payload: RequestData): unknown;
   pickDirectory?: () => Promise<unknown>;
   models?: () => Promise<unknown[]>;
@@ -124,7 +125,7 @@ async function mount(t: TestContext, options: {
       return {};
     } },
     ...(options.events === false ? {} : { events: { on(_channel: string, callback: () => void) { event = callback; return { dispose() {} }; } } }),
-    sessions: { activeId: () => "s1" },
+    sessions: { activeId: () => "s1", open: options.openSession },
     models: { async list() { calls.push({ action: "models.list", data: {} }); return options.models ? options.models() : []; } },
     ui: { pickDirectory: options.pickDirectory },
     sidebarNav: { add(item: { open(): void }) { sidebarOpen = item.open; } },
@@ -346,64 +347,113 @@ test("once preview ignores hidden startDate/endDate and monthly filters daysOfMo
   assert.match(nextRunText, /预计下次执行/);
 });
 
-test("dirty yolo card without allowDirtyYolo redirects to edit-risk dialog instead of offering a failing run button", async t => {
-  const blockedTask = {
-    id: "task-dirty-blocked",
-    name: "Dirty Blocked",
-    prompt: "Run",
-    mode: "new_session",
-    cwd: "/workspace/dirty",
-    permissionMode: "yolo",
-    allowDirtyYolo: false,
-    enabled: true,
-  };
-  const allowedTask = {
-    id: "task-dirty-allowed",
-    name: "Dirty Allowed",
-    prompt: "Run",
-    mode: "new_session",
-    cwd: "/workspace/dirty",
-    permissionMode: "yolo",
-    allowDirtyYolo: true,
-    enabled: true,
-  };
-  const h = await mount(t, {
-    request(action, payload) {
-      if (action === "schedule.list") return { items: [blockedTask, allowedTask], kapConnected: true };
-      if (action === "schedule.checkGit" && payload.cwd === "/workspace/dirty") {
-        return { isGitRepo: true, clean: false, dirtyCount: 2, sample: ["M src/app.ts"] };
-      }
-    },
+for (const permissionMode of ["yolo", "auto"]) {
+  test(`dirty ${permissionMode} card requires explicit workspace confirmation`, async t => {
+    const blockedTask = {
+      id: "task-dirty-blocked",
+      name: "Dirty Blocked",
+      prompt: "Run",
+      mode: "new_session",
+      cwd: "/workspace/dirty",
+      permissionMode,
+      allowDirtyYolo: false,
+      enabled: true,
+    };
+    const allowedTask = {
+      id: "task-dirty-allowed",
+      name: "Dirty Allowed",
+      prompt: "Run",
+      mode: "new_session",
+      cwd: "/workspace/dirty",
+      permissionMode,
+      allowDirtyYolo: true,
+      enabled: true,
+    };
+    const h = await mount(t, {
+      request(action, payload) {
+        if (action === "schedule.list") return { items: [blockedTask, allowedTask], kapConnected: true };
+        if (action === "schedule.checkGit" && payload.cwd === "/workspace/dirty") {
+          return { isGitRepo: true, clean: false, dirtyCount: 2, sample: ["M src/app.ts"] };
+        }
+      },
+    });
+
+    const blockedCard = h.host.querySelector('[data-ekd-task-id="task-dirty-blocked"]')!;
+    button(blockedCard, "立即运行一次").click();
+    await setImmediate();
+    await setImmediate();
+
+    assert.equal(h.calls.filter(call => call.action === "schedule.runNow").length, 0);
+    assert.equal(
+      blockedCard.querySelectorAll("button").some(btn => !btn.hidden && text(btn) === "确认风险并运行"),
+      false,
+      "must not render a dead confirm-and-run button when allowDirtyYolo is false",
+    );
+    const editRiskBtn = button(blockedCard, "去编辑确认风险");
+    assert.match(text(blockedCard.querySelector("[data-ekd-run-hint]")!), /允许脏工作区/);
+
+    editRiskBtn.click();
+    await setImmediate();
+    await setImmediate();
+    const dialog = h.currentDialog();
+    assert.ok(dialog);
+    assert.ok(dialog.querySelector('[data-ekd-yolo-region][data-ekd-focus-yolo-risk="true"]'));
+    assert.ok(dialog.querySelector("[data-ekd-confirm-dirty-yolo]"));
+    dialog.querySelector('[aria-label="关闭对话框"]')!.click();
+
+    const allowedCard = h.host.querySelector('[data-ekd-task-id="task-dirty-allowed"]')!;
+    button(allowedCard, "立即运行一次").click();
+    await setImmediate();
+    await setImmediate();
+    const runCalls = h.calls.filter(call => call.action === "schedule.runNow");
+    assert.equal(runCalls.length, 1);
+    assert.equal(runCalls[0].data.id, "task-dirty-allowed");
   });
+}
 
-  const blockedCard = h.host.querySelector('[data-ekd-task-id="task-dirty-blocked"]')!;
-  button(blockedCard, "立即运行一次").click();
-  await setImmediate();
-  await setImmediate();
 
-  assert.equal(h.calls.filter(call => call.action === "schedule.runNow").length, 0);
-  assert.equal(
-    blockedCard.querySelectorAll("button").some(btn => !btn.hidden && text(btn) === "确认风险并运行"),
-    false,
-    "must not render a dead confirm-and-run button when allowDirtyYolo is false",
-  );
-  const editRiskBtn = button(blockedCard, "去编辑确认风险");
-  assert.match(text(blockedCard.querySelector("[data-ekd-run-hint]")!), /允许脏工作区/);
-
-  editRiskBtn.click();
+test("switching permission modes invalidates a dirty workspace confirmation", async t => {
+  const h = await mount(t, { request(action) {
+    if (action === "schedule.checkGit") return { isGitRepo: true, clean: false, dirtyCount: 1 };
+  } });
+  const dialog = h.openDialog();
+  setPermission(dialog, "auto");
   await setImmediate();
+  const confirm = () => dialog.querySelector("[data-ekd-confirm-dirty-yolo]") as SchedulerElement;
+  assert.ok(confirm());
+  confirm().checked = true;
+  emit(confirm(), "change");
+  setPermission(dialog, "yolo");
   await setImmediate();
-  const dialog = h.currentDialog();
-  assert.ok(dialog);
-  assert.ok(dialog.querySelector('[data-ekd-yolo-region][data-ekd-focus-yolo-risk="true"]'));
-  assert.ok(dialog.querySelector("[data-ekd-confirm-dirty-yolo]"));
-  dialog.querySelector('[aria-label="关闭对话框"]')!.click();
-
-  const allowedCard = h.host.querySelector('[data-ekd-task-id="task-dirty-allowed"]')!;
-  button(allowedCard, "立即运行一次").click();
+  assert.ok(confirm());
+  assert.equal(confirm().checked, false);
+  button(dialog, "立即试运行").click();
   await setImmediate();
+  assert.equal(h.calls.some(call => call.action === "schedule.save"), false);
+  setPermission(dialog, "manual");
   await setImmediate();
-  const runCalls = h.calls.filter(call => call.action === "schedule.runNow");
-  assert.equal(runCalls.length, 1);
-  assert.equal(runCalls[0].data.id, "task-dirty-allowed");
+  assert.equal(confirm(), null);
 });
+
+for (const success of [false, true]) {
+  test(`opening an unread run marks it read only after success (${success})`, async t => {
+    const order: string[] = [];
+    const fx = await mount(t, {
+      request(action, payload) {
+        if (action === "schedule.runs") return { items: [{ id: "run", taskName: "检查", unread: true, sessionId: "s1", status: "failed" }] };
+        if (action === "schedule.markRead") { order.push("read"); assert.equal(payload.archive, false); }
+      },
+      async openSession(id) { order.push(id); if (!success) throw new Error("offline"); },
+    });
+    const tab = fx.host.querySelectorAll("button").find(el => text(el).includes("运行记录"));
+    assert.ok(tab);
+    emit(tab, "click");
+    await setImmediate();
+    const open = button(fx.host, "打开会话");
+    open.click();
+    open.click();
+    await setImmediate();
+    assert.deepEqual(order, success ? ["s1", "read"] : ["s1"]);
+    if (!success) assert.match(text(fx.host), /offline|失败/);
+  });
+}

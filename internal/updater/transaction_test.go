@@ -52,7 +52,7 @@ func TestTransactionIsolationAndDatabaseRestore(t *testing.T) {
 	if !strings.Contains(tx.dir, "tx-"+strings.Repeat("a", 16)) {
 		t.Fatalf("transaction dir = %s", tx.dir)
 	}
-	if err := backupDatabases(dataDir, tx.DBBackupDir); err != nil {
+	if err := tx.backupDatabases(dataDir); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.setPhase(phaseBackedUp); err != nil {
@@ -93,6 +93,39 @@ func TestActiveTransactionRefusesEscapingPointer(t *testing.T) {
 	writeTestFile(t, filepath.Join(dataDir, "updates", activeTransactionName), pointer, 0o600)
 	if tx := readActiveTransaction(dataDir); tx != nil {
 		t.Fatalf("pointer outside the updates directory was accepted: %+v", tx)
+	}
+	if tx, err := loadActiveTransaction(dataDir); err == nil || tx != nil {
+		t.Fatalf("escaping pointer did not fail closed: (%+v, %v)", tx, err)
+	}
+}
+
+func TestLoadActiveTransactionAndDatabaseBackupValidation(t *testing.T) {
+	dataDir := t.TempDir()
+	if tx, err := loadActiveTransaction(dataDir); err != nil || tx != nil {
+		t.Fatalf("missing pointer = (%+v, %v)", tx, err)
+	}
+
+	executable := filepath.Join(t.TempDir(), "enhanced-kimi")
+	writeTestFile(t, executable, "previous", 0o755)
+	tx := newTestTransaction(t, dataDir, executable)
+	if err := tx.validateDatabaseBackup(); err != nil {
+		t.Fatalf("empty backup dir rejected: %v", err)
+	}
+	if err := os.RemoveAll(tx.DBBackupDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.validateDatabaseBackup(); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing backup dir error = %v, want os.ErrNotExist", err)
+	}
+
+	if err := writeUpdateJSON(filepath.Join(dataDir, "updates", activeTransactionName), activeTransaction{Path: tx.path(), Ticket: "wrong-ticket"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := readActiveTransaction(dataDir); got != nil {
+		t.Fatalf("mismatched ticket accepted: %+v", got)
+	}
+	if got, err := loadActiveTransaction(dataDir); err == nil || got != nil {
+		t.Fatalf("mismatched ticket did not return error: (%+v, %v)", got, err)
 	}
 }
 
@@ -181,3 +214,29 @@ func managedCorePathForTest(dataDir string) string {
 }
 
 func jsonUnmarshalJob(data []byte, job *supervisorJob) error { return json.Unmarshal(data, job) }
+
+func TestCleanupRetainsTransactionWhenMarkerCannotBeRemoved(t *testing.T) {
+	dir := t.TempDir()
+	tx := newTestTransaction(t, dir, filepath.Join(dir, "core"))
+	if err := tx.setPhase(phaseCommitted); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, "updates", activeTransactionName)
+	if err := os.Rename(marker, marker+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(marker, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(marker, "busy"), "busy", 0o600)
+	job := supervisorJob{DataDir: dir}
+	if err := job.cleanUpTransaction(tx, updateReceipt{}, Updated, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(tx.path()); err != nil {
+		t.Fatalf("lost recovery record: %v", err)
+	}
+	if !strings.Contains(readResult(dir).Error, "无法清理更新事务标记") {
+		t.Fatal("missing cleanup warning")
+	}
+}

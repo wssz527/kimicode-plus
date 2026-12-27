@@ -50,7 +50,7 @@ export function bindSearch(input, onSearch) {
   input.addEventListener("input", schedule);
 }
 
-export function mountLibrary(doc, body, store, type) {
+export function mountLibrary(doc, body, store, type, { hasNoticeBar = false } = {}) {
   const { state } = store;
   const prompts = type === "prompts";
   const queryKey = prompts ? "promptSearch" : "bookmarkSearch";
@@ -66,6 +66,7 @@ export function mountLibrary(doc, body, store, type) {
   search.value = state[queryKey];
   toolbar.appendChild(search);
   const add = prompts ? button(doc, "新建", () => {
+    if (store.disposed || !store.storageReady || store.storageLoadFailed) return;
     state.editingPrompt = { id: "", title: "", category: "通用", tagsText: "", body: "", pinned: false };
     state.variableFill = null;
     store.notifyAll();
@@ -95,7 +96,7 @@ export function mountLibrary(doc, body, store, type) {
       chipUpdateQueued = true;
       queueMicrotask(() => {
         chipUpdateQueued = false;
-        if (chips.isConnected !== false) renderResults();
+        if (!store.disposed && chips.isConnected !== false) renderResults();
       });
     }, "ekdp-snip-chip");
     chipNodes.set(text, chip);
@@ -105,8 +106,10 @@ export function mountLibrary(doc, body, store, type) {
   let desiredScrollTop = body.scrollTop;
   let restoredScrollTop = body.scrollTop;
   function renderResults() {
+    if (store.disposed) return;
     if (body.scrollTop !== restoredScrollTop) desiredScrollTop = body.scrollTop;
-    const list = state[type];
+    const canShowItems = store.hasLoadedStorage ?? (store.storageReady && !store.storageLoadFailed);
+    const list = canShowItems ? state[type] : [];
     const choices = ["全部", ...new Set((prompts ? list.map(item => item.category) : list.flatMap(item => item.tags)).filter(value => value !== "全部"))];
     if (!choices.includes(state[filterKey])) state[filterKey] = "全部";
     const shownChoices = choices.length > 1 ? (prompts ? choices : choices.slice(0, 12)) : [];
@@ -116,25 +119,40 @@ export function mountLibrary(doc, body, store, type) {
       if (!shownChoices.includes(key)) chipNodes.delete(key);
       else setPressed(chipNodes.get(key), key === state[filterKey]);
     }
-    const filtered = !store.storageReady ? [] : prompts
+    const filtered = !canShowItems ? [] : prompts
       ? searchPrompts(list, state[queryKey], state[filterKey]) : searchBookmarks(list, state[queryKey], state[filterKey]);
     updateRows(filtered);
-    empty.hidden = filtered.length > 0;
-    empty.textContent = !store.storageReady ? "正在读取已保存的内容…" : store.storageLoadFailed ? store.storageLoadNotice
-      : list.length ? "没有匹配结果，试试清除搜索或筛选。" : prompts ? "还没有常用提示词，可以新建一条或先试用示例。"
+    const noticeHandlesError = hasNoticeBar && Boolean(state.notice?.storageError);
+    const showLoading = !canShowItems && !store.storageReady;
+    const showFailed = !canShowItems && store.storageReady && store.storageLoadFailed && !noticeHandlesError;
+    if (showLoading) {
+      empty.hidden = false;
+      empty.textContent = "正在加载已保存的内容…";
+    } else if (showFailed) {
+      empty.hidden = false;
+      empty.textContent = store.storageLoadNotice;
+    } else if (!canShowItems && store.storageLoadFailed) {
+      empty.hidden = true;
+      empty.textContent = "";
+    } else {
+      empty.hidden = filtered.length > 0;
+      empty.textContent = list.length ? "没有匹配结果，试试清除搜索或筛选。" : prompts ? "还没有常用提示词，可以新建一条或先试用示例。"
         : "还没有收藏，可以从当前会话保存一条有用的回答。";
-    retry.hidden = !store.storageLoadFailed;
-    if (starter) starter.hidden = !store.storageReady || store.storageLoadFailed || list.length > 0;
+    }
+    retry.hidden = !(store.storageLoadFailed && !noticeHandlesError && (!canShowItems || !hasNoticeBar));
+    if (starter) starter.hidden = !canShowItems || !store.storageReady || store.storageLoadFailed || list.length > 0;
     if (body.scrollTop !== desiredScrollTop) body.scrollTop = desiredScrollTop;
     restoredScrollTop = body.scrollTop;
   }
 
   bindSearch(search, value => {
+    if (store.disposed) return;
     state[queryKey] = value;
     renderResults();
   });
   return {
     update() {
+      if (store.disposed) return;
       if (add) add.disabled = !store.storageReady || store.storageLoadFailed;
       if (prompts) {
         const draft = state.variableFill || state.editingPrompt;

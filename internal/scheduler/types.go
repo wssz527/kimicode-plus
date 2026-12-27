@@ -192,6 +192,7 @@ type TurnInfo struct {
 
 // SendPromptReceipt is the official acknowledgment of an accepted prompt.
 type SendPromptReceipt struct {
+	PromptID      string // Prompt cancellation uses prompt_id, not the turn item ID.
 	UserMessageID string
 }
 

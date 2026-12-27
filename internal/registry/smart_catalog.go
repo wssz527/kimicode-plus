@@ -45,29 +45,27 @@ type SmartCatalogStatus struct {
 }
 
 type UpstreamModelMeta struct {
-	ID               string
-	DisplayName      string
-	MaxContextSize   int64
-	MaxOutputSize    int64
-	ImageIn          *bool
-	VideoIn          *bool
-	ToolUse          *bool
-	Thinking         string // "", "none", "toggle", "always"
-	AdaptiveThinking *bool
-	SupportEfforts   []string
-	DefaultEffort    string
+	ID             string
+	DisplayName    string
+	MaxContextSize int64
+	MaxOutputSize  int64
+	ImageIn        *bool
+	VideoIn        *bool
+	ToolUse        *bool
+	Thinking       string // "", "none", "toggle", "always"
+	SupportEfforts []string
+	DefaultEffort  string
 }
 
 type ModelSuggestionDetail struct {
-	ImageIn          *bool    `json:"image_in,omitempty"`
-	VideoIn          *bool    `json:"video_in,omitempty"`
-	ToolUse          *bool    `json:"tool_use,omitempty"`
-	Thinking         string   `json:"thinking,omitempty"`
-	AdaptiveThinking *bool    `json:"adaptive_thinking,omitempty"`
-	SupportEfforts   []string `json:"support_efforts,omitempty"`
-	DefaultEffort    string   `json:"default_effort,omitempty"`
-	MaxContextSize   int64    `json:"max_context_size,omitempty"`
-	MaxOutputSize    int64    `json:"max_output_size,omitempty"`
+	ImageIn        *bool    `json:"image_in,omitempty"`
+	VideoIn        *bool    `json:"video_in,omitempty"`
+	ToolUse        *bool    `json:"tool_use,omitempty"`
+	Thinking       string   `json:"thinking,omitempty"`
+	SupportEfforts []string `json:"support_efforts,omitempty"`
+	DefaultEffort  string   `json:"default_effort,omitempty"`
+	MaxContextSize int64    `json:"max_context_size,omitempty"`
+	MaxOutputSize  int64    `json:"max_output_size,omitempty"`
 }
 
 type ModelMatchCandidate struct {
@@ -993,19 +991,18 @@ func suggestionFromOpenRouter(m openRouterModel) ModelSuggestionDetail {
 // --- L4 Family Heuristics & Thinking/Effort Enrichment ---
 
 type familyRule struct {
-	match            func(norm string) bool
-	canonicalID      string
-	displayName      string
-	vendor           string
-	imageIn          *bool
-	videoIn          *bool
-	toolUse          *bool
-	thinking         string
-	adaptiveThinking *bool
-	efforts          []string
-	defaultEffort    string
-	contextSize      int64
-	outputSize       int64
+	match         func(norm string) bool
+	canonicalID   string
+	displayName   string
+	vendor        string
+	imageIn       *bool
+	videoIn       *bool
+	toolUse       *bool
+	thinking      string
+	efforts       []string
+	defaultEffort string
+	contextSize   int64
+	outputSize    int64
 }
 
 var familyRules = []familyRule{
@@ -1016,7 +1013,7 @@ var familyRules = []familyRule{
 		},
 		canonicalID: "claude-opus-4-6", displayName: "Claude Opus 4.6", vendor: "anthropic",
 		imageIn: boolValPtr(true), videoIn: boolValPtr(false), toolUse: boolValPtr(true),
-		thinking: "toggle", adaptiveThinking: boolValPtr(true), efforts: []string{"low", "medium", "high", "max"}, defaultEffort: "high",
+		thinking: "toggle", efforts: []string{"low", "medium", "high", "max"}, defaultEffort: "high",
 		contextSize: 200000, outputSize: 128000,
 	},
 	{
@@ -1025,7 +1022,7 @@ var familyRules = []familyRule{
 		},
 		canonicalID: "claude-sonnet-4-6", displayName: "Claude Sonnet 4.6", vendor: "anthropic",
 		imageIn: boolValPtr(true), videoIn: boolValPtr(false), toolUse: boolValPtr(true),
-		thinking: "toggle", adaptiveThinking: boolValPtr(true), efforts: []string{"low", "medium", "high", "max"}, defaultEffort: "high",
+		thinking: "toggle", efforts: []string{"low", "medium", "high", "max"}, defaultEffort: "high",
 		contextSize: 200000, outputSize: 64000,
 	},
 	// Claude 4.5
@@ -1035,7 +1032,7 @@ var familyRules = []familyRule{
 		},
 		canonicalID: "claude-opus-4-5", displayName: "Claude Opus 4.5", vendor: "anthropic",
 		imageIn: boolValPtr(true), videoIn: boolValPtr(false), toolUse: boolValPtr(true),
-		thinking: "toggle", adaptiveThinking: boolValPtr(true), efforts: []string{"low", "medium", "high"}, defaultEffort: "high",
+		thinking: "toggle", efforts: []string{"low", "medium", "high"}, defaultEffort: "high",
 		contextSize: 200000, outputSize: 64000,
 	},
 	{
@@ -1044,7 +1041,7 @@ var familyRules = []familyRule{
 		},
 		canonicalID: "claude-sonnet-4-5", displayName: "Claude Sonnet 4.5", vendor: "anthropic",
 		imageIn: boolValPtr(true), videoIn: boolValPtr(false), toolUse: boolValPtr(true),
-		thinking: "toggle", adaptiveThinking: boolValPtr(true), efforts: []string{"low", "medium", "high"}, defaultEffort: "high",
+		thinking: "toggle", efforts: []string{"low", "medium", "high"}, defaultEffort: "high",
 		contextSize: 200000, outputSize: 64000,
 	},
 	{
@@ -1315,15 +1312,14 @@ func MatchModelHeuristic(rawModelID string) *ModelMatchCandidate {
 				thinking = "toggle"
 			}
 			sug := ModelSuggestionDetail{
-				ImageIn:          rule.imageIn,
-				VideoIn:          rule.videoIn,
-				ToolUse:          rule.toolUse,
-				Thinking:         thinking,
-				AdaptiveThinking: rule.adaptiveThinking,
-				SupportEfforts:   slices.Clone(rule.efforts),
-				DefaultEffort:    rule.defaultEffort,
-				MaxContextSize:   rule.contextSize,
-				MaxOutputSize:    rule.outputSize,
+				ImageIn:        rule.imageIn,
+				VideoIn:        rule.videoIn,
+				ToolUse:        rule.toolUse,
+				Thinking:       thinking,
+				SupportEfforts: slices.Clone(rule.efforts),
+				DefaultEffort:  rule.defaultEffort,
+				MaxContextSize: rule.contextSize,
+				MaxOutputSize:  rule.outputSize,
 			}
 			return &ModelMatchCandidate{
 				CanonicalID: rule.canonicalID,
@@ -1358,9 +1354,6 @@ func enrichThinkingFromFamily(modelID string, sug ModelSuggestionDetail, thinkin
 		if len(sug.SupportEfforts) == 0 && len(hs.SupportEfforts) > 0 {
 			sug.SupportEfforts = slices.Clone(hs.SupportEfforts)
 		}
-		if sug.AdaptiveThinking == nil && hs.AdaptiveThinking != nil && sug.Thinking == "toggle" {
-			sug.AdaptiveThinking = boolValPtr(*hs.AdaptiveThinking)
-		}
 		if sug.DefaultEffort == "" && hs.DefaultEffort != "" {
 			sug.DefaultEffort = hs.DefaultEffort
 		}
@@ -1382,9 +1375,6 @@ func mergeSuggestionMissing(primary, fallback ModelSuggestionDetail) ModelSugges
 	if out.Thinking == "" {
 		out.Thinking = fallback.Thinking
 	}
-	if out.AdaptiveThinking == nil && out.Thinking == "toggle" {
-		out.AdaptiveThinking = fallback.AdaptiveThinking
-	}
 	if len(out.SupportEfforts) == 0 && len(fallback.SupportEfforts) > 0 && out.Thinking != "none" {
 		out.SupportEfforts = slices.Clone(fallback.SupportEfforts)
 	}
@@ -1405,7 +1395,7 @@ func upstreamHasMetadata(u *UpstreamModelMeta) bool {
 		return false
 	}
 	return u.MaxContextSize > 0 || u.MaxOutputSize > 0 || u.ImageIn != nil || u.VideoIn != nil ||
-		u.ToolUse != nil || u.Thinking != "" || u.AdaptiveThinking != nil || len(u.SupportEfforts) > 0
+		u.ToolUse != nil || u.Thinking != "" || len(u.SupportEfforts) > 0
 }
 
 func suggestionFromUpstream(u *UpstreamModelMeta) ModelSuggestionDetail {
@@ -1413,15 +1403,14 @@ func suggestionFromUpstream(u *UpstreamModelMeta) ModelSuggestionDetail {
 		return ModelSuggestionDetail{}
 	}
 	return ModelSuggestionDetail{
-		ImageIn:          u.ImageIn,
-		VideoIn:          u.VideoIn,
-		ToolUse:          u.ToolUse,
-		Thinking:         u.Thinking,
-		AdaptiveThinking: u.AdaptiveThinking,
-		SupportEfforts:   slices.Clone(u.SupportEfforts),
-		DefaultEffort:    u.DefaultEffort,
-		MaxContextSize:   u.MaxContextSize,
-		MaxOutputSize:    u.MaxOutputSize,
+		ImageIn:        u.ImageIn,
+		VideoIn:        u.VideoIn,
+		ToolUse:        u.ToolUse,
+		Thinking:       u.Thinking,
+		SupportEfforts: slices.Clone(u.SupportEfforts),
+		DefaultEffort:  u.DefaultEffort,
+		MaxContextSize: u.MaxContextSize,
+		MaxOutputSize:  u.MaxOutputSize,
 	}
 }
 

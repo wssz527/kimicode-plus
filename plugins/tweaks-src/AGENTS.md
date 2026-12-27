@@ -1,6 +1,6 @@
 # 外观与皮肤构建源树
 
-`kimicode-plus.tweaks` 2.0.6 使用 `apiVersion: 2` 和默认 `inline` 模式，是按需签名安装的官方扩展，支持独立签名热更新。发布包见 [外观与皮肤](../tweaks/AGENTS.md)。本目录与发布包由 Tweaks 所有者维护，目录元数据与内容摘要交由 M10 同步。详见[插件改版的五项同步](../AGENTS.md#插件改版的五项同步)。
+`kimicode-plus.tweaks` 2.1.0 使用 `apiVersion: 2` 和默认 `inline` 模式，是按需签名安装的官方扩展，支持独立签名热更新。发布包见 [外观与皮肤](../tweaks/AGENTS.md)。本目录与发布包由 Tweaks 所有者维护，目录元数据与内容摘要交由 M10 同步。详见[插件改版的五项同步](../AGENTS.md#插件改版的五项同步)。
 
 ## 模块布局
 
@@ -25,7 +25,9 @@
 | `src/state/activation.js` | 统一激活状态机、rAF 热变量调度、宿主总线锚点观察、可见/聚焦门控、单调序号并发防竞态与零残留卸载 |
 | `src/ui/settings-preview.js` | 原设置页并排对比预览与「打开皮肤工坊」快捷条 |
 | `src/ui/controls.js` | 工作室与排版抽屉复用的表单控件辅助 |
-| `src/ui/skin-thumb.js` | O(1) 就地样式更新的皮肤缩略图组件 |
+| `src/ui/skin-thumb.js`、`src/services/thumbnails.js` | 就地更新皮肤缩略图，限制本地壁纸缩略图解码并发 |
+| `src/ui/edit-history.js`、`src/ui/skin-compare.js`、`src/model/readability.js` | 编辑历史、同场景双皮肤比较和可读性检查 |
+| `prototype/` | 3.0 独立体验原型，使用示例对话和本地画布，不写正式皮肤配置，不进入 2.1 发行包 |
 | `src/ui/studio-panel.js` | 右侧面板「外观与皮肤」壳层（紧凑顶栏、视图路由、整页拖放与提示条） |
 | `src/ui/views/{gallery,studio,import,layout}-view.js` | 持久化 DOM 子视图：换肤画廊 / 三步皮肤工作室 / 导入与共创 / 阅读与排版抽屉 |
 | `src/ui/floating-layer.js` | 背景壁纸容器、有界纯 CSS 粒子动效层（零 `<canvas>`）、8 粒子独立落雪、立绘挂件与可折叠快捷换肤钮（事件驱动跟随面板，无全子树观察器） |

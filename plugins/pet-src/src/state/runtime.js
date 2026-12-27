@@ -333,9 +333,37 @@ export function createPetRuntime(ctx) {
     return "idle";
   }
 
+  function getApprovalBubbleKey() {
+    return `approval:${state.sessions.approvals.map(a => a.key).join(",")}`;
+  }
+
+  function getErrorBubbleKey() {
+    return `error:${state.sessions.errors.map(e => e.sessionId).join(",")}`;
+  }
+
   function getCurrentBubble() {
     if (state.dragging) return null;
     const now = Date.now();
+    if (state.tempBubble && now >= state.tempBubble.until) {
+      state.tempBubble = null;
+    }
+
+    if (state.settings.linkSessions && state.sessions.approvals.length > 0) {
+      const first = state.sessions.approvals[0];
+      const count = state.sessions.approvals.length;
+      const key = getApprovalBubbleKey();
+      if (state.dismissedBubbleKey !== key) {
+        return {
+          tone: "approve",
+          text: count === 1 ? "1 个待审批 · 点击前往" : `${count} 个待审批 · 点击前往`,
+          title: `${first.sessionTitle} · ${first.toolName}`,
+          sessionId: first.sessionId,
+          dismissible: true,
+          key,
+        };
+      }
+    }
+
     if (state.tempBubble && now < state.tempBubble.until) {
       return {
         tone: state.tempBubble.tone || "neutral",
@@ -345,31 +373,13 @@ export function createPetRuntime(ctx) {
         key: "temp",
       };
     }
-    if (state.tempBubble && now >= state.tempBubble.until) {
-      state.tempBubble = null;
-    }
 
     if (!state.settings.linkSessions) return null;
-
-    if (state.sessions.approvals.length > 0) {
-      const first = state.sessions.approvals[0];
-      const count = state.sessions.approvals.length;
-      const key = `approval:${state.sessions.approvals.map(a => a.key).join(",")}`;
-      if (state.dismissedBubbleKey === key) return null;
-      return {
-        tone: "approve",
-        text: count === 1 ? "1 个待审批 · 点击前往" : `${count} 个待审批 · 点击前往`,
-        title: `${first.sessionTitle} · ${first.toolName}`,
-        sessionId: first.sessionId,
-        dismissible: true,
-        key,
-      };
-    }
 
     if (state.sessions.errors.length > 0) {
       const first = state.sessions.errors[0];
       const count = state.sessions.errors.length;
-      const key = `error:${state.sessions.errors.map(e => e.sessionId).join(",")}`;
+      const key = getErrorBubbleKey();
       if (state.dismissedBubbleKey === key) return null;
       return {
         tone: "error",
@@ -628,9 +638,54 @@ export function createPetRuntime(ctx) {
         state.tempBubble = null;
       }
       notifyFloating();
+      renderAllCanvases();
       syncAnimationLoop();
     }, durationMs + 40);
     syncAnimationLoop();
+  }
+
+  function buildTaskStatusFeedback() {
+    if (!state.settings.linkSessions) {
+      return { kind: "disabled", action: "wave", text: "未开启任务联动", durationMs: 2000 };
+    }
+    if (state.sessions.approvals.length > 0) {
+      return { kind: "approve", action: "approve", text: "", durationMs: 1800, restoreKey: getApprovalBubbleKey() };
+    }
+    if (state.sessions.errors.length > 0) {
+      return { kind: "error", action: "error", text: "", durationMs: 1800, restoreKey: getErrorBubbleKey() };
+    }
+    if (state.sessions.running.length > 0) {
+      const count = state.sessions.running.length;
+      return {
+        kind: "busy",
+        action: "review",
+        text: `上次查看时有 ${count} 个任务运行中`,
+        durationMs: 2200,
+      };
+    }
+    if (!state.sessions.lastUpdatedMs) {
+      return { kind: "empty", action: "wave", text: "尚无任务数据", durationMs: 2000 };
+    }
+    return { kind: "idle", action: "wave", text: "上次查看时没有运行中的任务", durationMs: 2000 };
+  }
+
+  function inspectTaskStatus() {
+    if (disposed || state.dragging) return null;
+    const feedback = buildTaskStatusFeedback();
+    if (state.patrolMode === "walk") {
+      state.patrolMode = "idle";
+      state.patrolTargetX = null;
+    }
+    if (feedback.restoreKey) {
+      if (state.dismissedBubbleKey === feedback.restoreKey) {
+        state.dismissedBubbleKey = "";
+      }
+      state.tempBubble = null;
+      triggerTempAction(feedback.action, "", feedback.durationMs);
+      return feedback;
+    }
+    triggerTempAction(feedback.action, feedback.text, feedback.durationMs);
+    return feedback;
   }
 
   function triggerPlayfulInteraction(doubleClick = false) {
@@ -1000,7 +1055,9 @@ export function createPetRuntime(ctx) {
     for (const id of desired) {
       let sub = sessionSubscriptions.get(id);
       if (!sub) {
-        sub = safeSubscribe(ctx, `session:${id}`, handleActivityEvent);
+        sub = safeSubscribe(ctx, `session:${id}`, event => {
+          if (firstNonEmptyString(event?.session?.id, event?.session_id, event?.sessionId) === id) handleActivityEvent(event);
+        });
         sessionSubscriptions.set(id, sub);
       }
       if (!sub.ok) {
@@ -1049,6 +1106,14 @@ export function createPetRuntime(ctx) {
       return false;
     }
 
+    // A realtime update can arrive during either await, even within the same millisecond.
+    // Keep only those newer rows and let the rest of this list refresh normally.
+    const updatedDuringRead = id => activityById.get(id)?.eventSeq === seq;
+    const newer = latestSessions.filter(row => updatedDuringRead(normalizeSessionItem(row)?.id));
+    if (newer.length) {
+      const keep = new Set(newer.map(row => normalizeSessionItem(row).id));
+      rawSessions = [...rawSessions.filter(row => !keep.has(normalizeSessionItem(row)?.id)), ...newer];
+    }
     const nowMs = Date.now();
     latestSessions = rawSessions;
     const normalized = rawSessions.map(normalizeSessionItem).filter(Boolean);
@@ -1060,8 +1125,12 @@ export function createPetRuntime(ctx) {
     for (const id of activityById.keys()) {
       if (!liveIds.has(id)) activityById.delete(id);
     }
+    for (const id of sessionSignatures.keys()) {
+      if (!updatedDuringRead(id)) sessionSignatures.delete(id);
+    }
 
-    const forced = forceViews ? normalized.filter(session => {
+    const refreshable = normalized.filter(session => !updatedDuringRead(session.id));
+    const forced = forceViews ? refreshable.filter(session => {
       const view = viewCache.get(session.id)?.view;
       if (!view || session.archived) return false;
       const cachedSession = normalizeSessionItem({ ...view.session, id: session.id });
@@ -1071,7 +1140,7 @@ export function createPetRuntime(ctx) {
     }) : [];
     const forcedIds = new Set(forced.map(session => session.id));
 
-    for (const session of normalized) {
+    for (const session of refreshable) {
       if (!session.pendingCleared) continue;
       const hint = activityById.get(session.id);
       if (!hint?.pending?.size) continue;
@@ -1090,7 +1159,7 @@ export function createPetRuntime(ctx) {
 
     const candidates = [
       ...forced,
-      ...normalized
+      ...refreshable
         .filter(session => !forcedIds.has(session.id) && shouldFetchSessionView(session, nowMs))
         .sort((a, b) => b.updatedAtMs - a.updatedAtMs)
         .slice(0, Math.max(0, MAX_VIEW_CANDIDATES - forced.length)),
@@ -1110,10 +1179,10 @@ export function createPetRuntime(ctx) {
         ) {
           return;
         }
-        const viewRevision = hint?.viewRevision || 0;
         try {
           const view = await ctx.core.request("sessions.view", { id: session.id });
-          if (disposed || seq !== refreshSeq || viewRevision !== (activityById.get(session.id)?.viewRevision || 0)) return;
+          if (disposed || seq !== refreshSeq || updatedDuringRead(session.id)) return;
+          if (view?.session?.id !== session.id) return;
           viewCache.set(session.id, {
             view,
             fetchedAt: Date.now(),
@@ -1131,13 +1200,13 @@ export function createPetRuntime(ctx) {
     return true;
   }
 
-  function updateSummary() {
+  function updateSummary(endedSessionId = "") {
     const viewsById = new Map();
     for (const [sid, item] of viewCache.entries()) {
       if (item?.view) viewsById.set(sid, item.view);
     }
 
-    const prevApprovals = state.sessions.approvals.length;
+    const prevApprovals = state.sessions.approvals;
     const next = classifySessionSummary({ rawSessions: latestSessions, viewsById, activityById });
     state.sessions = {
       ...next,
@@ -1150,8 +1219,8 @@ export function createPetRuntime(ctx) {
     ]);
 
     if (next.approvals.length === 0 && next.errors.length === 0 && next.running.length === 0) {
-      if (prevApprovals > 0) {
-        state.dismissedBubbleKey = "";
+      if (prevApprovals.length) state.dismissedBubbleKey = "";
+      if (endedSessionId && prevApprovals.some(item => item.sessionId === endedSessionId)) {
         triggerTempAction("celebrate", "待审批已处理！", 1800);
       }
     } else {
@@ -1174,17 +1243,12 @@ export function createPetRuntime(ctx) {
         endedInteractions: new Map(),
         endedAllAtMs: 0,
         lastEndedAtMs: 0,
-        viewRevision: 0,
       });
     }
     const hint = activityById.get(sessionId);
     hint.lastActivityMs = now;
+    hint.eventSeq = refreshSeq;
     return hint;
-  }
-
-  function invalidateSessionView(sessionId, hint) {
-    viewCache.delete(sessionId);
-    hint.viewRevision += 1;
   }
 
   function endSessionInteractions(sessionId, hint, interactionId, now = Date.now()) {
@@ -1201,7 +1265,7 @@ export function createPetRuntime(ctx) {
       for (const id of hint.pending.keys()) hint.endedInteractions.set(id, now);
       hint.pending.clear();
     }
-    invalidateSessionView(sessionId, hint);
+    viewCache.delete(sessionId);
   }
 
   function finishSessionTurn(sessionId, hint, now, reason) {
@@ -1279,6 +1343,7 @@ export function createPetRuntime(ctx) {
     if (!sessionId || !["turn.started", "turn.ended", "turns.failed", "interaction.pending", "interaction.ended"].includes(type)) return;
 
     const hint = sessionActivityHint(sessionId, now);
+    sessionSignatures.delete(sessionId);
     if (type === "turn.started") {
       hint.turnStartedMs = now;
       hint.turnEndedMs = 0;
@@ -1318,7 +1383,7 @@ export function createPetRuntime(ctx) {
         }
         return next;
       });
-      updateSummary();
+      updateSummary(sessionId);
     }
 
     scheduleSessionRefresh(type === "interaction.pending" || type === "interaction.ended");
@@ -1617,6 +1682,7 @@ export function createPetRuntime(ctx) {
     syncAnimationLoop,
     triggerTempAction,
     triggerPlayfulInteraction,
+    inspectTaskStatus,
     selectBuiltinPet,
     selectBlobPet,
     dismissOnboarding,

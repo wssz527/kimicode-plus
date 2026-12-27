@@ -192,6 +192,7 @@ export interface SurfaceMountOptions {
   assetBaseURL?: string;
   colorScheme?: string;
   initialExtraIds?: string[];
+  bindBeside?: (add?: (id: string) => void) => void;
   onNativeRestore?: () => void;
 }
 
@@ -215,7 +216,7 @@ export function mountSurface(element: HTMLElement, surface: SurfaceName, options
   const root = createRoot(container);
   const wrap = (children: React.ReactNode) => <HostScopeProvider host={options.host}>{children}</HostScopeProvider>;
   if (surface === "sessions") {
-    root.render(wrap(<SessionGrid host={options.host} initialExtraIds={options.initialExtraIds ?? []} onNativeRestore={options.onNativeRestore ?? (() => options.host.close())} />));
+    root.render(wrap(<SessionGrid host={options.host} bindBeside={options.bindBeside} initialExtraIds={options.initialExtraIds ?? []} onNativeRestore={options.onNativeRestore ?? (() => options.host.close())} />));
   } else if (surface === "settings-plugins") {
     root.render(wrap(<PluginsSettingsSection host={options.host} />));
   } else {

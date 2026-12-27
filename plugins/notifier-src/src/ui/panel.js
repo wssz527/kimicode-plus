@@ -181,21 +181,25 @@ export function createPanel(ctx, {
           ]),
           el(doc, "p", { class: "nt-hint", text: ev.desc }),
           el(doc, "div", { class: "nt-event-controls" }, [
-            el(doc, "label", { class: "nt-switch" }, [
+            el(doc, "label", { class: "nt-switch nt-setting-row" }, [
+              el(doc, "span", { class: "nt-setting-label", text: "发手机/群通知" }),
               el(doc, "input", {
                 type: "checkbox",
+                role: "switch",
+                class: "ekdp-p-switch",
                 checked: rule.webhook,
                 onChange: e => { void updateEventRule(ev.id, { webhook: e.target.checked }); },
               }),
-              "发手机/群通知",
             ]),
-            el(doc, "label", { class: "nt-switch" }, [
+            el(doc, "label", { class: "nt-switch nt-setting-row" }, [
+              el(doc, "span", { class: "nt-setting-label", text: "播放提示音" }),
               el(doc, "input", {
                 type: "checkbox",
+                role: "switch",
+                class: "ekdp-p-switch",
                 checked: rule.sound,
                 onChange: e => { void updateEventRule(ev.id, { sound: e.target.checked }); },
               }),
-              "播放提示音",
             ]),
           ]),
           el(doc, "div", { class: "nt-sound-pick" }, [
@@ -220,7 +224,7 @@ export function createPanel(ctx, {
         el(doc, "div", { class: "nt-sec-head" }, [
           el(doc, "h3", { class: "nt-sec-title", text: "防刷屏设置" }),
         ]),
-        el(doc, "div", { class: "nt-grid2" }, [
+        el(doc, "div", { class: "nt-grid2 nt-setting-rows" }, [
           filterField(fDraft, "minTurnDurationSec", "回合完成最小耗时（秒）", "number", { min: "0", max: "3600" }),
           filterField(fDraft, "cooldownSec", "同会话同事件冷却（秒）", "number", { min: "0", max: "3600" }),
         ]),
@@ -235,15 +239,17 @@ export function createPanel(ctx, {
             rulesDndStatus,
           ]),
           el(doc, "label", { class: "nt-switch" }, [
+            el(doc, "span", { class: "nt-switch-text", text: fDraft.dndEnabled ? "已开启" : "已关闭" }),
             el(doc, "input", {
               type: "checkbox",
+              role: "switch",
+              class: "ekdp-p-switch",
               checked: fDraft.dndEnabled,
               onChange: e => { fDraft.dndEnabled = e.target.checked; bump("rules"); },
             }),
-            fDraft.dndEnabled ? "已开启" : "已关闭",
           ]),
         ]),
-        el(doc, "div", { class: "nt-grid2" }, [
+        el(doc, "div", { class: "nt-grid2 nt-setting-rows" }, [
           filterField(fDraft, "dndStart", "开始时间", "time", { disabled: !fDraft.dndEnabled }),
           filterField(fDraft, "dndEnd", "结束时间（支持跨午夜）", "time", { disabled: !fDraft.dndEnabled }),
         ]),

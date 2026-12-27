@@ -84,6 +84,7 @@ export const NATIVE_RENDERER_STYLES = `
     header.chat-header~.chat-layout .ekd-session-host,header.chat-header~.ekd-session-host{padding-top:0}
     .pt-body[data-ekdp-panel]>:not(.ekdp-panel-host){display:none!important}
     .pt-body[data-ekdp-panel]>.ekdp-panel-host[hidden]{display:none!important}
+    .pt-body[data-ekdp-panel]>.ekdp-panel-host:not([hidden]){anchor-name:--ekdp-open-panel}
     .ekdp-panel-host{display:flex;flex:1;flex-direction:column;min-width:0;min-height:0;width:100%;height:100%;overflow:hidden}
     .ekdp-main-split{display:flex;flex:1 1 auto;min-width:0;min-height:0;width:100%;overflow:hidden}
     .ekdp-main-split[data-ekdp-mode="page"]>.ekdp-main-native,.ekdp-main-split[data-ekdp-mode="page"]>.ekdp-main-splitter{display:none!important}
@@ -1117,6 +1118,7 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
     state.sessionHeader = null;
     unmountHandle(state.sessionHandle);
     state.sessionHandle = null;
+    state.addBeside = undefined;
     state.sessionHostElement?.remove();
     state.sessionHostElement = null;
     state.sessionRelease?.();
@@ -1127,12 +1129,12 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
   }
   async function mountSessions(extraIds: string[]): Promise<void> {
     if (!state.features.multiSession) throw new Error('会话并排已关闭，请先在「插件 → KimiCode+」中开启');
-    for (const handle of [...state.pluginMainAreas.values()]) handle.dispose();
-    closeSessions();
     const chat = document.querySelector('.chat');
     const composer = document.querySelector('.composer');
     const container = composer?.closest('.chat-main') || chat?.closest('.chat-main');
     if (!container || !composer) throw new Error('主聊天区契约未就绪');
+    for (const handle of [...state.pluginMainAreas.values()]) handle.dispose();
+    closeSessions();
     state.sessionSidebarRelease ??= acquireSidebarCollapseBound();
     state.sessionContainer = container;
     state.sessionRelease = contain(container, 'sessions');
@@ -1142,7 +1144,17 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
     state.sessionHostElement = element;
     syncSessionHeaderBound();
     const host = makeHost(closeSessions);
-    state.sessionHandle = mount(element, 'sessions', host, { initialExtraIds: extraIds, onNativeRestore: closeSessions });
+    try {
+      state.sessionHandle = mount(element, 'sessions', host, {
+        initialExtraIds: extraIds, onNativeRestore: closeSessions,
+        bindBeside: (add?: (id: string) => void) => {
+          if (state.sessionHostElement === element) state.addBeside = add;
+        },
+      });
+    } catch (error) {
+      closeSessions();
+      throw error;
+    }
   }
 
   // --- Official settings dialog & sections ---------------------------------

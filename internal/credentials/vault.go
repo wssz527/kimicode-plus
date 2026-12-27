@@ -24,6 +24,8 @@ var errVaultPassword = errors.New("cannot unlock vault")
 
 var refPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,199}$`)
 
+const maxStatusAutoUnlockRetries = 2
+
 // unlockMu serializes the expensive unlock/reset paths (600k PBKDF2 rounds and
 // OS key store calls). It is separate from mu so Status and Unlocked never wait
 // behind a slow Keychain prompt, which is what used to stall /health.
@@ -33,14 +35,16 @@ var refPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,199}$`)
 // delete-and-rekey transaction. Without that, a write that copied the old key
 // could land in the freshly emptied vault and become undecryptable.
 type Vault struct {
-	db        *sql.DB
-	mu        sync.RWMutex
-	unlockMu  sync.Mutex
-	cipherMu  sync.RWMutex
-	key       []byte
-	keyStore  OSKeyStore
-	onReset   func(context.Context) error
-	osManaged bool
+	db                  *sql.DB
+	mu                  sync.RWMutex
+	unlockMu            sync.Mutex
+	cipherMu            sync.RWMutex
+	key                 []byte
+	keyStore            OSKeyStore
+	onReset             func(context.Context) error
+	osManaged           bool
+	osKeychainRetryable bool
+	statusRetryCount    int
 }
 
 type VaultStatus struct {
@@ -50,6 +54,7 @@ type VaultStatus struct {
 	OSKeychain          bool     `json:"osKeychain"`
 	OSKeychainAvailable bool     `json:"osKeychainAvailable"`
 	OSKeychainBackend   string   `json:"osKeychainBackend"`
+	OSKeychainRetryable bool     `json:"osKeychainRetryable"`
 	LegacyPasswordVault bool     `json:"legacyPasswordVault"`
 }
 
@@ -97,6 +102,12 @@ func validVaultSecret(secret string) bool { return len(secret) >= 12 && len(secr
 func (v *Vault) Unlock(ctx context.Context, password string) error {
 	v.unlockMu.Lock()
 	defer v.unlockMu.Unlock()
+	v.mu.RLock()
+	retryable := v.osKeychainRetryable
+	v.mu.RUnlock()
+	if retryable {
+		return ErrLocked
+	}
 	if err := v.unlockLocked(ctx, password); err != nil {
 		return err
 	}
@@ -157,21 +168,29 @@ func (v *Vault) unlockLocked(ctx context.Context, password string) error {
 	v.mu.Lock()
 	clear(v.key)
 	v.key = key
+	v.osKeychainRetryable = false
+	v.statusRetryCount = 0
 	v.mu.Unlock()
 	return nil
 }
 
 func (v *Vault) Lock() {
+	v.unlockMu.Lock()
+	defer v.unlockMu.Unlock()
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	clear(v.key)
 	v.key = nil
+	v.osKeychainRetryable = false
+	v.statusRetryCount = 0
 }
 
 func (v *Vault) UseKeyStore(store OSKeyStore) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.keyStore = store
+	v.osKeychainRetryable = false
+	v.statusRetryCount = 0
 }
 
 func (v *Vault) UseOnReset(callback func(context.Context) error) {
@@ -194,15 +213,25 @@ func (v *Vault) metaExists(ctx context.Context) (bool, error) {
 
 // AutoUnlock opens the vault with the key kept by the OS. It is safe to call on
 // every start: without a usable key store, or when the stored key does not open
-// an existing vault, the vault stays locked and waits for a manual password.
+// an existing vault, the vault stays locked and waits for a manual password. A
+// temporary OS key store read failure leaves the vault locked and retryable
+// without overwriting any existing OS key store item.
 func (v *Vault) AutoUnlock(ctx context.Context) error {
 	v.unlockMu.Lock()
 	defer v.unlockMu.Unlock()
+	return v.autoUnlockLocked(ctx, true)
+}
+
+func (v *Vault) autoUnlockLocked(ctx context.Context, resetRetryBudget bool) error {
 	if v.Unlocked() {
 		return nil
 	}
 	store := v.keyStoreRef()
 	if store == nil || !store.Available() {
+		v.mu.Lock()
+		v.osKeychainRetryable = false
+		v.statusRetryCount = 0
+		v.mu.Unlock()
 		return nil
 	}
 	initialized, err := v.metaExists(ctx)
@@ -210,12 +239,29 @@ func (v *Vault) AutoUnlock(ctx context.Context) error {
 		return err
 	}
 	secret, found, loadErr := store.Load(ctx)
+	if loadErr != nil {
+		v.mu.Lock()
+		v.osManaged = false
+		v.osKeychainRetryable = true
+		if resetRetryBudget {
+			v.statusRetryCount = 0
+		}
+		v.mu.Unlock()
+		return nil
+	}
 	if !initialized {
-		if loadErr != nil || !found || !validVaultSecret(secret) {
+		if !found || !validVaultSecret(secret) {
 			if secret, err = randomVaultSecret(); err != nil {
 				return err
 			}
 			if err = store.Save(ctx, secret); err != nil {
+				v.mu.Lock()
+				v.osManaged = false
+				v.osKeychainRetryable = true
+				if resetRetryBudget {
+					v.statusRetryCount = 0
+				}
+				v.mu.Unlock()
 				return err
 			}
 		}
@@ -227,11 +273,21 @@ func (v *Vault) AutoUnlock(ctx context.Context) error {
 		v.mu.Unlock()
 		return nil
 	}
-	if loadErr != nil || !found || !validVaultSecret(secret) {
+	if !found || !validVaultSecret(secret) {
+		v.mu.Lock()
+		v.osManaged = false
+		v.osKeychainRetryable = false
+		v.statusRetryCount = 0
+		v.mu.Unlock()
 		return nil
 	}
 	if err = v.unlockLocked(ctx, secret); err != nil {
 		if errors.Is(err, errVaultPassword) {
+			v.mu.Lock()
+			v.osManaged = false
+			v.osKeychainRetryable = false
+			v.statusRetryCount = 0
+			v.mu.Unlock()
 			return nil
 		}
 		return err
@@ -240,6 +296,25 @@ func (v *Vault) AutoUnlock(ctx context.Context) error {
 	v.osManaged = true
 	v.mu.Unlock()
 	return nil
+}
+
+// Status reads never queue behind a keychain prompt. An explicit retry can
+// exceed the startup budget, but cannot reopen a deliberately locked vault.
+func (v *Vault) tryStatusAutoUnlock(ctx context.Context, manual bool) {
+	if ctx.Err() != nil || !v.unlockMu.TryLock() {
+		return
+	}
+	defer v.unlockMu.Unlock()
+	v.mu.Lock()
+	retry := len(v.key) == 0 && v.keyStore != nil && v.osKeychainRetryable &&
+		(manual || v.statusRetryCount < maxStatusAutoUnlockRetries)
+	if retry && !manual {
+		v.statusRetryCount++
+	}
+	v.mu.Unlock()
+	if retry {
+		_ = v.autoUnlockLocked(ctx, false)
+	}
 }
 
 // Reset discards every stored secret and starts a fresh key, which is the only
@@ -257,6 +332,8 @@ func (v *Vault) Reset(ctx context.Context) (err error) {
 	clear(v.key)
 	v.key = nil
 	v.osManaged = false
+	v.osKeychainRetryable = false
+	v.statusRetryCount = 0
 	store := v.keyStore
 	v.mu.Unlock()
 	defer v.cipherMu.Unlock()
@@ -300,6 +377,7 @@ func (v *Vault) Reset(ctx context.Context) (err error) {
 		return err
 	}
 	if err := store.Save(ctx, secret); err != nil {
+		// An explicit reset has already removed all entries. Allow manual setup.
 		return err
 	}
 	if err := v.unlockLocked(ctx, secret); err != nil {
@@ -319,9 +397,10 @@ func (v *Vault) OSKeychainManaged() bool {
 	return v.osManaged
 }
 
-// Status reports vault metadata without disclosing secrets. LegacyPasswordVault
-// marks an initialized vault that stays locked because no OS key opened it, so
-// the UI can offer the password prompt or the reset path.
+// Status reports vault metadata without disclosing secrets. OSKeychainRetryable
+// marks a temporary OS key store failure that can be retried, while
+// LegacyPasswordVault marks an initialized vault that stays locked because no
+// matching OS key was available, so manual unlock recovery or reset can be used.
 func (v *Vault) Status(ctx context.Context) VaultStatus {
 	status, _ := v.status(ctx)
 	return status
@@ -331,6 +410,7 @@ func (v *Vault) status(ctx context.Context) (VaultStatus, error) {
 	v.mu.RLock()
 	unlocked := len(v.key) > 0
 	osManaged := v.osManaged
+	osKeychainRetryable := v.osKeychainRetryable
 	store := v.keyStore
 	v.mu.RUnlock()
 	refs := []string{}
@@ -357,14 +437,17 @@ func (v *Vault) status(ctx context.Context) (VaultStatus, error) {
 	if store != nil {
 		backend = store.BackendName()
 	}
+	available := store != nil && store.Available()
+	retryable := available && !unlocked && osKeychainRetryable
 	return VaultStatus{
 		Unlocked:            unlocked,
 		Refs:                refs,
 		Backend:             "AES256_GCM_PBKDF2",
 		OSKeychain:          osManaged,
-		OSKeychainAvailable: store != nil && store.Available(),
+		OSKeychainAvailable: available,
 		OSKeychainBackend:   backend,
-		LegacyPasswordVault: initialized && !unlocked && !osManaged,
+		OSKeychainRetryable: retryable,
+		LegacyPasswordVault: initialized && !unlocked && !osManaged && !retryable,
 	}, nil
 }
 
@@ -549,14 +632,17 @@ func (v *Vault) ListWithPrefix(ctx context.Context, prefix string) ([]string, er
 	return refs, rows.Err()
 }
 func (v *Vault) Register(mux *http.ServeMux) {
-	mux.HandleFunc("GET /enhance/v1/credentials", func(w http.ResponseWriter, r *http.Request) {
+	statusHandler := func(w http.ResponseWriter, r *http.Request) {
+		v.tryStatusAutoUnlock(r.Context(), r.Method == http.MethodPost)
 		status, err := v.status(r.Context())
 		if err != nil {
 			httpx.Fail(w, 500, "VAULT_STORAGE", "无法读取凭据库")
 			return
 		}
 		httpx.JSON(w, 200, status)
-	})
+	}
+	mux.HandleFunc("GET /enhance/v1/credentials", statusHandler)
+	mux.HandleFunc("POST /enhance/v1/credentials/retry", statusHandler)
 	mux.HandleFunc("POST /enhance/v1/credentials/unlock", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Password string `json:"password"`

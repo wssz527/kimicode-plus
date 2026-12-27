@@ -76,7 +76,7 @@ interface Options {
   close?: () => Promise<void>;
   window?: { close?(): Promise<void>; closeHud?(): Promise<void> };
   resize?: (size: Size) => Promise<{ height: number }>;
-  request?: (method: string, id: string) => unknown;
+  request?: (method: string, id: string, params: Row) => unknown;
   invoke?: (name: string) => unknown;
   read?: (key: string) => void | Promise<void>;
   write?: (key: string, value: unknown) => void | Promise<void>;
@@ -126,7 +126,7 @@ async function mount(t: TestContext, opts: Options = {}) {
     },
     core: {
       async request(method: string, params: { id: string }) {
-        const custom = opts.request?.(method, params.id);
+        const custom = opts.request?.(method, params.id, params);
         if (custom !== undefined) return custom;
         if (method === "sessions.list") return { items: sessions };
         if (method === "sessions.view") return {
@@ -911,4 +911,74 @@ test("a legacy idle session that moved to a different completed turn no longer r
   assert.equal(classify({ ...session, turn_id: "", updated_at: now - 6000 }).stalledOrError.length, 1);
   assert.equal(classify({ ...session, turn_id: "failed", last_turn_reason: "" }).stalledOrError.length, 1);
   assert.equal(classify({ ...session, phase: "error" }).stalledOrError.length, 1);
+});
+
+
+test("manual pause is immediate, conflicts are never replayed and idle sessions can be released", async t => {
+  const events = new EventTarget();
+  hudEvents(t, events);
+  const sessions: Row[] = [running];
+  const sent: Row[] = [];
+  let revision = "r1";
+  let items: Row[] = [];
+  const h = await mount(t, { main: true, sessions, request(method, id, params) {
+    if (method === "automation.holds") return { revision, items };
+    if (method !== "automation.hold.set") return;
+    sent.push(params);
+    if (revision === "r1") {
+      revision = "r2";
+      throw Object.assign(new Error("state changed"), { status: 409 });
+    }
+    assert.equal(id, "s1");
+    assert.equal(params.expectedRevision, revision);
+    items = params.held ? [{ id, until: new Date(now + 3600_000).toISOString() }] : [];
+    revision = params.held ? "r3" : "r4";
+    return { revision, items };
+  }});
+  const press = async (label: string) => {
+    const button = h.root.querySelectorAll("button").find(el => el.textContent === label);
+    assert.ok(button, label);
+    button.click();
+    await h.tick(5);
+  };
+  await press("暂停 1h");
+  assert.equal(sent.length, 1, "a conflict must not cause an automatic replay");
+  await press("暂停 1h");
+  assert.equal(sent.length, 2);
+  sessions.length = 0;
+  events.dispatchEvent(new Event("blur"));
+  events.dispatchEvent(new Event("focus"));
+  await h.tick(500);
+  assert.equal(h.root.querySelector(".ekdp-ck-card"), null);
+  assert.ok(h.root.querySelector(".ekdp-ck-holds"));
+  await press("提前恢复"); await press("取消");
+  assert.equal(sent.length, 2);
+  await press("提前恢复"); await press("确认恢复");
+  assert.deepEqual(sent.map(row => [row.expectedRevision, row.held]), [["r1", true], ["r2", true], ["r3", false]]);
+  assert.equal(h.root.querySelector(".ekdp-ck-holds"), null);
+});
+
+test("rapid focus after an offline return preserves the original approval baseline", async t => {
+  const events = new EventTarget();
+  hudEvents(t, events);
+  let offline = false;
+  const sessions: Row[] = [running];
+  const h = await mount(t, { main: true, sessions, request(method) {
+    if (method === "sessions.list" && offline) throw new Error("failed to fetch");
+  }});
+  const back = async () => {
+    events.dispatchEvent(new Event("blur"));
+    events.dispatchEvent(new Event("focus"));
+    await h.tick(100);
+  };
+  assert.equal(h.root.querySelector(".ekdp-ck-away"), null);
+  sessions.push(waiting);
+  offline = true;
+  await back();
+  assert.equal(h.root.querySelector(".ekdp-ck-away"), null);
+  offline = false;
+  await back();
+  assert.equal(h.root.querySelectorAll(".ekdp-ck-away-row").length, 1);
+  h.root.querySelector(".ekdp-ck-away")!.querySelector(".ekdp-ck-icon-btn")!.click();
+  assert.equal(h.root.querySelector(".ekdp-ck-away"), null);
 });

@@ -420,6 +420,7 @@ export interface RendererState {
   sessionHeaderObserver: ResizeObserver | null;
   sessionHostElement: HTMLDivElement | null;
   sessionHandle: SurfaceHandle | null;
+  addBeside?: (id: string) => void;
   sessionRelease: (() => void) | null;
   sessionSidebarRelease: (() => void) | null;
   picker: HTMLDialogElement | null;

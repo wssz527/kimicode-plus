@@ -13,6 +13,23 @@ import { createNode, disposeKitList, listen } from "./dom.js";
 
 const WHEEL_ITEM_HEIGHT = 36;
 
+function getViewHours(view) {
+  if (!view || typeof view !== "object") return null;
+  if (view.pinned && Number(view.pinnedDurationMinutes) > 0) {
+    return clampLeaseHours(Math.round(Number(view.pinnedDurationMinutes) / 60));
+  }
+  if (view.untilAt) {
+    const ms = new Date(view.untilAt).getTime() - Date.now();
+    if (Number.isFinite(ms) && ms > 0) {
+      return clampLeaseHours(Math.round(ms / 3_600_000));
+    }
+  }
+  if (Number(view.durationMinutes) > 0) {
+    return clampLeaseHours(Math.round(Number(view.durationMinutes) / 60));
+  }
+  return null;
+}
+
 export function createSessionLeaseCard(ctx, doc, controller, options = {}) {
   const { state } = controller;
   const kit = ctx.ui?.kit;
@@ -95,6 +112,7 @@ export function createSessionLeaseCard(ctx, doc, controller, options = {}) {
       if (Date.now() < ignoreScrollUntil) return;
       clearTimeout(snapTimer);
       snapTimer = setTimeout(() => {
+        if (state.saving) return;
         const idx = Math.max(0, Math.min(HOUR_OPTIONS.length - 1, Math.round((wheelCol.scrollTop || 0) / WHEEL_ITEM_HEIGHT)));
         const h = HOUR_OPTIONS[idx];
         if (h !== state.hoursDraft) controller.setHours(h);
@@ -179,7 +197,10 @@ export function createSessionLeaseCard(ctx, doc, controller, options = {}) {
   errorTextEl.setAttribute("role", "alert");
   const retryBtn = createNode(doc, "button", "ekdp-cg-btn ekdp-cg-btn--ghost", "重试读取");
   retryBtn.type = "button";
-  disposers.push(listen(retryBtn, "click", () => void controller.load(true)));
+  disposers.push(listen(retryBtn, "click", () => {
+    if (state.saving || state.loading || !state.id) return;
+    void controller.load(true);
+  }));
   errorBox.append(errorTextEl, retryBtn);
   errorBox.hidden = true;
 
@@ -204,9 +225,22 @@ export function createSessionLeaseCard(ctx, doc, controller, options = {}) {
     const view = state.view;
     const hours = clampLeaseHours(state.hoursDraft);
     const hasSession = Boolean(state.id);
-    const isRunning = Boolean(view?.inFlight || (view?.leaseId && view.effectiveEnabled && view.state !== "stopped"));
-    const isPinned = Boolean(view?.pinned);
-    const stopAlert = friendlyStopAlert(view?.stoppedReason, view?.stoppedDetail);
+    const hasView = Boolean(
+      hasSession
+      && view
+      && typeof view === "object"
+      && view.sessionId === state.id
+      && typeof view.effectiveEnabled === "boolean",
+    );
+    const isUnconfirmed = Boolean(state.saveUnconfirmed);
+    const isReadFailed = Boolean(state.readFailed);
+    const hasReliableView = hasSession && hasView && !isReadFailed && !isUnconfirmed;
+    const canMutate = hasReliableView && !state.saving && !state.loading;
+    const isRunning = hasReliableView && Boolean(view.inFlight || (view.leaseId && view.effectiveEnabled && view.state !== "stopped"));
+    const isPinned = hasReliableView && Boolean(view.pinned);
+    const stopAlert = hasReliableView ? friendlyStopAlert(view.stoppedReason, view.stoppedDetail) : "";
+    const activeHours = isRunning ? getViewHours(view) : null;
+    const atMaxHours = (activeHours !== null ? activeHours : hours) >= MAX_LEASE_HOURS;
 
     const sessionTitle = options.getSessionTitle?.(state.id)
       || state.pinnedItems?.find?.(item => item.sessionId === state.id)?.title
@@ -217,12 +251,23 @@ export function createSessionLeaseCard(ctx, doc, controller, options = {}) {
 
     if (!hasSession) {
       renderBadge("未打开会话", "neutral");
-    } else if (state.loading && !view) {
+    } else if (state.saving) {
+      renderBadge("保存中…", "neutral");
+    } else if (state.loading && !hasView) {
       renderBadge("读取中…", "neutral");
+    } else if (state.loading) {
+      renderBadge("刷新中…", "neutral");
+    } else if (isUnconfirmed) {
+      renderBadge("状态待确认", "warning");
+    } else if (isReadFailed) {
+      renderBadge("读取失败", "warning");
+    } else if (!hasView) {
+      renderBadge("状态未知", "warning");
     } else if (isRunning) {
-      renderBadge(`${isPinned ? "常驻保活中" : "单次保活中"} · ${hours} 小时`, "success");
+      const modeLabel = isPinned ? "常驻保活中" : "单次保活中";
+      renderBadge(activeHours !== null ? `${modeLabel} · ${activeHours} 小时` : modeLabel, "success");
     } else if (isPinned) {
-      renderBadge(view?.globalEnabled ? "离开后自动续保" : "已标记（全局已停）", view?.globalEnabled ? "info" : "neutral");
+      renderBadge(view.globalEnabled ? "离开后自动续保" : "已标记（全局已停）", view.globalEnabled ? "info" : "neutral");
     } else if (stopAlert) {
       renderBadge("保活已暂停", "warning");
     } else {
@@ -231,9 +276,11 @@ export function createSessionLeaseCard(ctx, doc, controller, options = {}) {
 
     pinBtn.hidden = !hasSession;
     pinBtn.classList.toggle("is-pinned", isPinned);
-    pinBtn.setAttribute("aria-pressed", String(isPinned));
-    pinBtn.textContent = isPinned ? "★ 已标记常驻" : "☆ 标记常驻";
-    pinBtn.disabled = state.saving || !hasSession;
+    pinBtn.setAttribute("aria-pressed", hasReliableView ? String(isPinned) : "mixed");
+    pinBtn.textContent = !hasReliableView
+      ? (state.loading ? "常驻状态读取中" : "常驻状态未知")
+      : (isPinned ? "★ 已标记常驻" : "☆ 标记常驻");
+    pinBtn.disabled = !canMutate;
 
     wheelSection.hidden = !hasSession;
     wheelReadout.textContent = `${hours} 小时`;
@@ -269,30 +316,59 @@ export function createSessionLeaseCard(ctx, doc, controller, options = {}) {
       btn.disabled = state.saving;
     }
 
-    const untilShort = isRunning && view?.untilAt ? formatShortTime(view.untilAt) : "";
-    wheelHint.textContent = untilShort
-      ? `约每 25 分钟静默续一次 · 本轮最多保活至 ${untilShort}`
-      : `约每 25 分钟静默续一次 · 最多保活至 ${formatEndClock(hours * 60)}`;
+    const untilShort = isRunning && view.untilAt ? formatShortTime(view.untilAt) : "";
+    if (state.loading && !hasView) {
+      wheelHint.textContent = "正在读取状态，确认后可操作";
+    } else if (state.loading) {
+      wheelHint.textContent = "正在刷新状态";
+    } else if (isUnconfirmed) {
+      wheelHint.textContent = "上次结果未确认，不会自动重试，请刷新核对";
+    } else if (isReadFailed) {
+      wheelHint.textContent = "读取失败，请重试后再操作";
+    } else if (!hasView) {
+      wheelHint.textContent = "状态未知，请刷新核对";
+    } else {
+      wheelHint.textContent = untilShort
+        ? `约每 25 分钟静默续一次 · 本轮最多保活至 ${untilShort}`
+        : `约每 25 分钟静默续一次 · 最多保活至 ${formatEndClock(hours * 60)}`;
+    }
 
     actionStopped.hidden = isRunning;
     actionRunning.hidden = !isRunning;
-    startBtn.disabled = state.saving || !hasSession;
+    startBtn.disabled = !canMutate;
     startBtn.textContent = state.saving
       ? "保存中…"
-      : (isPinned ? `开始常驻保活（每次 ${hours} 小时）` : `单次保活 ${hours} 小时`);
-    extendBtn.disabled = state.saving || !hasSession || hours >= MAX_LEASE_HOURS;
-    extendBtn.textContent = hours >= MAX_LEASE_HOURS ? "已达最长 8 小时" : "延长 1 小时";
-    stopBtn.disabled = state.saving || !hasSession;
+      : (state.loading
+        ? "读取中…"
+        : (!hasReliableView
+          ? "等待状态确认"
+          : (isPinned ? `开始常驻保活（每次 ${hours} 小时）` : `单次保活 ${hours} 小时`)));
+    extendBtn.disabled = !canMutate || atMaxHours;
+    extendBtn.textContent = atMaxHours ? "已达最长 8 小时" : "延长 1 小时";
+    stopBtn.disabled = !canMutate;
 
-    statusLine.textContent = state.loading && !view ? "正在读取当前会话保活状态…" : state.message;
+    statusLine.textContent = state.loading && !hasView
+      ? "正在读取状态"
+      : (state.loading
+        ? "正在刷新状态"
+        : (hasReliableView ? state.message : ""));
     statusLine.hidden = !statusLine.textContent;
 
     alertBox.textContent = stopAlert;
     alertBox.hidden = !stopAlert;
 
-    errorTextEl.textContent = state.error;
-    retryBtn.hidden = !state.readFailed;
-    errorBox.hidden = !state.error;
+    const needsRefresh = hasSession && (isReadFailed || isUnconfirmed || (!state.loading && !hasView));
+    const fallbackUnknownText = needsRefresh && !state.error
+      ? (isUnconfirmed
+        ? "上次提交未确认，请刷新核对"
+        : "状态暂不可用，请刷新核对")
+      : "";
+    const showRefresh = needsRefresh || (hasSession && Boolean(state.error));
+    errorTextEl.textContent = state.error || fallbackUnknownText;
+    retryBtn.textContent = isReadFailed && !isUnconfirmed ? "重试读取" : "刷新状态";
+    retryBtn.hidden = !showRefresh;
+    retryBtn.disabled = state.saving || state.loading || !hasSession;
+    errorBox.hidden = !errorTextEl.textContent && !showRefresh;
   }
 
   const unsubscribe = controller.subscribe(render);

@@ -262,7 +262,7 @@ export function resolveRowModelRecord({ providerId, rowModelId, rawItems = [], n
   const managed = providerId.startsWith("managed:");
   const model = saved ?? {
     id: writeKey, qualifiedKey: writeKey, provider: providerId, modelId: cleanId, name: cleanId,
-    knownCaps: [], customCaps: [], thinking: "none", adaptiveThinking: false, supportEfforts: [],
+    knownCaps: [], customCaps: [], thinking: "none", supportEfforts: [],
     maxContextSize: parseTokenSize(rowContextText).value || 0, maxOutputSize: knownOutputs?.get(writeKey),
     managed, readonly: managed, readonlyReason: "",
   };

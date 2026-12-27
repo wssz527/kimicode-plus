@@ -38,7 +38,7 @@ test("the active permissions section keeps the guard switch independent of unsav
   const source = readFileSync("../plugins/agent-config-src/src/ui/permissions-section.js", "utf8");
   assert.match(source, /rules: base\.rules\.map\(serializeRuleRow\),\s*dangerousCommandGuard: Boolean\(nextValue\)/);
   assert.ok(source.includes("applyRulesSnapshot(res, { preserveRulesDraft: state.rulesDirty })"));
-  assert.ok(source.includes("危险命令防护已关闭并读回核对"));
+  assert.ok(source.includes("危险命令防护已关闭，下次操作生效"));
 });
 
 test("the active rules response preserves every submitted field and reports the guard readback", () => {

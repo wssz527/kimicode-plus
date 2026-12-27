@@ -77,7 +77,7 @@ test("standalone settings retain the hidden custom credential preference and mer
   const cleanup = await settingsPanel.renderSettings({ storage, plugin: { version: "1.0.12" }, core: { request: async () => ({ items: [{ name: "translator", stored: true, unlocked: true }] }) } }, doc.body);
   onCleanup(cleanup);
   const service = doc.body.querySelector('select[aria-label="翻译服务"]') as Field;
-  const credential = doc.body.querySelector('button[aria-label="请求时由核心注入凭据"]')!;
+  const credential = doc.body.querySelector('button[aria-label="翻译时使用已保存密钥"]')!;
   const save = doc.body.querySelector(".ekdp-button-primary")!;
   service.value = "bing";
   change(service, "change");

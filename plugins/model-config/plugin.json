@@ -1,10 +1,10 @@
 {
   "id": "kimicode-plus.model-config",
   "name": "模型能力配置",
-  "version": "1.0.7",
-  "minCoreVersion": "0.2.33",
+  "version": "1.1.0",
+  "minCoreVersion": "0.2.36",
   "apiVersion": 2,
-  "description": "在官方「高级」模型弹窗中补齐思考模式、思考等级与目录推荐，支持批量配置与模型库同步。",
+  "description": "在官方「高级」弹窗查看默认档位，设置思考模式、支持档位与输出上限，支持批量配置和模型库同步。",
   "author": "KimiCode+",
   "license": "MIT",
   "hostVersions": ["1.*"],

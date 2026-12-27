@@ -1117,6 +1117,29 @@ func TestDefaultCheckCoreHealthValidatesPIDAndPortBeforeCredentials(t *testing.T
 	})
 }
 
+func TestWindowsLauncherRejectsOldCoreBeforeTouchingHost(t *testing.T) {
+	dir := t.TempDir()
+	rec := coreHealthTestRecord("http://127.0.0.1:8321", os.Getpid())
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "runtime.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = RunWindowsLauncher(t.Context(), WindowsLaunchOptions{DataDir: dir, KimiExecutable: "Kimi Code.exe", Profile: dir}, WindowsLauncherDeps{
+		VerifyBinary:    func(string) (WindowsBinaryInfo, error) { return WindowsBinaryInfo{}, nil },
+		CheckCoreHealth: func(context.Context, CoreRuntimeRecord) bool { return true },
+		CurrentSID:      func(context.Context) (string, error) { t.Fatal("reached host discovery"); return "", nil },
+		ListProcesses:   func(context.Context) ([]WindowsProcessInfo, error) { return nil, nil },
+		ListListeners:   coreHealthTestListeners(rec.PID),
+		SpawnDetached:   func(string, []string) (int, error) { t.Fatal("spawned process"); return 0, nil },
+	})
+	if err == nil || !strings.Contains(err.Error(), "0.2.36") {
+		t.Fatalf("launcher accepted old core: %v", err)
+	}
+}
+
 func TestAttachWindowsCDPAndRunWindowsLauncherEndToEnd(t *testing.T) {
 	// 1. Mock Core server handling /enhance/v1/health, /enhance/v1/pair, /enhance/v1/desktop/bridge-session.
 	pairToken := strings.Repeat("p", 48)
@@ -1127,7 +1150,7 @@ func TestAttachWindowsCDPAndRunWindowsLauncherEndToEnd(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"status":"OK","version":"0.2.0"}`))
+		_, _ = w.Write([]byte(`{"status":"OK","version":"0.2.36"}`))
 	})
 	coreMux.HandleFunc("POST /enhance/v1/pair", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"sessionToken": "sess-token-123"})
@@ -1217,7 +1240,7 @@ func TestAttachWindowsCDPAndRunWindowsLauncherEndToEnd(t *testing.T) {
 		URL:          coreSrv.URL,
 		PairingToken: pairToken,
 		PID:          os.Getpid(),
-		Version:      "0.2.0",
+		Version:      "0.2.36",
 	})
 	if err := os.WriteFile(filepath.Join(dataDir, "runtime.json"), runtimeJSON, 0o600); err != nil {
 		t.Fatal(err)

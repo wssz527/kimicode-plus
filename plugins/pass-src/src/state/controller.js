@@ -691,7 +691,7 @@ async function activate(ctx) {
     }
 
     if (sessionId !== state.currentSessionId) return;
-    const selectedPresets = PRESET_ORDER.filter(id => state.form.presets.has(id));
+    const selectedPresets = PRESET_ORDER.filter(id => state.form.presets.has(id) && !PRESETS[id].requiresConfirmation);
     const customCheck = sanitizeCustomPrefixes(state.form.customText, { windows: isWindowsPath(cwd) });
     if (!selectedPresets.includes("readonly") && customCheck.valid.length === 0) {
       setNotice("请至少勾选一个安全预设规则，或填写至少一条合法的自定义安全前缀。", "warning");
@@ -749,11 +749,7 @@ async function activate(ctx) {
       ...selectedPresets.filter(id => PRESETS[id] && !PRESETS[id].requiresConfirmation).map(id => PRESETS[id].label),
       ...(customCheck.valid.length > 0 ? [`自定义 ${customCheck.valid.length} 条`] : []),
     ];
-    const manualLabels = selectedPresets.filter(id => PRESETS[id]?.requiresConfirmation).map(id => PRESETS[id].label);
-    const ruleSummary = [
-      autoLabels.length ? `自动放行：${autoLabels.join("、")}` : "",
-      manualLabels.length ? `仍需逐次确认：${manualLabels.join("、")}` : "",
-    ].filter(Boolean).join("；");
+    const ruleSummary = `自动放行：${autoLabels.join("、")}`;
 
     appendAudit({
       sessionId,
@@ -872,7 +868,7 @@ async function activate(ctx) {
     if (disposed) return;
     state.auditLog = normalizeAuditList(savedAudit);
     if (Array.isArray(savedPrefs?.presets)) {
-      state.form.presets = new Set(savedPrefs.presets.filter(id => Boolean(PRESETS[id])));
+      state.form.presets = new Set(savedPrefs.presets.filter(id => PRESETS[id] && !PRESETS[id].requiresConfirmation));
     }
     if (DURATION_OPTIONS.includes(Number(savedPrefs?.durationMinutes))) {
       state.form.durationMinutes = Number(savedPrefs.durationMinutes);

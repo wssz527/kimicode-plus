@@ -188,9 +188,8 @@ function searchLightnessForContrast(sourceHex, againstHex, minRatio, { steps, st
   if (!clean || !cleanAgainst) return clean || sourceHex;
   if (contrastRatio(clean, cleanAgainst) >= minRatio) return clean;
   const rgb = parseHexRgb(clean);
-  const againstLum = hexLuminance(cleanAgainst);
   const hsl = rgbToHsl(rgb.r, rgb.g, rgb.b);
-  const direction = againstLum > 0.5 ? -1 : 1;
+  const direction = contrastRatio("#000000", cleanAgainst) >= contrastRatio("#ffffff", cleanAgainst) ? -1 : 1;
 
   let bestHex = clean;
   let bestRatio = contrastRatio(clean, cleanAgainst);
@@ -215,7 +214,7 @@ export function ensureAccessibleForForeground(bgHex, fgHex, minRatio = WCAG_AA_N
 export function ensureAccessibleInk(hex, surfaceHex, minRatio = WCAG_AA_NORMAL) {
   const clean = sanitizeHex(hex);
   if (!clean) return clean;
-  return searchLightnessForContrast(clean, surfaceHex, minRatio, { steps: 60, stepSize: 0.015, minL: 0.08, maxL: 0.94 });
+  return searchLightnessForContrast(clean, surfaceHex, minRatio, { steps: 68, stepSize: 0.015, minL: 0, maxL: 1 });
 }
 
 export function mixHex(hexA, hexB, weightA = 0.5) {

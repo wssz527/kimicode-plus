@@ -430,8 +430,11 @@ function simulateBackendSaveOfficialForm(
       }
       if (!hasWireKey(item, "adaptive_thinking", "adaptiveThinking") || isFieldUnchangedFromOpening(openEntry, "adaptive_thinking", rawSnap.adaptive_thinking)) {
         delete item.adaptiveThinking;
-        if (typeof storedWire.adaptive_thinking === "boolean") item.adaptive_thinking = storedWire.adaptive_thinking;
-        else delete item.adaptive_thinking;
+        // Mirror mergeOfficialFormExistingModel when the edited mode loses the toggle.
+        const removedToggle = storedWire.capabilities.includes("thinking") && !cleanWireList(item.capabilities).includes("thinking");
+        if (typeof storedWire.adaptive_thinking === "boolean" && !(removedToggle && storedWire.adaptive_thinking)) {
+          item.adaptive_thinking = storedWire.adaptive_thinking;
+        } else delete item.adaptive_thinking;
       }
       if (!hasWireKey(item, "default_effort", "defaultEffort") || isFieldUnchangedFromOpening(openEntry, "default_effort", rawSnap.default_effort)) {
         delete item.defaultEffort;
@@ -1821,7 +1824,7 @@ test("merges pending model capabilities into POST /api/v1/providers and PUT /api
     assert.equal(putRes.ok, true);
     assert.equal(saveCalls.length, 1);
     const mergedNew = saveCalls[0]!.mergedPayload!.models.find(m => m.model === "brand-new")!;
-    assert.deepEqual(mergedNew.capabilities, ["tool_use", "thinking", "always_thinking"]);
+    assert.deepEqual(mergedNew.capabilities, ["tool_use", "always_thinking"]);
     assert.equal(mergedNew.max_output_size, 32768);
     assert.equal(store.size, 0, "consumed pending entries must be cleared on PUT 200 OK");
     assert.equal(doc.getCreateCalls(), 0);
@@ -1835,7 +1838,7 @@ test("merges pending model capabilities into POST /api/v1/providers and PUT /api
 test("pending PUT keeps its opening context for conflicts, and a late response cannot consume a newer draft", async () => {
   const f = loadFixture();
   const key = Symbol.for("ekd.providerPendingModels");
-  const drafts = new Map([["beta", {max_context_size: 131072, capabilities:["dynamically_loaded_tools"]}]]);
+  const drafts = new Map([["beta", {max_context_size: 131072, capabilities:["dynamically_loaded_tools"], originalModelId:"beta", expectedRevision:"old"}]]);
   (f.context as Record<PropertyKey, unknown>)[key] = new Map([["team", drafts]]);
   const put = () => f.context.fetch("http://127.0.0.1:54321/api/v1/providers/team", {
     method:"PUT", body:JSON.stringify({models:[{model:"beta",max_context_size:65536}]}),
@@ -1845,6 +1848,9 @@ test("pending PUT keeps its opening context for conflicts, and a late response c
       const opening = (payload.opening as SaveOfficialFormCall["opening"]).beta;
       assert.equal(opening?.raw.max_context_size, 65536);
       const sent = (payload.payload as SaveOfficialFormCall["payload"]).models[0]!;
+      assert.deepEqual(structuredClone(payload.expectedModels), [{ modelId: "beta", originalModelId: "beta", expectedRevision: "old" }]);
+      assert.equal(Object.hasOwn(sent, "expectedRevision"), false);
+      assert.equal(Object.hasOwn(sent, "originalModelId"), false);
       assert.equal(sent.max_context_size, 131072);
       assert.deepEqual(structuredClone(sent.capabilities), ["dynamically_loaded_tools"]);
       throw Object.assign(new Error("max_context_size changed"), {status:409});
@@ -1854,7 +1860,7 @@ test("pending PUT keeps its opening context for conflicts, and a late response c
     f.setSaveOfficialFormOverride(async payload => {
       const result = simulateBackendSaveOfficialForm(f.config, "team", payload.payload as SaveOfficialFormCall["payload"],
         payload.opening as SaveOfficialFormCall["opening"]).result;
-      drafts.set("beta", {max_context_size:262144,capabilities:[]});
+      drafts.set("beta", {max_context_size:262144,capabilities:[],originalModelId:"beta",expectedRevision:"new"});
       return result;
     });
     assert.equal((await put()).status, 200);
@@ -1876,10 +1882,34 @@ test("a new-provider draft cannot overwrite an unrelated existing provider PUT w
   } finally { f.enhance.remove(); }
 });
 
-test("pending PUT clears the last capability, effort defaults and output instead of restoring stored values", async () => {
+test("pending PUT leaves the thinking protocol to the provider when the draft only sets mode and limits", async () => {
+  for (const thinking of ["none", "always", "toggle"]) {
+    for (const stored of [{}, { adaptiveThinking: false }, ...(thinking === "toggle" ? [{ adaptiveThinking: true }] : [])]) {
+      const beta = { maxContextSize: 65536, capabilities: thinking === "none" ? [] : [thinking === "always" ? "always_thinking" : "thinking"], ...stored };
+      const f = loadFixture(undefined, "team", { readOfficialConfig: () => ({
+        providers: { team: { type: "openai" } }, models: { "team/beta": beta },
+      }) });
+      f.config.models["team/beta"] = structuredClone(beta);
+      (f.context as Record<PropertyKey, unknown>)[Symbol.for("ekd.providerPendingModels")] =
+        new Map([["team", new Map([["beta", { thinking, max_context_size: 131072 }]])]]);
+      try {
+        const res = await f.context.fetch("http://127.0.0.1:54321/api/v1/providers/team", {
+          method: "PUT", body: JSON.stringify({ models: [{ model: "beta", max_context_size: 65536 }] }),
+        });
+        assert.equal(res.status, 200);
+        const sent = f.saveCalls[0]!.payload.models[0]!;
+        assert.equal(Object.hasOwn(sent, "adaptive_thinking"), false);
+        assert.equal(sent.max_context_size, 131072);
+        assert.equal(f.config.models["team/beta"]?.adaptiveThinking, stored.adaptiveThinking);
+      } finally { f.enhance.remove(); }
+    }
+  }
+});
+
+test("pending PUT clears writable fields on a model without effort defaults", async () => {
   const beta = {
     maxContextSize: 65536, maxOutputSize: 1024, capabilities: ["thinking", "dynamically_loaded_tools"],
-    supportEfforts: ["high"], adaptiveThinking: true, defaultEffort: "high", offEffort: "none",
+    supportEfforts: ["high"], adaptiveThinking: true,
   };
   const f = loadFixture(undefined, "team", { readOfficialConfig: () => ({
     providers: { team: { type: "openai" } }, models: { "team/beta": beta },
@@ -1895,6 +1925,10 @@ test("pending PUT clears the last capability, effort defaults and output instead
       method: "PUT", body: JSON.stringify({ models: [{ model: "beta", max_context_size: 65536 }] }),
     });
     assert.equal(response.status, 200);
-    assert.deepEqual(f.config.models["team/beta"], { maxContextSize: 65536, adaptiveThinking: false });
+    const sent = f.saveCalls[0]!.payload.models[0]!;
+    assert.equal(Object.hasOwn(sent, "default_effort"), false);
+    assert.equal(Object.hasOwn(sent, "off_effort"), false);
+    assert.equal(Object.hasOwn(sent, "adaptive_thinking"), false);
+    assert.deepEqual(f.config.models["team/beta"], { maxContextSize: 65536 });
   } finally { f.enhance.remove(); }
 });

@@ -1,6 +1,6 @@
 import DIALOG_CSS from '../styles/dialog.css';
 import { createWorkspaceCheck, requiresWorkspaceConfirmation, workspaceRiskKey } from '../services/workspace.js';
-import { SCHEDULER_ICON, READONLY_TEMPLATES, PERMISSION_MODES, PROMPT_VARIABLES, WEEKDAY_ITEMS, SCHEDULE_TABS, LEGACY_SCHEDULE_LABELS, QUICK_TIMES, QUICK_MULTI_TIMES,
+import { SCHEDULER_ICON, READONLY_TEMPLATES, PERMISSION_MODES, getPermissionMode, requiresWorkspaceProtection, PROMPT_VARIABLES, WEEKDAY_ITEMS, SCHEDULE_TABS, LEGACY_SCHEDULE_LABELS, QUICK_TIMES, QUICK_MULTI_TIMES,
   INTERVAL_PRESETS, formatModelOptionLabel, effortOptionsForModel, previewPromptTemplate, localDateOffset, normalizeClock, parseTimesList,
   resolveDefaultCwd, formatSchedulePreview, defaultDraft, switchScheduleKind, buildScheduleRule } from '../model/schedule-rule.js';
 import { estimateNextRun } from '../model/next-run.js';
@@ -63,10 +63,40 @@ export function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refr
       }
       return String(draft.cwd || "").trim();
     }
+    function clearWorkspaceConfirmation() {
+      confirmedWorkspace = null;
+      draft.confirmDirtyYolo = false;
+    }
+    function currentConfirmationScope() {
+      return {
+        permissionMode: draft.permissionMode,
+        mode: draft.mode,
+        sessionId: draft.mode === "bound_session" ? draft.sessionId : "",
+        cwd: effectiveYoloCwd(),
+      };
+    }
+    function isWorkspaceConfirmed(scope, status) {
+      if (!confirmedWorkspace || !requiresWorkspaceProtection(scope.permissionMode) || !status) return false;
+      return confirmedWorkspace.permissionMode === scope.permissionMode
+        && confirmedWorkspace.mode === scope.mode
+        && confirmedWorkspace.sessionId === scope.sessionId
+        && confirmedWorkspace.cwd === scope.cwd
+        && confirmedWorkspace.risk === workspaceRiskKey(status);
+    }
     function scheduleGitCheck(immediate = false) {
-      const cwd = effectiveYoloCwd();
-      if (confirmedWorkspace?.cwd !== cwd) confirmedWorkspace = null;
-      workspace.schedule(draft.permissionMode === "yolo" ? cwd : null, immediate ? 0 : 320);
+      const scope = currentConfirmationScope();
+      if (
+        confirmedWorkspace
+        && (
+          confirmedWorkspace.permissionMode !== scope.permissionMode
+          || confirmedWorkspace.mode !== scope.mode
+          || confirmedWorkspace.sessionId !== scope.sessionId
+          || confirmedWorkspace.cwd !== scope.cwd
+        )
+      ) {
+        clearWorkspaceConfirmation();
+      }
+      workspace.schedule(requiresWorkspaceProtection(scope.permissionMode) ? scope.cwd : null, immediate ? 0 : 320);
     }
 
     const dialog = doc.createElement("dialog");
@@ -218,8 +248,10 @@ export function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refr
             onClick: () => {
               draft.name = tpl.name;
               draft.prompt = tpl.prompt;
+              if (draft.permissionMode !== "manual") clearWorkspaceConfirmation();
               draft.permissionMode = "manual";
               renderDialog();
+              scheduleGitCheck(true);
             },
           }),
         ));
@@ -323,6 +355,7 @@ export function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refr
           text: "新开会话",
           "aria-pressed": draft.mode === "new_session" ? "true" : "false",
           onClick: () => {
+            if (draft.mode !== "new_session") clearWorkspaceConfirmation();
             draft.mode = "new_session";
             if (!draft.cwd) {
               draft.cwd = resolveDefaultCwd("", state.sessions, draft.sessionId, activeSessionId);
@@ -336,6 +369,7 @@ export function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refr
           text: "绑定已有会话",
           "aria-pressed": draft.mode === "bound_session" ? "true" : "false",
           onClick: () => {
+            if (draft.mode !== "bound_session") clearWorkspaceConfirmation();
             draft.mode = "bound_session";
             renderDialog();
             scheduleGitCheck(true);
@@ -360,7 +394,7 @@ export function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refr
           onInput: e => {
             const nextCwd = e.target.value;
             if (nextCwd.trim() !== draft.cwd.trim()) {
-              draft.confirmDirtyYolo = false;
+              clearWorkspaceConfirmation();
             }
             cwdEditRevision += 1;
             draft.cwd = nextCwd;
@@ -386,7 +420,7 @@ export function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refr
                   if (!isMounted() || revision !== cwdEditRevision) return;
                   if (typeof picked === "string" && picked.trim()) {
                     if (picked.trim() !== draft.cwd.trim()) {
-                      draft.confirmDirtyYolo = false;
+                      clearWorkspaceConfirmation();
                     }
                     draft.cwd = picked.trim();
                   }
@@ -431,6 +465,7 @@ export function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refr
           el(doc, "label", { class: "ekd-sd-check" }, [
             el(doc, "input", {
               type: "checkbox",
+              role: "switch", class: "ekdp-p-switch",
               checked: draft.archiveOnRead,
               onChange: e => { draft.archiveOnRead = e.target.checked; updateArchiveHint(); },
             }),
@@ -438,7 +473,7 @@ export function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refr
           ]),
           el(doc, "p", {
             class: "ekd-sd-hint",
-            text: "新开会话标题将自动加上「[定时] 」前缀；不需要自动归档时可取消勾选。",
+            text: "新开会话标题将自动加上「[定时] 」前缀；可随时关闭自动归档。",
           }),
           archiveHint,
         ]));
@@ -446,15 +481,14 @@ export function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refr
         const sessSelect = el(doc, "select", {
           class: "ekd-sd-select",
           onChange: e => {
-            if (draft.sessionId !== e.target.value) confirmedWorkspace = null;
-            draft.sessionId = e.target.value;
-            const found = state.sessions.find(s => s.id === draft.sessionId);
-            if (found?.cwd) {
-              if (found.cwd.trim() !== draft.cwd.trim()) {
-                draft.confirmDirtyYolo = false;
-              }
+            const nextSessionId = e.target.value;
+            const found = state.sessions.find(s => s.id === nextSessionId);
+            const nextCwd = found?.cwd || "";
+            if (draft.sessionId !== nextSessionId || nextCwd.trim() !== draft.cwd.trim()) {
+              clearWorkspaceConfirmation();
             }
-            draft.cwd = found?.cwd || "";
+            draft.sessionId = nextSessionId;
+            draft.cwd = nextCwd;
             scheduleGitCheck(true);
           },
         }, [
@@ -477,7 +511,7 @@ export function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refr
         bodyChildren.push(el(doc, "div", { class: "ekd-sd-field" }, [
           el(doc, "label", { class: "ekd-sd-label" }, [el(doc, "strong", { text: "绑定会话" })]),
           sessSelect,
-          el(doc, "p", { class: "ekd-sd-hint", text: "若到点时该会话正忙，调度器最多等待 10 分钟；超时将记为跳过。" }),
+          el(doc, "p", { class: "ekd-sd-hint", text: "到点时该会话若正忙，最多等待 10 分钟，超时记为跳过。" }),
         ]));
       }
 
@@ -558,42 +592,45 @@ export function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refr
       const permSelect = el(doc, "select", {
         class: "ekd-sd-select",
         onChange: e => {
-          draft.permissionMode = e.target.value;
-          if (draft.permissionMode !== "yolo") {
-            draft.confirmDirtyYolo = false;
+          const nextPermissionMode = e.target.value;
+          if (nextPermissionMode !== draft.permissionMode) {
+            clearWorkspaceConfirmation();
           }
+          draft.permissionMode = nextPermissionMode;
           renderDialog();
           scheduleGitCheck(true);
         },
       }, PERMISSION_MODES.map(m => el(doc, "option", { value: m.value, text: m.label })));
       permSelect.value = draft.permissionMode;
-      const permNote = PERMISSION_MODES.find(m => m.value === draft.permissionMode)?.note || "";
+      const permNote = getPermissionMode(draft.permissionMode)?.note || "";
 
       const buildYoloNodes = () => {
-        if (draft.permissionMode !== "yolo") return [];
+        if (!requiresWorkspaceProtection(draft.permissionMode)) return [];
         if (workspace.pending()) return [el(doc, "p", { class: "ekd-sd-hint", text: "正在检查项目目录的 Git 工作区状态…" })];
         const status = workspace.status();
         if (!status) return [];
-        if (status.kind === "clean") return [el(doc, "p", { class: "ekd-sd-ok-hint", text: "Git 工作区干净，可以使用免审批模式。" })];
+        const scope = currentConfirmationScope();
+        const modeLabel = `${getPermissionMode(scope.permissionMode)?.label || scope.permissionMode}模式`;
+        if (status.kind === "clean") return [];
         if (status.kind === "outside-git") return [el(doc, "p", { class: "ekd-sd-hint", text: "当前目录未检测到 Git 工作区。" })];
         const dirty = status.kind === "dirty";
         const sample = Array.isArray(status.sample) ? status.sample.join("\n") : "";
-        const cwd = effectiveYoloCwd();
         return [el(doc, "div", { class: "ekd-sd-warn", "data-ekd-yolo-dirty": "true", role: "alert" }, [
           el(doc, "div", { text: dirty
-            ? `项目目录是 Git 仓库，且当前存在 ${Math.max(1, Number(status.dirtyCount || 0))} 处未提交改动。免审批模式可能修改或覆盖这些文件。`
+            ? `项目目录是 Git 仓库，且当前存在 ${Math.max(1, Number(status.dirtyCount || 0))} 处未提交改动。${modeLabel}可能修改或覆盖这些文件。`
             : `未知工作区状态。${status.error || "无法确认目录状态"}，请核对目录并确认风险。` }),
           sample ? el(doc, "pre", { class: "ekd-sd-warn-sample", text: sample }) : null,
           el(doc, "label", { class: "ekd-sd-check" }, [
-            el(doc, "input", { type: "checkbox", checked: confirmedWorkspace?.cwd === cwd && confirmedWorkspace?.risk === workspaceRiskKey(status),
+            el(doc, "input", { type: "checkbox", checked: isWorkspaceConfirmed(scope, status),
               "data-ekd-confirm-dirty-yolo": "true", onChange: e => {
-                confirmedWorkspace = e.target.checked ? { cwd, risk: workspaceRiskKey(status) } : null;
+                confirmedWorkspace = e.target.checked ? { ...scope, risk: workspaceRiskKey(status) } : null;
+                draft.confirmDirtyYolo = Boolean(e.target.checked);
                 errorMsg = "";
                 errorNode.textContent = "";
                 errorNode.hidden = true;
               },
             }),
-            dirty ? "确认在有未提交改动的目录中使用免审批模式" : "确认在未知工作区状态下使用免审批模式",
+            dirty ? `确认在有未提交改动的目录中使用${modeLabel}` : `确认在未知工作区状态下使用${modeLabel}`,
           ]),
         ])];
       };
@@ -677,7 +714,7 @@ export function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refr
         if (!next) return value.scheduleKind === "once" && value.date
           ? "这次执行时间已过或日期无效，请选择将来的时间。"
           : "当前计划没有下一次执行，请检查时间与有效期。";
-        return `预计下次执行：${formatDateTime(next.toISOString())}（估算，保存后以核心排程为准）`;
+        return `预计下次执行 ${formatDateTime(next.toISOString())}（估算，保存后按实际计划为准）`;
       }
       const previewBar = el(doc, "div", { class: "ekd-sd-preview", role: "status", "aria-live": "polite" }, [
         makeSvg(doc, SCHEDULER_ICON, 15),
@@ -697,7 +734,7 @@ export function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refr
       if (LEGACY_SCHEDULE_LABELS[draft.scheduleKind]) {
         tabItems.push({ value: draft.scheduleKind, label: LEGACY_SCHEDULE_LABELS[draft.scheduleKind] });
       }
-      const freqTabs = el(doc, "div", { class: "ekd-sd-freq-seg", role: "group", "aria-label": "调度频率" }, tabItems.map(item =>
+      const freqTabs = el(doc, "div", { class: "ekd-sd-freq-seg", role: "group", "aria-label": "执行频率" }, tabItems.map(item =>
         el(doc, "button", {
           type: "button",
           class: "ekd-sd-freq-btn",
@@ -887,6 +924,7 @@ export function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refr
           el(doc, "label", { class: "sched-check" }, [
             el(doc, "input", {
               type: "checkbox",
+              role: "switch", class: "ekdp-p-switch",
               checked: draft.testMode,
               onChange: e => { draft.testMode = e.target.checked; updatePreview(); },
             }),
@@ -979,6 +1017,7 @@ export function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refr
           el(doc, "label", { class: "sched-check" }, [
             el(doc, "input", {
               type: "checkbox",
+              role: "switch", class: "ekdp-p-switch",
               checked: draft.lastDay,
               onChange: e => { draft.lastDay = e.target.checked; updatePreview(); },
             }),
@@ -1060,7 +1099,7 @@ export function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refr
       }
 
       bodyChildren.push(el(doc, "div", { class: "ekd-sd-field" }, [
-        el(doc, "div", { class: "ekd-sd-label" }, [el(doc, "strong", { text: "调度频率（按本机时区计算）" })]),
+        el(doc, "div", { class: "ekd-sd-label" }, [el(doc, "strong", { text: "执行频率（按本机时区计算）" })]),
         el(doc, "div", { class: "ekd-sd-sched-card" }, [
           previewBar,
           freqTabs,
@@ -1101,17 +1140,25 @@ export function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refr
         if (busy) return;
         busy = true;
         errorMsg = "";
-        const checkedCwd = effectiveYoloCwd();
-        const permissionMode = draft.permissionMode;
+        const scope = currentConfirmationScope();
+        const checkedCwd = scope.cwd;
+        const permissionMode = scope.permissionMode;
+        const needsWorkspaceCheck = requiresWorkspaceProtection(permissionMode);
         let startingRun = false;
         try {
-          const result = permissionMode === "yolo" ? await workspace.ensure(checkedCwd, { revalidate: true }) : null;
+          const result = needsWorkspaceCheck ? await workspace.ensure(checkedCwd, { revalidate: true }) : null;
           if (!isMounted()) return;
-          if (permissionMode !== draft.permissionMode || permissionMode === "yolo" && (!result || result.cwd !== effectiveYoloCwd())) {
+          const nextScope = currentConfirmationScope();
+          if (
+            scope.permissionMode !== nextScope.permissionMode
+            || scope.mode !== nextScope.mode
+            || scope.sessionId !== nextScope.sessionId
+            || (needsWorkspaceCheck && (!result || result.cwd !== nextScope.cwd))
+          ) {
             throw new Error("项目目录或权限在检查期间发生变化，请再次保存。");
           }
           const needsConfirmation = requiresWorkspaceConfirmation(result?.status);
-          const confirmed = needsConfirmation && confirmedWorkspace?.cwd === result.cwd && confirmedWorkspace.risk === workspaceRiskKey(result.status);
+          const confirmed = needsConfirmation && isWorkspaceConfirmed(scope, result.status);
           if (needsConfirmation && !confirmed) {
             throw new Error(result.status.kind === "dirty"
               ? "项目目录存在未提交的 Git 改动，请先清理工作区或勾选上方风险确认后再保存。"
@@ -1124,7 +1171,7 @@ export function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refr
             id: draft.id || undefined,
             name: draft.name,
             prompt: draft.prompt,
-            cwd: draft.permissionMode === "yolo" ? checkedCwd : draft.cwd,
+            cwd: needsWorkspaceCheck ? checkedCwd : draft.cwd,
             mode: draft.mode,
             sessionId: draft.mode === "bound_session" ? draft.sessionId : "",
             model: draft.model,
@@ -1144,7 +1191,7 @@ export function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refr
           if (saved?.id) draft.id = saved.id;
           if (!isMounted()) return;
           if (andRunNow) {
-            if (!saved?.id) throw new Error("任务已保存，但核心没有返回任务 id，无法立即试运行。");
+            if (!saved?.id) throw new Error("任务已保存，但未取得任务编号，无法立即试运行。");
             startingRun = true;
             await ctx.core.request("schedule.runNow", { id: saved.id });
             state.activeTab = "runs";
@@ -1166,7 +1213,7 @@ export function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refr
       const head = el(doc, "div", { class: "ekd-sd-head" }, [
         el(doc, "div", {}, [
           el(doc, "h2", { text: draft.id ? "编辑定时任务" : "新建定时任务" }),
-          el(doc, "p", { text: "任务由 KimiCode+ 核心持久调度，仅在官方客户端 KAP 连通时执行。" }),
+          el(doc, "p", { text: "仅在官方客户端已打开并连接时自动执行。" }),
         ]),
         el(doc, "button", {
           type: "button",
@@ -1181,7 +1228,7 @@ export function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refr
           class: "ekd-sd-foot-note",
           text: state.kapConnected
             ? "建议先用低频配置「立即试运行」一次，确认输出与权限符合预期。"
-            : "KAP 未连接：可以先保存任务，等官方客户端连通后再试运行。",
+            : "客户端未连接，可先保存任务。打开官方客户端并保持登录后再试运行。",
         }),
         el(doc, "button", { type: "button", class: "ekd-sd-btn", text: "取消", disabled: busy, onClick: closeDialog }),
         el(doc, "button", {
@@ -1191,7 +1238,7 @@ export function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refr
           // 核心只在 KAP 连通时执行任务；离线状态下点了也只会失败，
           // 所以直接禁用并把原因写在提示里。
           disabled: busy || !state.kapConnected,
-          title: state.kapConnected ? "" : "KAP 未连接时无法执行任务；打开官方客户端并保持登录后再试运行。",
+          title: state.kapConnected ? "" : "客户端未连接，无法执行任务。请打开官方客户端并保持登录后再试运行。",
           onClick: () => void submit(true),
         }),
         el(doc, "button", {
@@ -1230,7 +1277,7 @@ export function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refr
     } else {
       dialog.setAttribute("open", "true");
     }
-    if (draft.permissionMode === "yolo") scheduleGitCheck(true);
+    if (requiresWorkspaceProtection(draft.permissionMode)) scheduleGitCheck(true);
     const originalCwd = effectiveYoloCwd();
     void Promise.all([refreshSessions(), refreshModels()]).finally(() => {
       catalogPending = false;

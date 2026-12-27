@@ -50,6 +50,17 @@ export function createFloatingPetRenderer(runtime, floatingCss) {
       el(doc, "button", {
         type: "button",
         class: "pet-mini-btn",
+        text: "看看任务",
+        title: "看看当前已读任务状态",
+        onClick: e => {
+          e.stopPropagation();
+          if (runtime.isDisposed()) return;
+          runtime.inspectTaskStatus();
+        },
+      }),
+      el(doc, "button", {
+        type: "button",
+        class: "pet-mini-btn",
         text: "图集",
         title: "打开桌面宠物图集与设置面板",
         onClick: e => {
@@ -95,7 +106,7 @@ export function createFloatingPetRenderer(runtime, floatingCss) {
       win,
       doc,
       isDisposed: () => runtime.isDisposed(),
-      getPosition: () => state.position,
+      getPosition: () => ({ ...state.position, x: state.position.x + (stage.offsetLeft || 0) }),
       getSize: () => runtime.getPetPixelSize(),
       getViewport: () => runtime.getViewportSize(),
       getDockToEdge: () => state.settings.dockToEdge,
@@ -123,6 +134,14 @@ export function createFloatingPetRenderer(runtime, floatingCss) {
       },
     });
 
+    function onContextMenu(e) {
+      if (runtime.isDisposed()) return;
+      e.preventDefault();
+      e.stopPropagation();
+      runtime.inspectTaskStatus();
+    }
+    bodyBtn.addEventListener("contextmenu", onContextMenu);
+
     bodyBtn.addEventListener("keydown", e => {
       if (runtime.isDisposed()) return;
       if (e.key === "Enter" || e.key === " ") {
@@ -139,7 +158,7 @@ export function createFloatingPetRenderer(runtime, floatingCss) {
         const dx = e.key === "ArrowLeft" ? -step : (e.key === "ArrowRight" ? step : 0);
         const dy = e.key === "ArrowUp" ? -step : (e.key === "ArrowDown" ? step : 0);
         state.position = runtime.clampPosition({
-          x: state.position.x + dx,
+          x: state.position.x + (stage.offsetLeft || 0) + dx,
           y: state.position.y + dy,
           dockSide: "free",
         });
@@ -158,6 +177,8 @@ export function createFloatingPetRenderer(runtime, floatingCss) {
       stage.classList.toggle("is-hidden", !state.settings.visible);
       stage.classList.toggle("is-dragging", state.dragging);
       stage.classList.toggle("is-snapping", state.snapping && !state.dragging && !runtime.isReducedMotion());
+      stage.style.setProperty?.("--pet-x", `${x}px`);
+      stage.style.setProperty?.("--pet-size", `${size}px`);
       stage.style.transform = `translate3d(${x}px, ${y}px, 0)`;
 
       bodyBtn.classList.toggle("is-dragging", state.dragging);
@@ -172,11 +193,11 @@ export function createFloatingPetRenderer(runtime, floatingCss) {
         "aria-label",
         approvalCount > 0
           ? `桌面宠物：${approvalCount} 个待审批，点击或按回车跳转对话，可拖拽移动`
-          : `桌面宠物（${actionText}），单击互动，拖拽可移动位置`,
+          : `桌面宠物（${actionText}），单击互动，右键看看任务，拖拽可移动位置`,
       );
       bodyBtn.title = approvalCount > 0
         ? `${approvalCount} 个待审批 · 点击前往对话${pollingSuffix}`
-        : `桌面宠物 · ${actionText}（单击互动 / 拖拽移动）${pollingSuffix}`;
+        : `桌面宠物 · ${actionText}（单击互动 / 右键看看任务 / 拖拽移动）${pollingSuffix}`;
 
       statusDot.className = "pet-status-dot";
       if (state.settings.linkSessions) {
@@ -200,6 +221,12 @@ export function createFloatingPetRenderer(runtime, floatingCss) {
       miniBar.classList.toggle("pos-above", !miniCollidesWithBubble && wantsMiniAbove);
       miniBar.classList.toggle("pos-side-right", miniCollidesWithBubble && onLeftHalf);
       miniBar.classList.toggle("pos-side-left", miniCollidesWithBubble && !onLeftHalf);
+      const availableMiniWidth = miniCollidesWithBubble
+        ? (onLeftHalf ? vp.width - (x + size) - 16 : x - 16)
+        : vp.width - 16;
+      miniBar.style.flexWrap = "wrap";
+      miniBar.style.justifyContent = "center";
+      miniBar.style.maxWidth = `${Math.max(88, Math.min(vp.width - 16, availableMiniWidth))}px`;
 
       bubble.sync(activeBubble, { onLeftHalf, nearTop });
     }
@@ -211,6 +238,7 @@ export function createFloatingPetRenderer(runtime, floatingCss) {
     runtime.syncAnimationLoop();
 
     return () => {
+      bodyBtn.removeEventListener("contextmenu", onContextMenu);
       dragController.destroy();
       stopTheme();
       runtime.clearFloatingBinding(canvas, syncFloating);

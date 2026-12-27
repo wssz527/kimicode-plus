@@ -69,6 +69,7 @@ type automationSnapshot struct {
 	revision             uint64
 	lastActivity         time.Time
 	approvals            int
+	queuedInput          bool
 	quota                bool
 	probe429             bool
 	quotaTurnID          string
@@ -79,6 +80,7 @@ type automationSnapshot struct {
 	sessionModel         string
 	goal                 json.RawMessage
 	goalKnown            bool
+	goalEpoch            uint64
 	rateLimitAttribution *RateLimitAttribution
 }
 
@@ -126,10 +128,10 @@ func snapshotFromCache(cache cachedSession) automationSnapshot {
 	}
 	return automationSnapshot{
 		session: cache.session, revision: cache.revision, lastActivity: latestSessionActivity(cache),
-		approvals: len(cache.approvals), quota: quota, quotaTurnID: quotaTurnID,
+		approvals: len(cache.approvals), queuedInput: cache.queuedInput, quota: quota, quotaTurnID: quotaTurnID,
 		quotaUserMessageID: quotaUserMessageID, quotaUserText: quotaUserText, quotaRetryAfter: quotaRetryAfter,
 		quotaDetectedAt: quotaDetectedAt, sessionModel: sessionModel,
-		goal: append(json.RawMessage(nil), cache.goal...), goalKnown: cache.goalKnown,
+		goal: cloneGoalRaw(cache.goal), goalKnown: cache.goalKnown, goalEpoch: cache.goalEpoch,
 	}
 }
 
@@ -141,6 +143,11 @@ func latestSessionActivity(cached cachedSession) time.Time {
 }
 
 func (s *NativeService) snapshotWithAttribution(cache cachedSession) automationSnapshot {
+	if s != nil && cache.goalEpoch != 0 && !s.hasCurrentLiveGoalEpoch(cache.goalEpoch) {
+		cache.goal = nil
+		cache.goalKnown = false
+		cache.goalEpoch = 0
+	}
 	snap := snapshotFromCache(cache)
 	if !snap.quota || s == nil {
 		return snap
@@ -161,11 +168,19 @@ func (s *NativeService) snapshotWithAttribution(cache cachedSession) automationS
 }
 
 func (s *NativeService) automationSnapshot(id string) (automationSnapshot, bool) {
+	s.watchMu.Lock()
 	s.mu.Lock()
 	cache, ok := s.cache[id]
+	held := ok && s.mainAgentHeldLocked(id)
 	s.mu.Unlock()
+	s.watchMu.Unlock()
 	if !ok {
 		return automationSnapshot{}, false
+	}
+	if cache.goalEpoch != 0 && !s.hasCurrentLiveGoal(cache, held) {
+		cache.goal = nil
+		cache.goalKnown = false
+		cache.goalEpoch = 0
 	}
 	return s.snapshotWithAttribution(cache), true
 }
@@ -201,32 +216,47 @@ func contextRevision(snapshot automationSnapshot) string {
 }
 
 func goalBlocksAutomation(raw json.RawMessage) bool {
-	if len(raw) == 0 || string(raw) == "null" {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
 		return false
 	}
 	var goal struct {
 		Status string `json:"status"`
 		Budget struct {
-			RemainingTokens        *float64 `json:"remainingTokens"`
-			RemainingTurns         *float64 `json:"remainingTurns"`
-			RemainingWallClockMs   *float64 `json:"remainingWallClockMs"`
-			TokenBudgetReached     bool     `json:"tokenBudgetReached"`
-			TurnBudgetReached      bool     `json:"turnBudgetReached"`
-			WallClockBudgetReached bool     `json:"wallClockBudgetReached"`
-			OverBudget             bool     `json:"overBudget"`
+			RemainingTokens             *float64 `json:"remainingTokens"`
+			RemainingTokensSnake        *float64 `json:"remaining_tokens"`
+			RemainingTurns              *float64 `json:"remainingTurns"`
+			RemainingTurnsSnake         *float64 `json:"remaining_turns"`
+			RemainingWallClockMs        *float64 `json:"remainingWallClockMs"`
+			RemainingWallClockMsSnake   *float64 `json:"remaining_wall_clock_ms"`
+			TokenBudgetReached          bool     `json:"tokenBudgetReached"`
+			TokenBudgetReachedSnake     bool     `json:"token_budget_reached"`
+			TurnBudgetReached           bool     `json:"turnBudgetReached"`
+			TurnBudgetReachedSnake      bool     `json:"turn_budget_reached"`
+			WallClockBudgetReached      bool     `json:"wallClockBudgetReached"`
+			WallClockBudgetReachedSnake bool     `json:"wall_clock_budget_reached"`
+			OverBudget                  bool     `json:"overBudget"`
+			OverBudgetSnake             bool     `json:"over_budget"`
 		} `json:"budget"`
 	}
-	if json.Unmarshal(raw, &goal) != nil {
+	if json.Unmarshal([]byte(trimmed), &goal) != nil {
 		return true
 	}
-	if goal.Status != "" && goal.Status != "active" {
+	if !strings.EqualFold(strings.TrimSpace(goal.Status), "active") {
 		return true
 	}
 	budget := goal.Budget
-	if budget.OverBudget || budget.TokenBudgetReached || budget.TurnBudgetReached || budget.WallClockBudgetReached {
+	if budget.OverBudget || budget.OverBudgetSnake ||
+		budget.TokenBudgetReached || budget.TokenBudgetReachedSnake ||
+		budget.TurnBudgetReached || budget.TurnBudgetReachedSnake ||
+		budget.WallClockBudgetReached || budget.WallClockBudgetReachedSnake {
 		return true
 	}
-	for _, remaining := range []*float64{budget.RemainingTokens, budget.RemainingTurns, budget.RemainingWallClockMs} {
+	for _, remaining := range []*float64{
+		budget.RemainingTokens, budget.RemainingTokensSnake,
+		budget.RemainingTurns, budget.RemainingTurnsSnake,
+		budget.RemainingWallClockMs, budget.RemainingWallClockMsSnake,
+	} {
 		if remaining != nil && *remaining <= 0 {
 			return true
 		}
@@ -254,7 +284,7 @@ func goalBlocksIdle(snapshot automationSnapshot) bool {
 
 func pendingNativeInteraction(snapshot automationSnapshot) bool {
 	pending := snapshot.session.PendingInteraction
-	return snapshot.approvals > 0 || pending != "" && pending != "none"
+	return snapshot.approvals > 0 || snapshot.queuedInput || pending != "" && pending != "none"
 }
 
 func (s *NativeService) isKeepAliveProbeTurn(ctx context.Context, sessionID, turnID, userMessageID, userText string) bool {
@@ -595,7 +625,7 @@ func (s *NativeService) compactionWindow(ctx context.Context, settings Compactio
 }
 
 func (s *NativeService) runCompactionWithPrefetch(ctx context.Context, settings AutomationSettings, id string, now time.Time, prefetch *automationTickPrefetch) (nextAt time.Time) {
-	if s.isSafe() || s.isAutomationPausedForSwitch() || s.isSessionRecoveryOwned(settings, id) {
+	if s.isSafe() || s.isAutomationPausedForSwitch() || s.isSessionRecoveryOwned(settings, id) || s.sessionAutomationHeld(ctx, id) {
 		return
 	}
 	snapshot, ok := s.automationSnapshot(id)
@@ -674,7 +704,7 @@ func (s *NativeService) runCompactionWithPrefetch(ctx context.Context, settings 
 		return
 	}
 	latest, ok := s.automationSnapshot(id)
-	if !ok || latest.revision != snapshot.revision || latest.sessionModel != snapshot.sessionModel || latest.session.Busy || latest.session.MainTurnActive || pendingNativeInteraction(latest) || contextRevision(latest) != revision || sessionIsArchivedOrDone(latest.session) || goalBlocksIdle(latest) {
+	if !ok || latest.revision != snapshot.revision || latest.sessionModel != snapshot.sessionModel || compactionBlocked(latest, cache.LiveSignals{}) || contextRevision(latest) != revision || sessionIsArchivedOrDone(latest.session) || goalBlocksIdle(latest) {
 		s.automationMu.Unlock()
 		return
 	}
@@ -701,12 +731,56 @@ func (s *NativeService) runCompactionWithPrefetch(ctx context.Context, settings 
 		return now.Add(automationCooldown)
 	}
 	if !expiresAt.IsZero() && !maxTime(now, time.Now().UTC()).Before(expiresAt) {
-		_ = s.advanceCompaction(ctx, intent.ID, id, "pending", "cancelled", "发送前缓存窗口已结束", "", time.Now().UTC())
+		persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		_ = s.advanceCompaction(persistCtx, intent.ID, id, "pending", "cancelled", "发送前缓存窗口已结束", "", time.Now().UTC())
+		persistCancel()
 		return
 	}
-	_, err = s.kap.Request(ctx, http.MethodPost, "/sessions/"+url.PathEscape(id)+":compact", map[string]any{})
+	release, err := s.beginSessionAutomation(ctx, id)
+	if err != nil {
+		persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		_ = s.advanceCompaction(persistCtx, intent.ID, id, "pending", "failed", "发送前接管或本地设置读取失败，未发送压缩请求："+err.Error(), "", time.Now().UTC())
+		persistCancel()
+		return now.Add(automationCooldown)
+	}
+	blockedState := ""
+	blockedNote := ""
+	func() {
+		if release != nil {
+			defer release()
+		}
+		if ctx.Err() != nil {
+			blockedState = "failed"
+			blockedNote = "发送前上下文已取消，未发送压缩请求：" + ctx.Err().Error()
+			return
+		}
+		if !expiresAt.IsZero() && !maxTime(now, time.Now().UTC()).Before(expiresAt) {
+			blockedState = "cancelled"
+			blockedNote = "发送前缓存窗口已结束"
+			return
+		}
+		if s.isSafe() || s.isAutomationPausedForSwitch() || s.isSessionRecoveryOwned(freshSettings, id) {
+			blockedState = "failed"
+			blockedNote = "发送前自动化已暂停或被恢复接管，未发送压缩请求"
+			return
+		}
+		latest, ok := s.automationSnapshot(id)
+		if !ok || latest.sessionModel != snapshot.sessionModel || latest.session.UpdatedAt != snapshot.session.UpdatedAt || sessionIsArchivedOrDone(latest.session) || goalBlocksIdle(latest) || compactionBlocked(latest, s.automationLive(ctx, latest)) {
+			blockedState = "failed"
+			blockedNote = "发送前会话状态已变化或存在待处理人工输入，未发送压缩请求"
+			return
+		}
+		_, err = s.kap.Request(ctx, http.MethodPost, "/sessions/"+url.PathEscape(id)+":compact", map[string]any{})
+	}()
 	persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer persistCancel()
+	if blockedState != "" {
+		_ = s.advanceCompaction(persistCtx, intent.ID, id, "pending", blockedState, blockedNote, "", time.Now().UTC())
+		if blockedState == "cancelled" {
+			return
+		}
+		return now.Add(automationCooldown)
+	}
 	if err != nil {
 		nextAt = now.Add(automationCooldown)
 		if isUncertainRecoveryError(err) || ctx.Err() != nil {
@@ -913,6 +987,11 @@ func (s *NativeService) syncAutomationSessions(ctx context.Context, now time.Tim
 			cached.subagentTurns = nil
 			cached.interactions = retainEndedInteractions(cached.interactions)
 			cached.liveInteractionsCurrent = false
+		}
+		if cached.goalEpoch != 0 && (epoch == 0 || cached.goalEpoch != epoch || !s.mainAgentHeldLocked(id)) {
+			cached.goal = nil
+			cached.goalKnown = false
+			cached.goalEpoch = 0
 		}
 		if updated {
 			cached.ignoreTurnActivity = true

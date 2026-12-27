@@ -466,7 +466,7 @@ func (m *Manager) runAction(ctx context.Context, id, token, action string, param
 		}()
 	}
 	var value any
-	if strings.HasPrefix(action, "schedule.") && action != "schedule.checkGit" {
+	if action == "automation.hold.set" || (strings.HasPrefix(action, "schedule.") && action != "schedule.checkGit" && action != "schedule.summary") {
 		m.dataMu.RLock()
 		defer m.dataMu.RUnlock()
 		if err := m.ensureActiveWrite(id, token, item.source, item.installDigest); err != nil {

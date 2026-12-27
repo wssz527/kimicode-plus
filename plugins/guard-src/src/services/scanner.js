@@ -7,35 +7,92 @@ import { retainUncoveredAlerts } from "../state/alerts.js";
 
 const MAX_SCAN_SESSIONS = 6;
 const MAX_CACHE_TURN_SESSIONS = 3;
+const READ_ONLY_ACTIONS = new Set([
+  "sessions.list",
+  "sessions.view",
+  "sessions.history",
+  "tasks.list",
+  "cache.summary",
+  "cache.sessions",
+  "cache.turns",
+]);
+const INITIAL_RETRY_DELAY_MS = 150;
 
 export const GUARD_RPC_TIMEOUT_MS = 1200;
 export const GUARD_SCAN_TIMEOUT_MS = 5000;
 
-export function createScanDeadline(core, { rpcTimeoutMs = GUARD_RPC_TIMEOUT_MS, totalTimeoutMs = GUARD_SCAN_TIMEOUT_MS } = {}) {
+function isTemporaryTimeoutError(err, rpcTimedOut) {
+  if (rpcTimedOut) return true;
+  if (!err) return false;
+  if (err.name === "AbortError") return false;
+  if (err.name === "TimeoutError") return true;
+  if (err.status === 408 || err.status === 504) return true;
+  const code = typeof err.code === "string" ? err.code : "";
+  if (code === "PLUGIN_CAPABILITY_DENIED") return false;
+  if (/timeout|timed_out|etimedout/i.test(code)) return true;
+  return /超时|timed?\s*out|etimedout/i.test(errorText(err));
+}
+
+function waitWithSignal(ms, signal) {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+export function createScanDeadline(core, {
+  rpcTimeoutMs = GUARD_RPC_TIMEOUT_MS,
+  totalTimeoutMs = GUARD_SCAN_TIMEOUT_MS,
+  retryReadOnlyTimeout = false,
+  retryDelayMs = INITIAL_RETRY_DELAY_MS,
+} = {}) {
   const scan = new AbortController();
+  const deadlineAt = Date.now() + totalTimeoutMs;
   const timer = setTimeout(() => scan.abort(new Error("体检达到总时限")), totalTimeoutMs);
   return {
     signal: scan.signal,
     async request(action, params) {
-      if (scan.signal.aborted) throw scan.signal.reason;
-      const rpc = new AbortController();
-      const cancel = () => rpc.abort(scan.signal.reason);
-      scan.signal.addEventListener("abort", cancel, { once: true });
-      const timeout = setTimeout(() => rpc.abort(new Error(`${action} 读取超时`)), rpcTimeoutMs);
-      let rejectOnAbort;
-      const abort = new Promise((_, reject) => {
-        rejectOnAbort = () => reject(rpc.signal.reason);
-        rpc.signal.addEventListener("abort", rejectOnAbort, { once: true });
-      });
-      try {
-        return await Promise.race([
-          Promise.resolve().then(() => core.request(action, params, { signal: rpc.signal, timeoutMs: rpcTimeoutMs })),
-          abort,
-        ]);
-      } finally {
-        clearTimeout(timeout);
-        scan.signal.removeEventListener("abort", cancel);
-        rpc.signal.removeEventListener("abort", rejectOnAbort);
+      const maxRetries = retryReadOnlyTimeout && READ_ONLY_ACTIONS.has(action) ? 1 : 0;
+      for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        if (scan.signal.aborted) throw scan.signal.reason;
+        const rpc = new AbortController();
+        const cancel = () => rpc.abort(scan.signal.reason);
+        scan.signal.addEventListener("abort", cancel, { once: true });
+        let rpcTimedOut = false;
+        const timeout = setTimeout(() => {
+          rpcTimedOut = true;
+          rpc.abort(new Error(`${action} 读取超时`));
+        }, rpcTimeoutMs);
+        let rejectOnAbort;
+        const abort = new Promise((_, reject) => {
+          rejectOnAbort = () => reject(rpc.signal.reason);
+          rpc.signal.addEventListener("abort", rejectOnAbort, { once: true });
+        });
+        try {
+          return await Promise.race([
+            Promise.resolve().then(() => core.request(action, params, { signal: rpc.signal, timeoutMs: rpcTimeoutMs })),
+            abort,
+          ]);
+        } catch (err) {
+          if (attempt >= maxRetries || scan.signal.aborted || !isTemporaryTimeoutError(err, rpcTimedOut)) {
+            throw err;
+          }
+          if (deadlineAt - Date.now() <= retryDelayMs) throw err;
+        } finally {
+          clearTimeout(timeout);
+          scan.signal.removeEventListener("abort", cancel);
+          rpc.signal.removeEventListener("abort", rejectOnAbort);
+        }
+        await waitWithSignal(retryDelayMs, scan.signal);
       }
     },
     dispose() {
@@ -66,7 +123,7 @@ export function createGuardScanner({ ctx, state, isDisposed, getPanelRoot, notif
 
     scanInFlight = true;
     const generation = ++scanGeneration;
-    const scope = createScanDeadline(ctx.core);
+    const scope = createScanDeadline(ctx.core, { retryReadOnlyTimeout: !state.lastScanAt });
     scanScope = scope;
     const isCurrent = () => !isDisposed() && generation === scanGeneration;
     const request = scope.request;
@@ -328,11 +385,15 @@ export function createGuardScanner({ ctx, state, isDisposed, getPanelRoot, notif
 
       if (reason === "manual" && !state.scanError) {
         const visibleCount = getVisibleAlerts(nowMs).length;
-        setNotice("ok", visibleCount > 0 ? `巡检完成，发现 ${visibleCount} 项活跃告警。` : "巡检完成，三项护栏均正常。");
+        if (visibleCount > 0) setNotice("ok", `发现 ${visibleCount} 项提醒`);
+        else if (state.notice?.tone === "ok") state.notice = null;
+      } else if (state.scanError && state.notice?.tone === "ok") {
+        state.notice = null;
       }
     } catch (err) {
       if (isCurrent()) {
         state.scanError = `巡检失败：${errorText(err)}`;
+        if (state.notice?.tone === "ok") state.notice = null;
       }
     } finally {
       scope.dispose();

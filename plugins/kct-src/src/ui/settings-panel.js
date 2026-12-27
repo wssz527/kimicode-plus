@@ -17,7 +17,7 @@ const LANGUAGES = [
 const SERVICES = [
   ["bing", "Bing 翻译", "公共端点，无需密钥"],
   ["google", "Google 翻译", "公共端点，无需密钥"],
-  ["custom", "自定义服务", "OpenAI 兼容端点：远程 HTTPS 或本机 HTTP，密钥由核心托管注入"],
+  ["custom", "自定义服务", "OpenAI 兼容，远程 HTTPS 或本机 HTTP，密钥加密保存"],
 ];
 export async function renderSettings(ctx, element) {
   let disposed = false;
@@ -102,7 +102,7 @@ export async function renderSettings(ctx, element) {
   credentialInput.className = "ekdp-input";
   credentialInput.autocomplete = "off";
   wipeCredential = () => { credentialInput.value = ""; };
-  credentialInput.placeholder = "粘贴 API 密钥后保存";
+  credentialInput.placeholder = "粘贴密钥后保存";
   const credentialSave = document.createElement("button");
   credentialSave.type = "button";
   credentialSave.className = "ekdp-button";
@@ -113,16 +113,16 @@ export async function renderSettings(ctx, element) {
   credentialClear.textContent = "清除";
   const credentialBar = createNode("div", "ekdp-input-row");
   credentialBar.append(credentialInput, credentialSave, credentialClear);
-  const credentialField = stackedField("API 密钥（translator）", credentialState, credentialBar);
+  const credentialField = stackedField("服务密钥", credentialState, credentialBar);
 
   let useCredentialChecked = settings.useCredential !== false;
-  const credentialUseSwitch = createSwitch("请求时由核心注入凭据", useCredentialChecked, next => {
+  const credentialUseSwitch = createSwitch("翻译时使用已保存密钥", useCredentialChecked, next => {
     useCredentialChecked = next;
     dirty.add("useCredential");
   });
   const credentialUseRow = settingRow(
-    "请求时注入凭据",
-    "明文保存在系统加密凭据库中，插件只引用名称 translator。",
+    "翻译时使用密钥",
+    "密钥加密保存在本机，插件不留存，开启后翻译时发给所选服务。",
     credentialUseSwitch,
   );
 
@@ -148,7 +148,7 @@ export async function renderSettings(ctx, element) {
 
   const diagnostics = createNode("p", "ekdp-diag");
   diagnostics.setAttribute("aria-live", "polite");
-  let credentialSummary = "凭据未检查";
+  let credentialSummary = "密钥未检查";
   let cacheSummary = "缓存未检查";
 
   card.append(intro, primaryGroup, customGroup, cacheGroup, footer, diagnostics);
@@ -216,16 +216,16 @@ export async function renderSettings(ctx, element) {
         : null;
       credentialState.textContent = entry?.stored
         ? entry.unlocked
-          ? "已保存密钥，请求时可自动注入。"
-          : "已保存密钥，但凭据库处于锁定状态；解锁后才能带上它。"
+          ? "已保存，当前可用。"
+          : "已保存，当前已锁定，解锁后可用。"
         : "尚未保存密钥。";
-      credentialSummary = entry?.stored ? (entry.unlocked ? "凭据已保存" : "凭据已锁定") : "未保存凭据";
+      credentialSummary = entry?.stored ? (entry.unlocked ? "密钥已保存" : "密钥已锁定") : "未保存密钥";
       credentialClear.disabled = !entry?.stored;
       credentialUseSwitch.disabled = !entry?.stored;
     } catch (error) {
       if (disposed) return;
-      credentialState.textContent = `无法读取凭据状态：${messageOf(error)}`;
-      credentialSummary = "凭据状态不可读";
+      credentialState.textContent = `无法读取密钥状态，${messageOf(error)}`;
+      credentialSummary = "密钥状态不可读";
       credentialClear.disabled = true;
     }
     updateDiagnostics();
@@ -293,10 +293,10 @@ export async function renderSettings(ctx, element) {
     try {
       await ctx.core.request("credentials.save", { name: CREDENTIAL, value });
       credentialInput.value = "";
-      setStatus("密钥已写入凭据库，插件不再接触明文。", "ok");
+      setStatus("密钥已保存，插件不留存。", "ok");
       await refreshCredential();
     } catch (error) {
-      setStatus(`保存密钥失败：${messageOf(error)}`, "error");
+      setStatus(`保存密钥失败，${messageOf(error)}`, "error");
     } finally {
       credentialSave.disabled = false;
     }
@@ -306,10 +306,10 @@ export async function renderSettings(ctx, element) {
     credentialClear.disabled = true;
     try {
       await ctx.core.request("credentials.delete", { name: CREDENTIAL });
-      setStatus("已清除密钥引用。", "neutral");
+      setStatus("已清除密钥。", "neutral");
       await refreshCredential();
     } catch (error) {
-      setStatus(`清除失败：${messageOf(error)}`, "error");
+      setStatus(`清除失败，${messageOf(error)}`, "error");
     } finally {
       credentialClear.disabled = false;
     }

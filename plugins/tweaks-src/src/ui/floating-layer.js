@@ -213,9 +213,10 @@ export function createFloatingSkinRenderer(runtime) {
     const stickerImg = el(doc, "img", { class: "ekdp-skin-sticker", alt: "", "aria-hidden": "true", hidden: true });
     const pillDot = el(doc, "span", { class: "ekdp-skin-quick-swatch" });
     const pillLabel = el(doc, "span");
-    const pillBtn = el(doc, "button", { type: "button", class: "ekdp-skin-quick-pill" }, pillDot, pillLabel);
-    const menuEl = el(doc, "div", { class: "ekdp-skin-quick-menu", hidden: true });
-    const quickWrap = el(doc, "div", { class: "ekdp-skin-quick-wrap", "data-ekdp-skin-quick-switcher": "1", "data-ekdp-chat-only": "1", hidden: true }, pillBtn, menuEl);
+    const pillBtn = el(doc, "button", { type: "button", class: "ekdp-skin-quick-pill", "aria-haspopup": "dialog", "aria-expanded": "false" }, pillDot, pillLabel);
+    const noticeEl = el(doc, "div", { class: "ekdp-skin-quick-notice", role: "status", "aria-live": "polite", title: "点击关闭提示", hidden: true });
+    const menuEl = el(doc, "div", { class: "ekdp-skin-quick-menu", role: "dialog", "aria-label": "快捷换肤", hidden: true });
+    const quickWrap = el(doc, "div", { class: "ekdp-skin-quick-wrap", "data-ekdp-skin-quick-switcher": "1", "data-ekdp-chat-only": "1", hidden: true }, pillBtn, noticeEl, menuEl);
     const host = el(doc, "div", { class: "ekdp-skin-floating", "data-ekdp-managed": "1" }, styleEl, particlesEl, overlayEl, stickerImg, quickWrap);
     element.replaceChildren(host);
 
@@ -225,15 +226,72 @@ export function createFloatingSkinRenderer(runtime) {
     let lastPillKey = "";
     let lastMenuKey = "";
     let lastRightOffsetPx = -1;
+    let lastTopOffsetPx = -1;
+    let lastMenuMaxW = "";
+    let lastMenuMaxH = "";
+    let noticeTimer = null;
+    let noticeActive = false;
     let resizeRaf = null;
     let resizeObserver = null;
     const observedPanels = new Set();
+
+    function hideNotice() {
+      if (noticeTimer) {
+        clearTimeout(noticeTimer);
+        noticeTimer = null;
+      }
+      if (!noticeActive) return;
+      noticeActive = false;
+      noticeEl.hidden = true;
+      noticeEl.textContent = "";
+      if (!disposed) sync();
+    }
+
+    function showNotice(message, isError = false) {
+      if (disposed) return;
+      if (noticeTimer) clearTimeout(noticeTimer);
+      noticeActive = true;
+      noticeEl.textContent = String(message || "");
+      noticeEl.className = "ekdp-skin-quick-notice" + (isError ? " is-error" : "");
+      noticeEl.hidden = false;
+      quickWrap.hidden = false;
+      syncQuickOffset();
+      noticeTimer = setTimeout(() => {
+        noticeTimer = null;
+        hideNotice();
+      }, 4200);
+    }
+
+    async function selectSkinWithFeedback(skin) {
+      try {
+        const res = await runtime.selectSkin(skin.id);
+        if (res && res.ok === false) {
+          const detail = res.error ? `（${res.error}）` : "";
+          showNotice(`已切换为「${skin.name}」，但保存失败，仅临时生效${detail}`, true);
+        }
+      } catch (err) {
+        showNotice(err?.message || `切换「${skin.name}」失败`, true);
+      }
+    }
+
+    async function updatePrefsWithFeedback(patch, label) {
+      try {
+        const res = await runtime.updatePreferences(patch);
+        if (res && res.ok === false) {
+          const detail = res.error ? `（${res.error}）` : "";
+          showNotice(`${label}保存失败，仅临时生效${detail}`, true);
+        }
+      } catch (err) {
+        showNotice(err?.message || `${label}失败`, true);
+      }
+    }
 
     function closeMenu() {
       if (!menuOpen) return;
       menuOpen = false;
       lastMenuKey = "";
       menuEl.hidden = true;
+      pillBtn.setAttribute("aria-expanded", "false");
       element.dataset.ekdpLayer = "ambient";
     }
 
@@ -242,18 +300,48 @@ export function createFloatingSkinRenderer(runtime) {
       const active = snap.effectiveSkin;
       const prefs = snap.preferences;
       const scheme = snap.scheme === "dark" ? "dark" : "light";
+      const allSkins = runtime.getAllSkins();
+      const skinById = new Map(allSkins.map((skin) => [skin.id, skin]));
       const favorites = new Set(prefs.favoriteSkinIds || []);
-      const ordered = [
-        ...runtime.getAllSkins().filter((skin) => skin.id === OFFICIAL_SKIN_ID),
-        ...runtime.getAllSkins().filter((skin) => skin.id !== OFFICIAL_SKIN_ID && favorites.has(skin.id)),
-        ...runtime.getAllSkins().filter((skin) => skin.id !== OFFICIAL_SKIN_ID && !favorites.has(skin.id)),
-      ].slice(0, 12);
+      const recentSource = Array.isArray(prefs.recentSkinIds) ? prefs.recentSkinIds : [];
+      const recentIds = [];
+      const recentSeen = new Set();
+      for (const id of recentSource) {
+        if (!id || id === active.id || recentSeen.has(id) || !skinById.has(id)) continue;
+        recentSeen.add(id);
+        recentIds.push(id);
+        if (recentIds.length >= 3) break;
+      }
+      const recentSet = new Set(recentIds);
+      const prevSkin = recentIds.length > 0 ? skinById.get(recentIds[0]) : null;
+
+      const ordered = [];
+      const added = new Set();
+      const pushSkin = (skin) => {
+        if (!skin || added.has(skin.id) || ordered.length >= 12) return;
+        added.add(skin.id);
+        ordered.push(skin);
+      };
+      // Guarantee official and current active skin remain visible, then up to 3 recent, favorites, custom, and others.
+      pushSkin(skinById.get(OFFICIAL_SKIN_ID));
+      pushSkin(skinById.get(active.id));
+      for (const id of recentIds) pushSkin(skinById.get(id));
+      for (const skin of allSkins) {
+        if (favorites.has(skin.id)) pushSkin(skin);
+      }
+      for (const skin of allSkins) {
+        if (skin.tier === "custom" || !skin.builtin) pushSkin(skin);
+      }
+      for (const skin of allSkins) pushSkin(skin);
+
       const menuKey = [
         active.id,
         scheme,
         prefs.quickSwitcherCollapsed ? 1 : 0,
         prefs.soundMuted ? 1 : 0,
-        ordered.map((skin) => `${skin.id}:${skin.name}:${skin.palette?.[scheme]?.accent || ""}`).join(","),
+        recentIds.join(","),
+        prevSkin?.id || "",
+        ordered.map((skin) => `${skin.id}:${skin.name}:${skin.tier}:${skin.builtin ? 1 : 0}:${skin.palette?.[scheme]?.accent || ""}`).join(","),
       ].join("|");
       // Keep live interactive menu buttons mounted across focus/activity events;
       // replacing children between pointerdown/focusin and click drops the click.
@@ -261,17 +349,54 @@ export function createFloatingSkinRenderer(runtime) {
       lastMenuKey = menuKey;
       const list = el(doc, "div", { class: "ekdp-skin-quick-list" });
       for (const skin of ordered) {
-        const tag = skin.id === OFFICIAL_SKIN_ID ? "原版" : skin.tier === "showcase" ? "高定" : skin.tier === "custom" ? "自建" : "轻量";
+        const isOfficial = skin.id === OFFICIAL_SKIN_ID;
+        const isActive = skin.id === active.id;
+        const tag = isOfficial
+          ? "原版"
+          : isActive
+            ? "当前"
+            : recentSet.has(skin.id)
+              ? "最近"
+              : skin.tier === "showcase"
+                ? "高定"
+                : skin.tier === "custom"
+                  ? "自建"
+                  : "轻量";
         list.append(el(doc, "button", {
           type: "button",
-          class: "ekdp-skin-quick-item" + (skin.id === active.id ? " is-active" : ""),
-          onClick: (event) => { event.stopPropagation(); void runtime.selectSkin(skin.id); closeMenu(); },
+          class: "ekdp-skin-quick-item" + (isActive ? " is-active" : ""),
+          "aria-current": isActive ? "true" : undefined,
+          onClick: (event) => {
+            event.stopPropagation();
+            closeMenu();
+            void selectSkinWithFeedback(skin);
+          },
         },
           el(doc, "span", { class: "ekdp-skin-quick-swatch", style: { background: skin.palette?.[scheme]?.accent || "#1783ff" } }),
           el(doc, "span", { class: "ekdp-skin-quick-item__name", text: skin.name }),
           el(doc, "span", { class: "ekdp-skin-quick-item__tag", text: tag }),
         ));
       }
+      const prevBtn = prevSkin
+        ? el(doc, "button", {
+          type: "button",
+          class: "ekdp-skin-quick-prev",
+          title: `切回上一套：${prevSkin.name}`,
+          "aria-label": `切回上一套：${prevSkin.name}`,
+          text: `↩ 切回：${prevSkin.name}`,
+          onClick: (event) => {
+            event.stopPropagation();
+            closeMenu();
+            void selectSkinWithFeedback(prevSkin);
+          },
+        })
+        : el(doc, "button", {
+          type: "button",
+          class: "ekdp-skin-quick-prev",
+          disabled: true,
+          title: "暂无可切回的上一套皮肤",
+          text: "↩ 切回上一套（暂无）",
+        });
       menuEl.replaceChildren(
         el(doc, "div", { class: "ekdp-skin-quick-menu__head" },
           el(doc, "span", { text: "快捷换肤" }),
@@ -279,10 +404,11 @@ export function createFloatingSkinRenderer(runtime) {
         ),
         list,
         el(doc, "div", { class: "ekdp-skin-quick-foot" },
+          prevBtn,
           el(doc, "button", { type: "button", text: "打开皮肤中心", onClick: (event) => { event.stopPropagation(); closeMenu(); runtime.openStudio("gallery"); } }),
-          el(doc, "button", { type: "button", text: prefs.quickSwitcherCollapsed ? "展开胶囊" : "收成圆点", onClick: (event) => { event.stopPropagation(); closeMenu(); void runtime.updatePreferences({ quickSwitcherCollapsed: !prefs.quickSwitcherCollapsed }); } }),
-          el(doc, "button", { type: "button", text: prefs.soundMuted ? "开启提示音" : "静音", onClick: (event) => { event.stopPropagation(); closeMenu(); void runtime.updatePreferences({ soundMuted: !prefs.soundMuted }); } }),
-          el(doc, "button", { type: "button", title: "隐藏后可随时在外观与皮肤面板一键恢复", text: "暂时隐藏", onClick: (event) => { event.stopPropagation(); closeMenu(); void runtime.updatePreferences({ quickSwitcherMode: "hidden" }); } }),
+          el(doc, "button", { type: "button", text: prefs.quickSwitcherCollapsed ? "展开胶囊" : "收成圆点", onClick: (event) => { event.stopPropagation(); closeMenu(); void updatePrefsWithFeedback({ quickSwitcherCollapsed: !prefs.quickSwitcherCollapsed }, "胶囊状态"); } }),
+          el(doc, "button", { type: "button", text: prefs.soundMuted ? "开启提示音" : "静音", onClick: (event) => { event.stopPropagation(); closeMenu(); void updatePrefsWithFeedback({ soundMuted: !prefs.soundMuted }, "提示音设置"); } }),
+          el(doc, "button", { type: "button", title: "隐藏后可随时在外观与皮肤面板一键恢复", text: "暂时隐藏", onClick: (event) => { event.stopPropagation(); closeMenu(); void updatePrefsWithFeedback({ quickSwitcherMode: "hidden" }, "悬浮钮设置"); } }),
         ),
       );
     }
@@ -290,20 +416,58 @@ export function createFloatingSkinRenderer(runtime) {
     function syncQuickOffset() {
       if (disposed || !shouldAnimate(() => doc)) return;
       let rightOffsetPx = 16;
+      let topOffsetPx = 56;
+      let viewWidth = 0;
+      let viewHeight = 0;
       try {
-        const width = Number((doc.defaultView || globalThis).innerWidth) || 0;
-        if (width > 0) {
+        const win = doc.defaultView || globalThis;
+        viewWidth = Number(win.innerWidth) || 0;
+        viewHeight = Number(win.innerHeight) || 0;
+        const compact = viewWidth > 0 && viewWidth <= 640;
+        const minMargin = compact ? 10 : 16;
+        rightOffsetPx = minMargin;
+        if (viewWidth > 0) {
           for (const panel of doc.querySelectorAll(QUICK_PANEL_SELECTORS)) {
             const rect = panel.getBoundingClientRect?.();
-            if (!rect || rect.width <= 0 || rect.height <= 0 || rect.right < width - 28 || rect.left <= 160) continue;
-            const candidate = Math.round(width - rect.left + 14);
-            if (candidate > rightOffsetPx && candidate < width - 160) rightOffsetPx = candidate;
+            if (!rect || rect.width <= 0 || rect.height <= 0 || rect.right < viewWidth - 28) continue;
+            if (rect.left > 160) {
+              const candidate = Math.round(viewWidth - rect.left + (compact ? 10 : 14));
+              if (candidate > rightOffsetPx && candidate < viewWidth - (compact ? 96 : 160)) {
+                rightOffsetPx = candidate;
+              }
+            } else if (rect.height >= 120) {
+              topOffsetPx = Math.max(topOffsetPx, Math.round(Math.max(52, rect.top + 54)));
+            }
           }
+          rightOffsetPx = Math.max(minMargin, Math.min(rightOffsetPx, Math.max(minMargin, viewWidth - 88)));
+        }
+        if (viewHeight > 0) {
+          if (viewHeight <= 480) topOffsetPx = Math.min(topOffsetPx, 12);
+          else topOffsetPx = Math.min(topOffsetPx, Math.max(12, viewHeight - 160));
         }
       } catch {}
       if (lastRightOffsetPx !== rightOffsetPx) {
         quickWrap.style.right = `${rightOffsetPx}px`;
         lastRightOffsetPx = rightOffsetPx;
+      }
+      if (lastTopOffsetPx !== topOffsetPx) {
+        quickWrap.style.top = `${topOffsetPx}px`;
+        lastTopOffsetPx = topOffsetPx;
+      }
+      if (viewWidth > 0) {
+        const nextMaxW = `${Math.max(168, viewWidth - rightOffsetPx - 10)}px`;
+        if (lastMenuMaxW !== nextMaxW) {
+          menuEl.style.maxWidth = nextMaxW;
+          noticeEl.style.maxWidth = nextMaxW;
+          lastMenuMaxW = nextMaxW;
+        }
+      }
+      if (viewHeight > 0) {
+        const nextMaxH = `${Math.max(140, viewHeight - topOffsetPx - 48)}px`;
+        if (lastMenuMaxH !== nextMaxH) {
+          menuEl.style.maxHeight = nextMaxH;
+          lastMenuMaxH = nextMaxH;
+        }
       }
     }
 
@@ -357,9 +521,12 @@ export function createFloatingSkinRenderer(runtime) {
         stickerImg.hidden = true;
       }
 
-      quickWrap.hidden = !(prefs.quickSwitcherMode === "always" || (prefs.quickSwitcherMode === "auto" && !official));
-      if (quickWrap.hidden) {
+      const showQuick = prefs.quickSwitcherMode === "always" || (prefs.quickSwitcherMode === "auto" && !official);
+      quickWrap.hidden = !showQuick && !noticeActive;
+      pillBtn.hidden = !showQuick;
+      if (!showQuick) {
         closeMenu();
+        if (noticeActive && shouldAnimate(() => doc)) syncQuickOffset();
         return;
       }
       const scheme = snap.effectiveScheme || snap.scheme || "light";
@@ -430,13 +597,19 @@ export function createFloatingSkinRenderer(runtime) {
       onResize();
     };
 
+    noticeEl.addEventListener("click", (event) => {
+      event.stopPropagation();
+      hideNotice();
+    });
     pillBtn.addEventListener("click", (event) => {
       event.stopPropagation();
       menuOpen = !menuOpen;
       menuEl.hidden = !menuOpen;
+      pillBtn.setAttribute("aria-expanded", menuOpen ? "true" : "false");
       element.dataset.ekdpLayer = menuOpen ? "popover" : "ambient";
       if (menuOpen) {
         globalThis.dispatchEvent?.(new CustomEvent("ekd:dismiss-popovers", { detail: { source: "tweaks-quick-switcher" } }));
+        syncQuickOffset();
         renderQuickMenu({ force: true });
       } else {
         lastMenuKey = "";
@@ -460,6 +633,10 @@ export function createFloatingSkinRenderer(runtime) {
 
     return () => {
       disposed = true;
+      if (noticeTimer) {
+        clearTimeout(noticeTimer);
+        noticeTimer = null;
+      }
       if (resizeRaf !== null) {
         globalThis.cancelAnimationFrame?.(resizeRaf);
         clearTimeout(resizeRaf);

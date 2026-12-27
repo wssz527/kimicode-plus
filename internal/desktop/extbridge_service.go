@@ -127,12 +127,21 @@ func (s *NativeService) stopExtBridge(ctx context.Context, deleteData, silentOnl
 		ctx = context.Background()
 	}
 	var cleanupErr, writeErr error
+	cfg := s.readExtBridgeConfig(ctx)
+	// An installed module alone does not own a system proxy. In particular,
+	// never start a privileged restore when this profile has not opted in.
 	if mgr := s.extBridgeManager(); mgr != nil {
-		cleanupErr = mgr.StopAndRestoreIfSelf(ctx, silentOnly)
+		if cfg.Enabled && cfg.AutoSystemProxy {
+			cleanupErr = mgr.StopAndRestoreIfSelf(ctx, silentOnly)
+		} else {
+			stopped := cfg
+			stopped.Enabled = false
+			cleanupErr = mgr.Configure(stopped)
+		}
 	}
 	if deleteData && s.db != nil && cleanupErr == nil {
 		_, writeErr = s.db.ExecContext(ctx, "DELETE FROM extbridge_settings WHERE id = 1")
-	} else if cfg := s.readExtBridgeConfig(ctx); cfg.Enabled {
+	} else if cfg.Enabled {
 		cfg.Enabled = false
 		writeErr = s.writeExtBridgeConfig(ctx, cfg)
 	}

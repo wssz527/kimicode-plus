@@ -143,6 +143,34 @@ export function createPreviewPane(app) {
   }
 
   const { setStatus } = panelActions;
+  function exportMarkdown(event) {
+    const preview = state.preview;
+    const text = String(el.previewText?.value ?? preview?.text ?? "");
+    if (!text.trim() || (preview?.from !== "local" && preview?.from !== "web")) {
+      event.preventDefault();
+      return;
+    }
+    // Let the user's own link activation perform the download. Never click a page control.
+    const link = event.currentTarget;
+    const win = app.document?.defaultView || globalThis;
+    try {
+      if (!("download" in link) || !win.URL?.createObjectURL || !win.URL.revokeObjectURL) {
+        throw new Error("当前环境不支持文件下载");
+      }
+      const url = win.URL.createObjectURL(new win.Blob([text], { type: "text/markdown;charset=utf-8" }));
+      link.href = url;
+      win.setTimeout(() => { if (link.href === url) link.href = "#"; }, 0);
+      win.setTimeout(() => win.URL.revokeObjectURL(url), 10000);
+      setStatus("已请求下载 handoff.md，仅包含交接正文。");
+    } catch (error) {
+      event.preventDefault();
+      if (!el.previewText?.disabled) {
+        el.previewText?.focus?.();
+        el.previewText?.select?.();
+      }
+      setStatus("无法发起下载（" + errorText(error) + "），请手动复制交接正文。", true);
+    }
+  }
 
   async function commitHandoff(onCommitted) {
     const preview = state.preview;
@@ -334,6 +362,15 @@ export function createPreviewPane(app) {
       el.previewCommit.disabled = Boolean(preview.committing || summarizing) || !validConfirmed;
       el.previewCommit.textContent = preview.committing ? "交接中…" : validConfirmed?.newSession ? "创建会话并交接" : "交接到已有会话";
     }
+    const canExport = preview.from === "local" || preview.from === "web";
+    if (el.previewExportBtn) {
+      el.previewExportBtn.hidden = !canExport;
+      const enabled = canExport && Boolean(currentValues.text.trim());
+      el.previewExportBtn.setAttribute("aria-disabled", String(!enabled));
+      if (enabled) el.previewExportBtn.setAttribute("href", "#");
+      else el.previewExportBtn.removeAttribute("href");
+    }
+    if (el.previewExportHint) el.previewExportHint.hidden = !canExport;
     if (el.previewSummary) {
       el.previewSummary.hidden = !validConfirmed;
       el.previewSummary.textContent = validConfirmed
@@ -536,7 +573,15 @@ export function createPreviewPane(app) {
         queueDrafts();
       }
     }));
-    actions.append(el.previewConfirm, el.previewCommit);
+    el.previewExportBtn = node("a", "ekd-export", "导出 Markdown");
+    el.previewExportBtn.setAttribute("download", "handoff.md");
+    el.previewExportBtn.rel = "noopener";
+    el.previewExportBtn.title = "仅导出当前交接正文为 handoff.md，可粘贴至任务接力的普通交接框";
+    el.previewExportBtn.hidden = true;
+    el.previewExportBtn.addEventListener("click", exportMarkdown);
+    actions.append(el.previewConfirm, el.previewCommit, el.previewExportBtn);
+    el.previewExportHint = node("p", "ekd-note", "导出的 handoff.md 仅含交接正文，可粘贴至任务接力的普通交接框。");
+    el.previewExportHint.hidden = true;
 
     el.previewResult = node("div", "ekd-msg");
     el.previewResult.hidden = true;
@@ -548,7 +593,7 @@ export function createPreviewPane(app) {
     const targetField = node("div", "ekd-grid");
     el.previewTargetFields = targetField;
     targetField.append(field("目标", el.previewTarget), field("模式", el.previewMode));
-    pane.append(head, el.previewVariantBar, el.previewText, targetField, el.previewNewFields, el.previewExistingNote, actions, el.previewSummary, el.previewError, el.previewResult);
+    pane.append(head, el.previewVariantBar, el.previewText, targetField, el.previewNewFields, el.previewExistingNote, actions, el.previewExportHint, el.previewSummary, el.previewError, el.previewResult);
     return pane;
   }
 

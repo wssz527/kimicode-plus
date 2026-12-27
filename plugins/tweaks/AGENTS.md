@@ -1,8 +1,12 @@
 # 外观与皮肤维护交接
 
+## 画廊与工作室
+
+`ui/skin-compare.js` 在画廊内用相同对话展示两套配色与壁纸，支持拖动、方向键和 Esc。预览只读，明确应用才调用现有换肤流程。工作室保留当前插件实例内的编辑草稿与撤销历史，缩略图和历史引用的素材按现有存储边界管理。
+
 ## 身份卡
 
-- `kimicode-plus.tweaks`，外观与皮肤，`2.0.6`。按需签名安装的官方扩展，支持独立热更（零核心改动，`minCoreVersion: 0.2.23`，需与提供共享总线的核心/Host UI 同轮发布）。
+- `kimicode-plus.tweaks`，外观与皮肤，`2.1.0`。按需签名安装的官方扩展，支持独立热更（零核心改动，`minCoreVersion: 0.2.23`，需与提供共享总线的核心/Host UI 同轮发布）。
 - `apiVersion: 2`，`executionMode: inline`（清单缺省），`minCoreVersion: 0.2.23`，`hostVersions: ["1.*"]`。
 - 运行时文件为 `plugin.json`、`renderer.js`、`LICENSE`。`renderer` 和 `settings` 共用 `renderer.js`，清单声明 `entries`、`commands` 与兼容旧版 10 项布局微调的 `settingsSchema`。
 - 源码位于独立构建源树 [tweaks-src](../tweaks-src/AGENTS.md)，发行 `renderer.js` 由 `node plugins/tweaks-src/build/bundle.mjs` 生成。

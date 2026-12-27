@@ -1,5 +1,5 @@
 import { createIcon, el } from "./dom.js";
-import { isCoverageLimited, PATH_IDENTITY_LIMIT } from "../model/coverage.js";
+import { hasPathIdentityNotice, isCoverageLimited, PATH_IDENTITY_LIMIT } from "../model/coverage.js";
 import { sessionDisplayTitle } from "../services/sessions.js";
 
 export function createRadar({ doc, state, renderSessionPill, copyTextWithFallback }) {
@@ -20,7 +20,7 @@ export function createRadar({ doc, state, renderSessionPill, copyTextWithFallbac
     const hasShared = state.sharedWorktrees.length > 0;
     const coverageLimited = isCoverageLimited(state);
     const tooFewSessions = state.stats.gitSessionCount < 2;
-    if (state.stats.pathIdentityLimited) section.append(el(doc, "p", {
+    if (hasPathIdentityNotice(state)) section.append(el(doc, "p", {
       className: "wt-banner is-warning", text: PATH_IDENTITY_LIMIT,
     }));
 

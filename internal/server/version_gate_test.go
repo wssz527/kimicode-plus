@@ -16,9 +16,88 @@ import (
 	"testing"
 
 	"enhancedkimi/internal/plugins"
+	"enhancedkimi/internal/security"
 	"enhancedkimi/internal/storage"
 	bundle "enhancedkimi/plugins"
 )
+
+func TestSupervisedStartupDefersBundledFilesUntilConfirmed(t *testing.T) {
+	dir := t.TempDir()
+	db, err := storage.Open(filepath.Join(dir, "enhancement.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	app, err := NewWithNative(db, security.New("127.0.0.1:4321"), false, "", NativeOptions{DataDir: dir, SupervisedStartup: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	manifest := filepath.Join(dir, "plugins", "kimicode-plus.model-config", "plugin.json")
+	if err := os.MkdirAll(filepath.Join(dir, "updates"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		receipt   string
+		confirmed bool
+	}{
+		{`{"state":"updated","targetVersion":"0.2.35"}`, false},
+		{`{"state":"rolled_back","previousVersion":"0.2.35"}`, false},
+		{`{"state":"failed"}`, false},
+		{`{"state":"updated","targetVersion":"` + Version + `"}`, true},
+	} {
+		if _, err := os.Stat(manifest); !os.IsNotExist(err) {
+			t.Fatalf("plugin released before confirmation: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "updates", "result.json"), []byte(tc.receipt), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := app.FinishSupervisedStartup(t.Context(), dir, false); (err == nil) != tc.confirmed {
+			t.Fatalf("receipt %s: %v", tc.receipt, err)
+		}
+	}
+	if _, err := os.Stat(manifest); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSupervisedStartupIsolatesBundleFailureAfterCommit(t *testing.T) {
+	dir := t.TempDir()
+	db, err := storage.Open(filepath.Join(dir, "enhancement.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	app, err := NewWithNative(db, security.New("127.0.0.1:4321"), false, "", NativeOptions{DataDir: dir, SupervisedStartup: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	if err := os.MkdirAll(filepath.Join(dir, "updates"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "updates", "result.json"), []byte(`{"state":"updated","targetVersion":"`+Version+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(dir, "plugins")
+	if err := os.Remove(root); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(root, []byte("occupied"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.FinishSupervisedStartup(t.Context(), dir, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range app.healthyModules() {
+		if id == "plugins" {
+			t.Fatal("failed release reported healthy")
+		}
+	}
+	if _, err := app.Settings.Get(); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func zipPluginFiles(t *testing.T, files map[string][]byte) []byte {
 	t.Helper()

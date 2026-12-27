@@ -1269,12 +1269,21 @@ func (k *KAPClient) ArchiveSessions(ctx context.Context, sessionIDs []string) er
 	return err
 }
 
+func (k *KAPClient) AbortPrompt(ctx context.Context, sessionID, promptID string) error {
+	sid, pid := strings.TrimSpace(sessionID), strings.TrimSpace(promptID)
+	if sid == "" || pid == "" || sid == "." || sid == ".." || pid == "." || pid == ".." {
+		return errors.New("中止提示需要有效的会话 ID 和提示 ID")
+	}
+	_, err := k.Request(ctx, http.MethodPost, "/sessions/"+url.PathEscape(sid)+"/prompts/"+url.PathEscape(pid)+":abort", map[string]any{})
+	return err
+}
+
 func (k *KAPClient) AbortSession(ctx context.Context, sessionID string) error {
 	id := strings.TrimSpace(sessionID)
 	if id == "" {
 		return errors.New("中止会话缺少会话 ID")
 	}
-	_, err := k.Request(ctx, http.MethodPost, "/sessions/"+url.PathEscape(id)+":abort", map[string]any{})
+	_, err := k.Request(ctx, http.MethodPost, "/sessions/"+url.PathEscape(id)+":cancel", map[string]any{})
 	return err
 }
 
@@ -1321,6 +1330,9 @@ func (k *KAPClient) Sessions(ctx context.Context) ([]NativeSession, error) {
 // the pickers display (provider, capabilities, reasoning efforts), so a caller
 // never has to re-read /config to describe a model the user is choosing.
 type NativeModel struct {
+	ReadonlyReason   string   `json:"readonlyReason,omitempty"`
+	Revision         string   `json:"revision,omitempty"`
+	Readonly         bool     `json:"readonly,omitempty"`
 	ID               string   `json:"id"`
 	Provider         string   `json:"provider"`
 	Model            string   `json:"model"`
@@ -1342,6 +1354,10 @@ func (k *KAPClient) Models(ctx context.Context) ([]NativeModel, error) {
 	if err != nil {
 		return nil, err
 	}
+	return nativeModelCatalog(raw, false)
+}
+
+func nativeModelCatalog(raw json.RawMessage, revisions bool) ([]NativeModel, error) {
 	config, err := decodeNative[map[string]any](raw, "模型配置")
 	if err != nil {
 		return nil, err
@@ -1358,11 +1374,20 @@ func (k *KAPClient) Models(ctx context.Context) ([]NativeModel, error) {
 			items = append(items, item)
 			continue
 		}
+		if revisions {
+			var m modelConfig
+			if encoded, err := json.Marshal(value); err == nil && json.Unmarshal(encoded, &m) == nil {
+				item.Revision = modelRevision(m)
+			}
+		}
 		for _, key := range []string{"display_name", "displayName", "name"} {
 			if candidate, ok := value[key].(string); ok && candidate != "" {
 				item.Name = candidate
 				break
 			}
+		}
+		if name, ok := extractOverridesDisplayName(value["overrides"]); ok {
+			item.Name = name
 		}
 		item.MaxContextSize = intField(value, "max_context_size", "maxContextSize")
 		item.MaxOutputSize = intField(value, "max_output_size", "maxOutputSize", "max_output_tokens", "maxOutputTokens")

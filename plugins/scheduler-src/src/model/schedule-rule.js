@@ -36,9 +36,23 @@ const READONLY_TEMPLATES = [
 
 const PERMISSION_MODES = [
   { value: "manual", label: "始终询问", note: "工具执行与文件修改前需人工批准" },
-  { value: "auto", label: "自动判断", note: "常规操作自动放行，高风险操作仍需人工批准" },
-  { value: "yolo", label: "始终允许（免审批）", note: "读写文件与终端命令自动执行，仅交互式提问时暂停" },
+  { value: "auto", label: "完全自动", note: "工具执行与文件修改无需逐项批准。运行前会检查 Git 工作区。" },
+  { value: "yolo", label: "必要时询问", note: "常规操作自动执行，需要批准时会暂停。运行前会检查 Git 工作区。" },
 ];
+
+function getPermissionMode(permissionMode) {
+  return PERMISSION_MODES.find(item => item.value === permissionMode) || null;
+}
+
+function requiresWorkspaceProtection(permissionMode) {
+  return permissionMode === "auto" || permissionMode === "yolo";
+}
+
+function permissionModeBadgeText(permissionMode, allowDirty = false) {
+  if (!requiresWorkspaceProtection(permissionMode)) return "";
+  const label = getPermissionMode(permissionMode)?.label || permissionMode;
+  return allowDirty ? `${label}·允许脏工作区` : label;
+}
 
 const RUN_STATUS_LABELS = {
   queued: "排队中",
@@ -459,4 +473,4 @@ function buildScheduleRule(draft) {
   return rule;
 }
 
-export { PLUGIN_ID, SCHEDULER_ICON, READONLY_TEMPLATES, PERMISSION_MODES, RUN_STATUS_LABELS, FAILURE_KIND_LABELS, PROMPT_VARIABLES, TRIGGER_LABELS, WEEKDAY_ITEMS, SCHEDULE_TABS, LEGACY_SCHEDULE_LABELS, QUICK_TIMES, QUICK_MULTI_TIMES, INTERVAL_PRESETS, formatModelOptionLabel, effortOptionsForModel, keepAliveStatusText, hasPromptVariables, previewPromptTemplate, localDateOffset, normalizeClock, parseTimesList, resolveDefaultCwd, formatSchedulePreview, defaultDraft, switchScheduleKind, buildScheduleRule };
+export { PLUGIN_ID, SCHEDULER_ICON, READONLY_TEMPLATES, PERMISSION_MODES, getPermissionMode, requiresWorkspaceProtection, permissionModeBadgeText, RUN_STATUS_LABELS, FAILURE_KIND_LABELS, PROMPT_VARIABLES, TRIGGER_LABELS, WEEKDAY_ITEMS, SCHEDULE_TABS, LEGACY_SCHEDULE_LABELS, QUICK_TIMES, QUICK_MULTI_TIMES, INTERVAL_PRESETS, formatModelOptionLabel, effortOptionsForModel, keepAliveStatusText, hasPromptVariables, previewPromptTemplate, localDateOffset, normalizeClock, parseTimesList, resolveDefaultCwd, formatSchedulePreview, defaultDraft, switchScheduleKind, buildScheduleRule };

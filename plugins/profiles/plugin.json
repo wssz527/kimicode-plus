@@ -1,10 +1,10 @@
 {
   "id": "kimicode-plus.profiles",
   "name": "项目配置方案",
-  "version": "1.0.4",
-  "minCoreVersion": "0.2.15",
+  "version": "1.1.0",
+  "minCoreVersion": "0.2.36",
   "apiVersion": 2,
-  "description": "按不同项目文件夹记住各自常用的模型和权限，切项目时一键套用。",
+  "description": "按项目切换模型、权限和运行上限。可保留原候选，预览差异后再套用。",
   "author": "KimiCode+",
   "license": "MIT",
   "hostVersions": [

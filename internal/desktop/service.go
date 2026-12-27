@@ -77,6 +77,9 @@ type cachedSession struct {
 	turnsError              string
 	goal                    json.RawMessage
 	goalKnown               bool
+	goalEpoch               uint64
+	goalEndpointMissing     bool
+	queuedInput             bool
 	revision                uint64
 	interactionRevision     uint64
 	liveInteractionsCurrent bool
@@ -105,6 +108,8 @@ type NativeService struct {
 	removedTurns              map[string]map[string]bool
 	configSaveMu              sync.Mutex
 	automationMu              sync.Mutex
+	sessionHoldMu             sync.Mutex
+	sessionSending            map[string]int
 	compactionMu              sync.Mutex
 	commitGateMu              sync.Mutex
 	automationPausedForSwitch bool
@@ -337,13 +342,16 @@ func (s *NativeService) Close() {
 	// Release in-flight event long-polls first: they wait up to the client
 	// timeout, and shutdown must not sit on that deadline.
 	s.bus.Close()
-	s.wg.Wait()
+	// Unblock the event reader before waiting for workers. The peer can stay
+	// open across a core restart, so do not wait for a close handshake here.
 	s.kap.mu.Lock()
-	if s.kap.socket != nil {
-		_ = s.kap.socket.Close(1000, "shutdown")
-		s.kap.socket = nil
-	}
+	socket := s.kap.socket
+	s.kap.socket = nil
 	s.kap.mu.Unlock()
+	if socket != nil {
+		_ = socket.CloseNow()
+	}
+	s.wg.Wait()
 }
 
 func (s *NativeService) UsePlanner(planner PlannerActions) {
@@ -816,7 +824,7 @@ func (s *NativeService) Action(ctx context.Context, action string, payload json.
 		}
 		return s.stopSessionTask(ctx, stringInput(input, "id"), agentID, taskID)
 	case "models.list":
-		models, err := s.kap.Models(ctx)
+		models, err := s.editableModels(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -1017,6 +1025,13 @@ func (s *NativeService) Action(ctx context.Context, action string, payload json.
 	case "quota.balances":
 		refresh, _ := input["refresh"].(bool)
 		return s.quota.balances(ctx, refresh)
+	case "automation.holds":
+		return s.sessionHolds(ctx)
+	case "automation.hold.set":
+		if s.isSafe() {
+			return nil, &NativeError{Code: "SAFE_MODE", Status: http.StatusForbidden, Message: "安全模式下不能变更会话接管状态"}
+		}
+		return s.setSessionHold(ctx, input)
 	case "automation.get":
 		return s.automationSettings(ctx)
 	case "automation.set":
@@ -1389,18 +1404,125 @@ func (s *NativeService) VerifySessionForOpen(ctx context.Context, id string) err
 	return nil
 }
 
+// Desktop 1.8 sends a main-agent goal event even when there is no goal.
+// JSON.stringify omits its undefined payload. Accept only that exact wire
+// envelope, never a missing event, a partial envelope or an unfamiliar payload.
+func isDesktopEmptyGoalFrame(frame NativeFrame) bool {
+	if frame.epoch == 0 || frame.Type != "goal" || frame.AgentID != "main" || frame.SessionID == "" || len(frame.Goal) != 0 {
+		return false
+	}
+	if _, err := time.Parse(time.RFC3339Nano, frame.EventCreatedAt); err != nil {
+		return false
+	}
+	var fields map[string]string
+	return json.Unmarshal(frame.Raw, &fields) == nil && len(fields) == 4 &&
+		fields["type"] == "goal" && fields["agent_id"] == "main" &&
+		fields["session_id"] == frame.SessionID && fields["event_created_at"] == frame.EventCreatedAt
+}
+
+func normalizeGoalRaw(raw json.RawMessage) json.RawMessage {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
+		return nil
+	}
+	return append(json.RawMessage(nil), trimmed...)
+}
+
+func cloneGoalRaw(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return nil
+	}
+	return append(json.RawMessage(nil), raw...)
+}
+
+func isGoalEndpointNotFound(err error) bool {
+	var native *NativeError
+	return errors.As(err, &native) && native.Status == http.StatusNotFound
+}
+
+func (s *NativeService) hasCurrentLiveGoalEpoch(goalEpoch uint64) bool {
+	if s == nil || s.kap == nil || goalEpoch == 0 {
+		return false
+	}
+	epoch := s.kap.connectionEpoch()
+	return epoch != 0 && goalEpoch == epoch
+}
+
+func (s *NativeService) hasCurrentLiveGoal(cache cachedSession, keepLive bool) bool {
+	// A transient HTTP failure masks goalKnown but does not invalidate a
+	// confirmed stream. Only a later 404 may use that stream again.
+	return keepLive && s.hasCurrentLiveGoalEpoch(cache.goalEpoch) && s.kap.watchActive("session", cache.session.ID, "main", "")
+}
+
+// Take the goal and accompanying queue/turn state under the same watch guard.
+func (s *NativeService) liveGoalSession(id string) (cachedSession, bool) {
+	if s == nil || s.kap == nil || id == "" {
+		return cachedSession{}, false
+	}
+	s.watchMu.Lock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer s.watchMu.Unlock()
+	epoch := s.kap.connectionEpoch()
+	if epoch == 0 || !s.mainAgentHeldLocked(id) {
+		return cachedSession{}, false
+	}
+	cached, ok := s.cache[id]
+	if !ok || cached.goalEpoch != epoch || !s.kap.watchActive("session", id, "main", "") {
+		return cachedSession{}, false
+	}
+	return cached, true
+}
+
+func (s *NativeService) liveGoalForSession(id string) (json.RawMessage, uint64, bool) {
+	cached, ok := s.liveGoalSession(id)
+	return cloneGoalRaw(cached.goal), cached.goalEpoch, ok
+}
+
+func (s *NativeService) mergeLoadedGoal(dst *cachedSession, prev, loaded cachedSession, keepLive, preferPrevLive bool) {
+	switch {
+	case loaded.goalEndpointMissing || !loaded.goalKnown:
+		if s.hasCurrentLiveGoal(prev, keepLive) {
+			dst.goal = cloneGoalRaw(prev.goal)
+			dst.goalKnown = loaded.goalEndpointMissing
+			dst.goalEpoch = prev.goalEpoch
+		} else {
+			dst.goal = nil
+			dst.goalKnown = false
+			dst.goalEpoch = 0
+		}
+	case loaded.goalKnown && loaded.goalEpoch == 0:
+		if preferPrevLive && s.hasCurrentLiveGoal(prev, keepLive) {
+			dst.goal = cloneGoalRaw(prev.goal)
+			dst.goalKnown = true
+			dst.goalEpoch = prev.goalEpoch
+		} else {
+			dst.goal = cloneGoalRaw(loaded.goal)
+			dst.goalKnown = true
+			dst.goalEpoch = 0
+		}
+	default:
+		dst.goal = nil
+		dst.goalKnown = false
+		dst.goalEpoch = 0
+	}
+	dst.goalEndpointMissing = false
+}
+
 func (s *NativeService) readSession(ctx context.Context, id string) (cachedSession, error) {
 	reqCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	var (
-		session    NativeSession
-		sessionErr error
-		turns      []NativeTurn
-		turnsErr   error
-		goal       json.RawMessage
-		goalKnown  bool
-		wg         sync.WaitGroup
+		session             NativeSession
+		sessionErr          error
+		turns               []NativeTurn
+		turnsErr            error
+		goal                json.RawMessage
+		goalKnown           bool
+		goalEpoch           uint64
+		goalEndpointMissing bool
+		wg                  sync.WaitGroup
 	)
 	wg.Add(3)
 	go func() {
@@ -1425,11 +1547,14 @@ func (s *NativeService) readSession(ctx context.Context, id string) (cachedSessi
 	}()
 	go func() {
 		defer wg.Done()
-		if raw, goalErr := s.kap.Request(reqCtx, http.MethodGet, "/sessions/"+id+"/goal", nil); goalErr == nil {
-			goalKnown = true
-			if string(raw) != "null" {
-				goal = raw
-			}
+		raw, goalErr := s.kap.Request(reqCtx, http.MethodGet, "/sessions/"+id+"/goal", nil)
+		if goalErr == nil {
+			goalKnown = len(bytes.TrimSpace(raw)) > 0
+			goal = normalizeGoalRaw(raw)
+			return
+		}
+		if isGoalEndpointNotFound(goalErr) {
+			goalEndpointMissing = true
 		}
 	}()
 	wg.Wait()
@@ -1439,16 +1564,25 @@ func (s *NativeService) readSession(ctx context.Context, id string) (cachedSessi
 	if turnsErr != nil {
 		return cachedSession{}, turnsErr
 	}
+	if goalEndpointMissing {
+		if liveGoal, liveEpoch, ok := s.liveGoalForSession(id); ok {
+			goal = liveGoal
+			goalKnown = true
+			goalEpoch = liveEpoch
+		}
+	}
 	compactCachedTurns(turns)
 	origins := s.loadSessionTurnOrigins(id, turns)
 	loaded := cachedSession{
-		session:            session,
-		turns:              turns,
-		turnsKnown:         true,
-		turnOrigins:        origins,
-		turnOriginsVersion: s.turnOriginVersion.Load(),
-		goal:               goal,
-		goalKnown:          goalKnown,
+		session:             session,
+		turns:               turns,
+		turnsKnown:          true,
+		turnOrigins:         origins,
+		turnOriginsVersion:  s.turnOriginVersion.Load(),
+		goal:                goal,
+		goalKnown:           goalKnown,
+		goalEpoch:           goalEpoch,
+		goalEndpointMissing: goalEndpointMissing,
 	}
 	reduceSessionState(&loaded)
 	return loaded, nil
@@ -1481,6 +1615,7 @@ func (s *NativeService) mergeColdSession(loaded *cachedSession, prev cachedSessi
 	loaded.todos, loaded.notices = prev.todos, prev.notices
 	if prev.liveEpoch != 0 && s.kap.connectionEpoch() == prev.liveEpoch {
 		loaded.liveEpoch = prev.liveEpoch
+		loaded.queuedInput = keepLive && prev.queuedInput
 		loaded.tasks, loaded.tasksKnown = prev.tasks, prev.tasksKnown
 		loaded.subagentTurns = prev.subagentTurns
 	}
@@ -1499,6 +1634,7 @@ func (s *NativeService) mergeColdSession(loaded *cachedSession, prev cachedSessi
 			loaded.agent = &agent
 		}
 	}
+	s.mergeLoadedGoal(loaded, prev, *loaded, keepLive, false)
 }
 
 func (s *NativeService) projectSessionList(sessions []NativeSession) []NativeSession {
@@ -1649,6 +1785,9 @@ func (s *NativeService) mergeSessionView(id string, mySeq uint64, start, loaded 
 	defer s.mu.Unlock()
 	previous, hasPrevious := s.cache[id]
 	if s.sessionViewSeq[id] > mySeq && hasPrevious {
+		if previous.goalEpoch != 0 && !s.hasCurrentLiveGoal(previous, s.mainAgentHeldLocked(id)) {
+			previous.goal, previous.goalKnown, previous.goalEpoch = nil, false, 0
+		}
 		previous.lastAccess = now
 		backfillSession(&previous.session, loaded.session)
 		reduceSessionState(&previous)
@@ -1659,21 +1798,22 @@ func (s *NativeService) mergeSessionView(id string, mySeq uint64, start, loaded 
 	loaded.turns = s.filterRemovedTurnsLocked(id, loaded.turns)
 	pruneRenderedTurns(&loaded, s.removedTurns[id])
 	if s.sessionViewSeq[id] > mySeq {
+		if loaded.goalEpoch != 0 && !s.hasCurrentLiveGoal(loaded, s.mainAgentHeldLocked(id)) {
+			loaded.goal, loaded.goalKnown, loaded.goalEpoch = nil, false, 0
+		}
 		loaded.interactions = s.releasedInteractions[id]
 		reduceSessionState(&loaded)
 		return loaded
 	}
 	s.storeSessionViewSeqLocked(id, mySeq)
 	held := s.mainAgentHeldLocked(id)
-	disconnected := start.liveEpoch != 0 && previous.liveEpoch == 0
+	disconnected := (start.liveEpoch != 0 && previous.liveEpoch == 0) || (start.goalEpoch != 0 && previous.goalEpoch == 0)
 	if held && !disconnected && previous.revision != start.revision {
 		backfillSession(&previous.session, loaded.session)
 		if previous.baseState == nil || previous.baseState.status == "" {
 			previous.baseState = loaded.baseState
 		}
-		if !previous.goalKnown && loaded.goalKnown {
-			previous.goal, previous.goalKnown = loaded.goal, true
-		}
+		s.mergeLoadedGoal(&previous, previous, loaded, held, true)
 		if loaded.turnsKnown && previous.turnsRevision == start.turnsRevision {
 			previous.turnsError = ""
 			if !previous.turnsKnown && len(previous.turns) == 0 {
@@ -1737,6 +1877,20 @@ func (s *NativeService) ensureSessionCache(id string) bool {
 	return !ok
 }
 
+// Never carry goal evidence between two subscriptions on the same socket.
+// The first snapshot can arrive before the subscribe response.
+func (s *NativeService) resetLiveGoalLocked(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cached, ok := s.cache[id]; ok {
+		if cached.goalEpoch != 0 {
+			cached.goal, cached.goalKnown, cached.goalEpoch = nil, false, 0
+		}
+		cached.queuedInput = false
+		s.cache[id] = cached
+	}
+}
+
 func (s *NativeService) WatchSession(id string) error {
 	return s.WatchSessionAgents(id, nil)
 }
@@ -1779,6 +1933,9 @@ func (s *NativeService) WatchSessionAgents(id string, agentIDs []string) error {
 			held = false
 		}
 		if !held {
+			if aid == "main" {
+				s.resetLiveGoalLocked(id)
+			}
 			addedAgents = append(addedAgents, aid)
 		}
 		s.agentWatchRefs[id][aid] += 1
@@ -1814,12 +1971,12 @@ func (s *NativeService) WatchSessionAgents(id string, agentIDs []string) error {
 		if len(s.agentWatchRefs[id]) == 0 {
 			delete(s.agentWatchRefs, id)
 		}
-		s.watchMu.Unlock()
 		if createdCache {
-			s.watchMu.Lock()
 			s.clearReleasedAgentsLocked(id, addedAgents)
-			s.watchMu.Unlock()
+		} else if !s.mainAgentHeldLocked(id) {
+			s.resetLiveGoalLocked(id)
 		}
+		s.watchMu.Unlock()
 		return err
 	}
 	s.watchMu.Lock()
@@ -1855,6 +2012,10 @@ func (s *NativeService) UnwatchSession(id string) {
 }
 
 func (s *NativeService) UnwatchSessionAgents(id string, agentIDs []string) {
+	s.unwatchSessionAgents(id, agentIDs, false)
+}
+
+func (s *NativeService) unwatchSessionAgents(id string, agentIDs []string, keepCold bool) {
 	if id == "" {
 		return
 	}
@@ -1897,7 +2058,7 @@ func (s *NativeService) UnwatchSessionAgents(id string, agentIDs []string) {
 	}
 	empty := s.watchRefs[id] == 0 && !s.internalWatches[id]
 	if released > 0 {
-		s.clearReleasedAgentsLocked(id, droppedAgents)
+		s.releaseAgentCacheLocked(id, droppedAgents, keepCold)
 	}
 	s.watchMu.Unlock()
 	if released == 0 {
@@ -2079,6 +2240,9 @@ func (s *NativeService) WatchSessionInternal(id string) error {
 		}
 		mainHeld = false
 	}
+	if !mainHeld {
+		s.resetLiveGoalLocked(id)
+	}
 	s.internalWatches[id] = true
 	s.watchMu.Unlock()
 	if mainHeld {
@@ -2091,6 +2255,8 @@ func (s *NativeService) WatchSessionInternal(id string) error {
 		delete(s.internalWatches, id)
 		if createdCache {
 			s.clearReleasedAgentsLocked(id, []string{"main"})
+		} else {
+			s.resetLiveGoalLocked(id)
 		}
 		s.watchMu.Unlock()
 		return err
@@ -2234,12 +2400,20 @@ func clearMainLiveState(cache *cachedSession) {
 	cache.ignoreTurnActivity = true
 	cache.liveInteractionsCurrent = false
 	cache.interactions = retainEndedInteractions(cache.interactions)
+	cache.goal = nil
+	cache.goalKnown = false
+	cache.goalEpoch = 0
+	cache.queuedInput = false
 }
 
 func (s *NativeService) clearReleasedAgentsLocked(id string, agents []string) {
+	s.releaseAgentCacheLocked(id, agents, false)
+}
+
+func (s *NativeService) releaseAgentCacheLocked(id string, agents []string, keepCold bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.cacheHeldLocked(id) {
+	if !keepCold && !s.cacheHeldLocked(id) {
 		s.deleteSessionCacheLocked(id)
 		return
 	}
@@ -2289,7 +2463,7 @@ func (s *NativeService) clearReleasedTaskLocked(key watchedTaskKey) {
 func (s *NativeService) invalidateConnection(epoch uint64) {
 	s.mu.Lock()
 	for id, cache := range s.cache {
-		if epoch == 0 || cache.liveEpoch != epoch {
+		if epoch == 0 || (cache.liveEpoch != epoch && cache.goalEpoch != epoch) {
 			continue
 		}
 		clearMainLiveState(&cache)
@@ -3153,6 +3327,9 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 		}
 		return
 	}
+	if frame.Type == "goal" && frame.epoch != 0 && (s.kap == nil || frame.epoch != s.kap.connectionEpoch()) {
+		return
+	}
 	isSubagent := frame.AgentID != "" && frame.AgentID != "main"
 	s.watchMu.Lock()
 	s.mu.Lock()
@@ -3357,6 +3534,13 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 				}
 				cache.session.Usage = usage
 			}
+		case "queue":
+			// Only keep occupancy. An unreadable queue cannot prove the user
+			// has no prompt waiting to run.
+			var queue struct {
+				Inputs []struct{} `json:"inputs"`
+			}
+			cache.queuedInput = json.Unmarshal(frame.Raw, &queue) != nil || queue.Inputs == nil || len(queue.Inputs) > 0
 		case "todo":
 			cache.todos = slices.Clone(frame.TodoItems)
 		case "notice":
@@ -3447,8 +3631,12 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 				cache.liveForeground = "idle"
 			}
 		case "goal":
-			cache.goal = frame.Goal
-			cache.goalKnown = true
+			cache.goal = normalizeGoalRaw(frame.Goal)
+			cache.goalKnown = len(bytes.TrimSpace(frame.Goal)) > 0 || isDesktopEmptyGoalFrame(frame)
+			cache.goalEpoch = 0
+			if cache.goalKnown {
+				cache.goalEpoch = frame.epoch
+			}
 		}
 		if frame.Type == "turn.started" && frame.Turn.TurnID != "" {
 			if probeOrigin := s.matchInFlightKeepAliveProbe(frame.SessionID, frame.Turn.TurnID); probeOrigin != nil {

@@ -609,6 +609,39 @@ test("composer honors host API, canceled beforeinput and a selection crossing a 
 });
 
 
+async function waitForLibrary(ready: () => boolean) {
+  const end = Date.now() + 2500;
+  while (!ready() && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.ok(ready(), "library did not reach the expected state");
+}
+
+test("a transient read failure recovers without replacing existing prompts", async () => {
+  const storage = createStorage({ [legacyKey]: { items: [{ id: "old", title: "原有提示", body: "保留" }] } });
+  storage.readFailures.add(indexKey);
+  const { handle, panel } = await activateFixture({}, storage);
+  try {
+    assert.deepEqual(storage.writes, []);
+    storage.readFailures.clear();
+    await waitForLibrary(() => panel.querySelectorAll("article").length === 1);
+    assert.match(panel.textContent, /原有提示/);
+    assert.doesNotMatch(panel.textContent, /暂时无法读取/);
+    assert.ok(!panel.querySelectorAll("button").some(b => !b.hidden && b.textContent === "重新加载"));
+  } finally { await handle.dispose(); }
+});
+
+test("a queued prompt write completes before the next reload", { timeout: 2500 }, async () => {
+  const { createStore } = await import(pathToFileURL(resolve("../plugins/snippets-src/src/state/store.js")).href);
+  const store = createStore({ storage: createStorage() });
+  try {
+    store.start();
+    await waitForLibrary(() => store.storageReady);
+    const save = store.mutatePrompts((items: object[]) => [{ ...items[0], title: "修改后重新载入" }]);
+    const reload = store.reloadPersistedState();
+    await Promise.all([save, reload]);
+    assert.equal(store.state.prompts[0].title, "修改后重新载入");
+  } finally { await store.dispose(); }
+});
+
 test("an initial read failure cannot seed or overwrite saved prompts, and reload recovers", async () => {
   const prompt = { id: "old", title: "保存的提示词", body: "已存内容" };
   const storage = createStorage({ [legacyKey]: { items: [prompt] } });
@@ -617,9 +650,14 @@ test("an initial read failure cannot seed or overwrite saved prompts, and reload
   try {
     assert.deepEqual(storage.writes, []);
     assert.equal(panel.querySelectorAll("article").length, 0);
-    assert.match(panel.textContent, /已暂停写入/);
+    assert.doesNotMatch(panel.textContent, /暂时无法读取/);
+    assert.ok(!panel.querySelectorAll("button").some(b => !b.hidden && b.textContent === "重新加载"));
+    await waitForLibrary(() => panel.textContent.includes("暂时无法读取"));
+    assert.deepEqual(storage.writes, []);
+    assert.equal(panel.textContent.split("暂时无法读取").length, 2);
+    assert.equal(panel.querySelectorAll("button").filter(button => !button.hidden && button.textContent === "重新加载").length, 1);
     storage.readFailures.clear();
-    lookupButton(panel, "重新加载").click();
+    panel.querySelectorAll("button").find(button => !button.hidden && button.textContent === "重新加载")!.click();
     await nextTurn();
     assert.equal(panel.querySelectorAll("article").length, 1);
     assert.match(panel.querySelector("article")?.textContent || "", /保存的提示词/);
@@ -718,4 +756,28 @@ test("4N review regressions: empty-user URIs, extended internal IPs, directory p
   releaseWrite();
   await disposePromise;
   assert.equal(disposedDone, true);
+});
+
+test("variable insertion stays with its source session and preserves typed values", async () => {
+  const prompt = { id: "bound", title: "核对", category: "通用", body: "核对 {{范围}}", tags: [], useCount: 0, updatedAt: 1 };
+  let sid = "source";
+  const sent: string[] = [];
+  const { handle, panel, doc } = await activateFixture({ sessions: { activeId: () => sid },
+    composer: { insertText: (value: string) => { sent.push(value); return true; } } }, createStorage({ [legacyKey]: { items: [prompt] } }));
+  try {
+    lookupButton(panel, "填空插入").click();
+    const input = panel.querySelector(".ekdp-snip-form")?.querySelector("input") as SnippetsElement;
+    assert.ok(input);
+    input.value = "工作区";
+    input.dispatchEvent(event("input"));
+    sid = "other";
+    lookupButton(panel, "填充并插入输入框").click();
+    await nextTurn();
+    assert.equal(sent.length, 0);
+    assert.equal(doc.clipboard.length, 0);
+    sid = "source";
+    lookupButton(panel, "填充并插入输入框").click();
+    await nextTurn();
+    assert.deepEqual(sent, ["核对 工作区"]);
+  } finally { await handle.dispose(); }
 });

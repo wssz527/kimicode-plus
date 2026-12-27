@@ -5,6 +5,19 @@ import { GUARD_INTRO, guardEmptyTitle } from "./onboarding.js";
 import { taskActionLabel } from "../services/actions.js";
 import { reconcileViewChildren } from "../../../build/shared/view.js";
 
+function summarizeScanError(scanError) {
+  const raw = typeof scanError === "string" ? scanError : "";
+  if (/^巡检失败/.test(raw)) return "本次检查未完成，请稍后重试。";
+  const labels = [];
+  if (/会话列表|sessions\.list/i.test(raw)) labels.push("会话列表");
+  if (/对话|历史|sessions\.(?:view|history)/i.test(raw)) labels.push("对话内容");
+  if (/任务|tasks\.list/i.test(raw)) labels.push("后台任务");
+  if (/缓存|cache\./i.test(raw)) labels.push("缓存数据");
+  if (labels.length === 0) return "部分数据暂时未获取，请稍后重试。";
+  const unique = [...new Set(labels)];
+  return `${unique.slice(0, 2).join("、")}${unique.length > 2 ? "等" : ""}暂时未获取，请稍后重试。`;
+}
+
 export function createGuardPanel({ ctx, state, panelRenderers, setPanelRoot, getVisibleAlerts, getMutedCount, runScan, auditLimit,
   abortSessionTurn, stopTaskAction, openSession, dismissAlert, snoozeTaskAlert, toggleBanner, toggleCockpitLink, restoreMutedAlerts, persistAuditLog, notifyUI }) {
   function renderAlertCard(doc, alert) {
@@ -230,12 +243,12 @@ export function createGuardPanel({ ctx, state, panelRenderers, setPanelRoot, get
         el(doc, "p", { class: "guard-tip", text: `连续失败 ${state.settings.toolFailThreshold} 次 · 任务静默 ${state.settings.taskStallMinutes} 分钟 · 子代理静默 ${state.settings.subagentStallMinutes} 分钟 · 缓存失效 ${state.settings.cacheMissThresholdPct}%` }),
         el(doc, "label", { class: "guard-check-row" }, [
           el(doc, "span", { text: "卡死或报错打转时在顶部弹出提醒条" }),
-          el(doc, "input", { type: "checkbox", checked: state.settings.showFloatingBanner,
+          el(doc, "input", { type: "checkbox", role: "switch", class: "ekdp-p-switch", checked: state.settings.showFloatingBanner,
             onChange: e => { void toggleBanner(Boolean(e.target.checked)); } }),
         ]),
         el(doc, "label", { class: "guard-check-row" }, [
           el(doc, "span", { text: "任务总览显示时，将紧急提醒同步到「异常」分类" }),
-          el(doc, "input", { type: "checkbox", checked: state.settings.linkCockpit,
+          el(doc, "input", { type: "checkbox", role: "switch", class: "ekdp-p-switch", checked: state.settings.linkCockpit,
             onChange: e => { void toggleCockpitLink(Boolean(e.target.checked)); } }),
         ]),
         ...(ctx.ui?.openSettings ? [el(doc, "button", { type: "button", class: "guard-btn is-xs", text: "打开插件设置",
@@ -258,7 +271,7 @@ export function createGuardPanel({ ctx, state, panelRenderers, setPanelRoot, get
       const healthClass = highCount > 0 ? "is-danger" : (concerns || state.scanError ? "is-warn" : "");
       const healthLabel = highCount > 0
         ? `紧急 ${highCount}`
-        : (concerns ? `关注 ${concerns}` : guardEmptyTitle(state));
+        : (concerns ? `关注 ${concerns}` : (state.scanError ? "检查未完成" : guardEmptyTitle(state)));
 
       if (!filterOnly) reconcileViewChildren(headEl, [
         el(doc, "div", { class: "guard-head-left" }, [
@@ -311,7 +324,7 @@ export function createGuardPanel({ ctx, state, panelRenderers, setPanelRoot, get
         }));
 
       const noticeNodes = [];
-      if (state.notice) {
+      if (state.notice && !(state.scanError && state.notice.tone === "ok")) {
         noticeNodes.push(
           el(doc, "div", {
             class: `guard-notice ${state.notice.tone === "error" ? "is-error" : "is-ok"}`,
@@ -325,7 +338,7 @@ export function createGuardPanel({ ctx, state, panelRenderers, setPanelRoot, get
           el(doc, "div", {
             class: "guard-notice is-error",
             role: "alert",
-            text: `部分检查受限：${state.scanError}`,
+            text: summarizeScanError(state.scanError),
           }),
         );
       }
@@ -357,15 +370,18 @@ export function createGuardPanel({ ctx, state, panelRenderers, setPanelRoot, get
       ];
 
       if (visibleAlerts.length === 0) {
+        const hasScanError = Boolean(state.scanError);
         alertNodes.push(
           el(doc, "div", { class: "guard-empty" }, [
             el(doc, "div", { class: "guard-empty-head" }, [
-              createSvg(doc, ICONS.check, 14),
-              guardEmptyTitle(state),
+              ...(hasScanError ? [] : [createSvg(doc, ICONS.check, 14)]),
+              hasScanError ? "本次检查未完成" : guardEmptyTitle(state),
             ]),
             el(doc, "p", {
               class: "guard-empty-desc",
-              text: state.lastScanAt ? `已检查 ${state.inspectedSessions.length} 个对话、${state.runningTasks.filter(task => task.active).length} 个运行中的后台任务。` : "点击「立即体检当前任务」读取最新状态。",
+              text: hasScanError
+                ? "暂未拿到完整结果，可点击「立即体检当前任务」重试。"
+                : (state.lastScanAt ? `已检查 ${state.inspectedSessions.length} 个对话、${state.runningTasks.filter(task => task.active).length} 个运行中的后台任务。` : "点击「立即体检当前任务」读取最新状态。"),
             }),
           ]),
         );
@@ -438,7 +454,10 @@ export function createGuardPanel({ ctx, state, panelRenderers, setPanelRoot, get
       }
 
       if (state.inspectedSessions.length === 0) {
-        inspectedNodes.push(el(doc, "p", { class: "guard-tip", text: "暂无可巡检的活跃会话。" }));
+        inspectedNodes.push(el(doc, "p", {
+          class: "guard-tip",
+          text: state.scanError ? "暂未获取到会话列表。" : "暂无可巡检的活跃会话。",
+        }));
       } else {
         inspectedNodes.push(
           el(doc, "div", { class: "guard-list" }, state.inspectedSessions.map(s => {

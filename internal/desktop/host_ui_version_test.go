@@ -48,9 +48,38 @@ func TestHostUIVersionComparisonTracksEmbeddedVersion(t *testing.T) {
 	}
 }
 
+func TestHostUIAttachRejectsOlderCoreBeforeResolvingAssets(t *testing.T) {
+	for _, version := range []string{"0.2.35", "0.2.36-rc.1", "unknown"} {
+		t.Run(version, func(t *testing.T) {
+			dir := t.TempDir()
+			if _, err := AttachNative(context.Background(), AttachOptions{DataDir: dir, CoreVersion: version, Profile: dir}); err == nil || !strings.Contains(err.Error(), webassets.MinHostUICoreVersion) {
+				t.Fatalf("old core accepted or platform attach attempted: %v", err)
+			}
+		})
+	}
+}
+
+func TestAttachWithoutRuntimeVersionChecksActualCore(t *testing.T) {
+	token := strings.Repeat("x", 48)
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+token || r.URL.Path != "/enhance/v1/health" {
+			t.Error("invalid probe")
+		}
+		hits++
+		_, _ = w.Write([]byte(`{"status":"OK","version":"0.2.35"}`))
+	}))
+	dir := t.TempDir()
+	_, err := AttachNative(t.Context(), AttachOptions{DataDir: dir, Profile: dir, CoreURL: srv.URL, PairingToken: token})
+	srv.Close()
+	if hits != 1 || err == nil || !strings.Contains(err.Error(), webassets.MinHostUICoreVersion) {
+		t.Fatalf("fallback credentials bypassed core version check: hits=%d err=%v", hits, err)
+	}
+}
+
 func TestHostUIEmbeddedVersionSelection(t *testing.T) {
-	if webassets.EmbeddedHostUIVersion != "0.2.35" {
-		t.Fatalf("embedded Host UI version = %q, want 0.2.35", webassets.EmbeddedHostUIVersion)
+	if webassets.EmbeddedHostUIVersion != "0.2.37" {
+		t.Fatalf("embedded Host UI version = %q, want 0.2.37", webassets.EmbeddedHostUIVersion)
 	}
 	pub, priv, err := ed25519.GenerateKey(nil)
 	if err != nil {
@@ -73,8 +102,9 @@ func TestHostUIEmbeddedVersionSelection(t *testing.T) {
 		{"locked 0.2.19 on 0.2.32", "0.2.19", "embedded", true},
 		{"older 0.2.26 on 0.2.32", "0.2.26", "embedded", true},
 		{"previous runtime", "0.2.31", "embedded", true},
+		{"previous signed provider bridge", "0.2.36", "embedded", true},
 		{"same version", webassets.EmbeddedHostUIVersion, "embedded", true},
-		{"same release prerelease", "0.2.32-rc.1", "embedded", true},
+		{"same release prerelease", "0.2.37-rc.1", "embedded", true},
 		{"newer prerelease", "0.9.1-rc.1", "hot-update", false},
 		{"newer release", "0.9.1", "hot-update", false},
 	} {

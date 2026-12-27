@@ -59,6 +59,7 @@
 }
 
 .ekdp-settings {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -91,8 +92,8 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  border: var(--ekds-hairline, 1px solid var(--color-line, var(--line, rgba(128, 128, 128, 0.22))));
-  border-radius: var(--ekds-radius, 12px);
+  border: 0;
+  border-radius: var(--radius-xl, 16px);
   background: var(--ekds-surface, var(--color-surface, var(--surface-raised, transparent)));
 }
 
@@ -155,19 +156,27 @@
 
 .ekdp-select,
 .ekdp-input {
-  height: 32px;
-  padding: 0 10px;
-  border: var(--ekds-hairline, 1px solid var(--color-line, var(--line, rgba(128, 128, 128, 0.28))));
-  border-radius: 8px;
-  background: var(--ekds-bg, var(--color-bg, var(--paper, transparent)));
+  height: 38px;
+  padding: 0 12px;
+  border: 1px solid var(--color-line-strong, var(--ekdp-border));
+  border-radius: var(--radius-md, 8px);
+  background: transparent;
   color: var(--ekds-text, var(--color-text, var(--ink, inherit)));
-  font: 12.5px/1.4 var(--font-ui, var(--font-sans, system-ui, sans-serif));
+  font: var(--ekdp-text-md, 14px)/1.4 var(--font-ui, var(--font-sans, system-ui, sans-serif));
   box-sizing: border-box;
 }
 
 .ekdp-select {
-  min-width: 152px;
+  width: 220px;
+  max-width: 100%;
   cursor: pointer;
+}
+
+@container (max-width: 480px) {
+  .ekdp-setting-row:has(.ekdp-select) { flex-direction: column; align-items: stretch; gap: 8px; }
+  .ekdp-setting-row .ekdp-select { width: 100%; }
+  .ekdp-input-row { flex-wrap: wrap; }
+  .ekdp-input-row .ekdp-input { flex-basis: 100%; }
 }
 
 .ekdp-input {
@@ -196,12 +205,12 @@
 
 .ekdp-switch {
   flex: none;
-  width: 36px;
-  height: 20px;
+  width: 32px;
+  height: 18px;
   padding: 0;
-  border: 1px solid color-mix(in srgb, var(--ekds-line, rgba(128, 128, 128, 0.3)) 85%, transparent);
+  border: 0;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--ekds-muted, #888) 26%, transparent);
+  background: color-mix(in srgb, var(--ekds-text, currentColor) 17%, transparent);
   cursor: pointer;
   position: relative;
   transition: background 140ms ease, border-color 140ms ease;
@@ -226,7 +235,7 @@
 }
 
 .ekdp-switch[aria-checked="true"]::after {
-  transform: translateX(16px);
+  transform: translateX(14px);
 }
 
 .ekdp-switch:disabled {
@@ -236,20 +245,20 @@
 
 .ekdp-button {
   flex: none;
-  height: 30px;
-  padding: 0 12px;
-  border: var(--ekds-hairline, 1px solid var(--color-line, var(--line, rgba(128, 128, 128, 0.28))));
-  border-radius: 8px;
-  background: var(--ekds-bg, var(--color-bg, var(--surface-raised, transparent)));
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-button, 10px);
+  background: var(--ekds-hover, var(--color-hover, var(--ekdp-hover)));
   color: var(--ekds-text, var(--color-text, var(--ink, inherit)));
-  font: 500 12px/1 var(--font-ui, var(--font-sans, system-ui, sans-serif));
+  font: 500 var(--ekdp-text-md, 14px)/1 var(--font-ui, var(--font-sans, system-ui, sans-serif));
   white-space: nowrap;
   cursor: pointer;
   transition: background 120ms ease, filter 120ms ease;
 }
 
 .ekdp-button:hover:not(:disabled) {
-  background: var(--ekds-hover, var(--color-hover, rgba(128, 128, 128, 0.12)));
+  background: var(--ekdp-active);
 }
 
 .ekdp-button-primary {
@@ -261,10 +270,6 @@
 .ekdp-button-primary:hover:not(:disabled) {
   background: var(--ekds-accent, var(--color-accent, var(--accent, #2563eb)));
   filter: brightness(1.08);
-}
-
-.ekdp-button-quiet {
-  background: transparent;
 }
 
 .ekdp-button:disabled {
@@ -690,8 +695,8 @@
   gap: 8px;
   min-width: 0;
   padding: 14px 16px;
-  border: 1px solid var(--ekds-line, var(--color-line, var(--line)));
-  border-radius: 12px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-xl, 16px);
   background: var(--ekds-surface, var(--color-surface, var(--surface-raised)));
   transition: background 120ms ease, border-color 120ms ease;
 }
@@ -806,18 +811,25 @@
 }
 
 .plugin-card-control .toggle-track {
-  width: 36px;
-  height: 20px;
+  width: 32px;
+  height: 18px;
+  border: 0;
+  margin: 0;
+}
+
+.plugin-card-control input:not(:checked) + .toggle-track {
+  background: color-mix(in srgb, var(--ekds-text, currentColor) 17%, transparent);
 }
 
 .plugin-card-control .toggle-knob {
   width: 14px;
   height: 14px;
-  inset: 3px auto auto 3px;
+  background: #fff;
+  inset: 2px auto auto 2px;
 }
 
 .plugin-card-control .toggle input:checked + .toggle-track .toggle-knob {
-  transform: translateX(16px);
+  transform: translateX(14px);
 }
 
 .plugin-card-action {

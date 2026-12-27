@@ -13,12 +13,13 @@ export function mountPanel(element, store) {
   const tabs = el(doc, "nav", "ekdp-snip-tabs");
   tabs.setAttribute("role", "tablist");
   const tabDefs = [
-    ["prompts", "提示词库", () => state.prompts.length],
-    ["bookmarks", "消息书签", () => state.bookmarks.length],
-    ["export", "脱敏导出", () => state.exportSource === "session" ? state.exportSelectedIds.size : state.bookmarks.length],
+    ["prompts", "提示词库", () => state.prompts.length, () => true],
+    ["bookmarks", "消息书签", () => state.bookmarks.length, () => true],
+    ["export", "脱敏导出", () => state.exportSource === "session" ? state.exportSelectedIds.size : state.bookmarks.length, () => state.exportSource !== "session"],
   ];
-  const tabButtons = tabDefs.map(([id, label, count]) => {
+  const tabButtons = tabDefs.map(([id, label, count, needsStorage]) => {
     const node = button(doc, "", () => {
+      if (unmounted || store.disposed) return;
       state.activeTab = id;
       if (id !== "prompts") void store.loadCurrentSession();
       store.notifyAll();
@@ -27,7 +28,7 @@ export function mountPanel(element, store) {
     const badge = el(doc, "span", "ekdp-snip-count");
     node.append(el(doc, "span", "", label), badge);
     tabs.appendChild(node);
-    return { id, node, badge, count };
+    return { id, node, badge, count, needsStorage };
   });
   header.append(title, createOnboarding(doc), tabs);
   const notice = el(doc, "div", "ekdp-snip-notice");
@@ -35,15 +36,20 @@ export function mountPanel(element, store) {
   const content = el(doc, "main", "ekdp-snip-body");
   root.append(header, notice, content);
   element.replaceChildren(root);
+  let unmounted = false;
   let view;
   let tab;
   let lastNotice;
 
   function update() {
+    if (unmounted || store.disposed) return;
     root.dataset.ekdpScheme = root.dataset.colorScheme = state.scheme;
+    const hasLoadedStorage = store.hasLoadedStorage ?? (store.storageReady && !store.storageLoadFailed);
     for (const entry of tabButtons) {
       setPressed(entry.node, state.activeTab === entry.id, "selected");
-      entry.badge.textContent = String(entry.count());
+      const hideCount = entry.needsStorage() && !hasLoadedStorage;
+      entry.badge.hidden = hideCount;
+      entry.badge.textContent = hideCount ? "" : String(entry.count());
     }
     if (lastNotice !== state.notice) {
       lastNotice = state.notice;
@@ -51,8 +57,15 @@ export function mountPanel(element, store) {
       if (lastNotice) {
         notice.className = `ekdp-snip-notice is-${lastNotice.tone}`;
         const actions = el(doc, "div", "ekdp-snip-actions");
-        if (lastNotice.action) actions.appendChild(button(doc, lastNotice.action.label, lastNotice.action.run));
+        if (lastNotice.action) {
+          const runAction = lastNotice.action.run;
+          actions.appendChild(button(doc, lastNotice.action.label, () => {
+            if (unmounted || store.disposed) return;
+            runAction();
+          }));
+        }
         const dismiss = button(doc, "", () => {
+          if (unmounted || store.disposed) return;
           state.notice = null;
           store.notifyAll();
         }, "ekdp-snip-btn--ghost");
@@ -68,23 +81,25 @@ export function mountPanel(element, store) {
       tab = state.activeTab;
       content.replaceChildren();
       content.scrollTop = 0;
-      view = tab === "export" ? mountExportView(doc, content, store) : mountLibrary(doc, content, store, tab);
+      view = tab === "export" ? mountExportView(doc, content, store) : mountLibrary(doc, content, store, tab, { hasNoticeBar: true });
     }
     view.update();
   }
 
-  const onActive = () => void store.loadCurrentSession();
-  const onSelection = () => store.rememberComposerSelection(doc);
-  const onPointerDown = () => store.rememberComposerSelection(doc);
+  const onActive = () => { if (!unmounted && !store.disposed) void store.loadCurrentSession(); };
+  const onSelection = () => { if (!unmounted && !store.disposed) store.rememberComposerSelection(doc); };
+  const onPointerDown = () => { if (!unmounted && !store.disposed) store.rememberComposerSelection(doc); };
   doc.addEventListener("ekd:active-session", onActive);
   doc.addEventListener("selectionchange", onSelection);
   root.addEventListener("pointerdown", onPointerDown, true);
   const unsubscribe = store.subscribe(update);
   update();
   return () => {
+    unmounted = true;
     unsubscribe();
     doc.removeEventListener("ekd:active-session", onActive);
     doc.removeEventListener("selectionchange", onSelection);
+    root.removeEventListener("pointerdown", onPointerDown, true);
     root.remove();
   };
 }

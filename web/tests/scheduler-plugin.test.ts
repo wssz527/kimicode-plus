@@ -45,8 +45,8 @@ test("scheduler permission modes match KAP enum and exclude unsupported worktree
   );
   assert.deepEqual(scheduler.PERMISSION_MODES, [
     { value: "manual", label: "始终询问", note: "工具执行与文件修改前需人工批准" },
-    { value: "auto", label: "自动判断", note: "常规操作自动放行，高风险操作仍需人工批准" },
-    { value: "yolo", label: "始终允许（免审批）", note: "读写文件与终端命令自动执行，仅交互式提问时暂停" },
+    { value: "auto", label: "完全自动", note: "工具执行与文件修改无需逐项批准。运行前会检查 Git 工作区。" },
+    { value: "yolo", label: "必要时询问", note: "常规操作自动执行，需要批准时会暂停。运行前会检查 Git 工作区。" },
   ]);
   assert.equal(rendererSource.includes("无人值守出现任何审批请求时绝不自动批准"), false);
   const draft = scheduler.defaultDraft();
@@ -766,15 +766,9 @@ test("N5 prompt template preview, capability gates, openSettings, and scheduler 
   assert.deepEqual(openedSettingsTabs, ["general"]);
   runtime.dispose();
 
-  // 3. PluginSettings auto-attach prompt wiring for scheduler plugin.
+  // Enabling a plugin must not request a login item. The task view supplies the reminder.
   const pluginSettingsSrc = readFileSync("src/components/PluginSettings.tsx", "utf8");
-  assert.ok(pluginSettingsSrc.includes("kimicode-plus.scheduler"));
-  assert.ok(
-    pluginSettingsSrc.includes('data-ekd-autoattach-prompt="true"')
-      || pluginSettingsSrc.includes('"data-ekd-autoattach-prompt": "true"'),
-  );
-  assert.ok(pluginSettingsSrc.includes("如果不开启，Kimi Code 重启后，定时任务要等您手动重新接入才会运行"));
-  assert.ok(pluginSettingsSrc.includes('host.request("attach.enable"'));
+  assert.doesNotMatch(pluginSettingsSrc, /data-ekd-autoattach-prompt|host\.request\("attach.enable"/);
 
   // 4. End-to-end scheduler renderer DOM flow: banners, guardrails, variables, yolo dirty check, archive.
   class FakeNode {
@@ -966,9 +960,9 @@ test("N5 prompt template preview, capability gates, openSettings, and scheduler 
     const cleanupMain = mountedRender!(mainHost);
     await new Promise(resolve => setTimeout(resolve, 25));
 
-    // Auto-attach warning banner & prevent-sleep/notification strip appear with settings links.
+    // Empty schedules do not need auto-attach. The explicit settings link stays available.
     const mainText = allText(mainHost);
-    assert.ok(mainText.includes("尚未开启「随 Kimi Code 自动接入」"));
+    assert.ok(!mainText.includes("尚未开启「随 Kimi Code 自动接入」"), "no startup prompt without an enabled schedule");
     assert.ok(mainText.includes("运行期间是否防止休眠，取决于官方设置里的「防止休眠」"));
 
     const openOfficialBtn = findAll(mainHost, n => n.tagName === "button" && allText(n).includes("打开官方设置"))[0];

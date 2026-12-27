@@ -378,27 +378,27 @@ func (job supervisorJob) replaceAndRestart(stage string, gate *startupGate, rece
 	defer func() { _ = restoreOldCore() }()
 	if err != nil {
 		restoreErr := restoreOldCore()
-		return errors.Join(err, restoreErr, job.failTransaction(tx, receipt, errors.Join(err, restoreErr)))
+		return errors.Join(err, restoreErr, job.failBeforeReplacement(receipt, errors.Join(err, restoreErr)))
 	}
 	if err = updateFile(job.Executable, tx.BackupPath, 0o755); err != nil {
 		restoreErr := restoreOldCore()
-		return errors.Join(restoreErr, job.failTransaction(tx, receipt, errors.Join(fmt.Errorf("无法备份旧核心：%w", err), restoreErr)))
+		return errors.Join(restoreErr, job.failBeforeReplacement(receipt, errors.Join(fmt.Errorf("无法备份旧核心：%w", err), restoreErr)))
 	}
 	if err = tx.setPhase(phaseBackedUp); err != nil {
 		restoreErr := restoreOldCore()
-		return errors.Join(restoreErr, job.failTransaction(tx, receipt, errors.Join(err, restoreErr)))
+		return errors.Join(restoreErr, job.failBeforeReplacement(receipt, errors.Join(err, restoreErr)))
 	}
 	// The old core has exited, so the SQLite files are closed and their write
 	// locks released. Snapshot them before the candidate can migrate a schema.
 	// This holds for the launchd handover as well: launchd has not yet been asked
 	// for the new process at this point.
-	if err = backupDatabases(job.DataDir, tx.DBBackupDir); err != nil {
+	if err = tx.backupDatabases(job.DataDir); err != nil {
 		restoreErr := restoreOldCore()
-		return errors.Join(restoreErr, job.failTransaction(tx, receipt, errors.Join(fmt.Errorf("无法备份数据库：%w", err), restoreErr)))
+		return errors.Join(restoreErr, job.failBeforeReplacement(receipt, errors.Join(fmt.Errorf("无法备份数据库：%w", err), restoreErr)))
 	}
 	if err = tx.setPhase(phaseReplacing); err != nil {
 		restoreErr := restoreOldCore()
-		return errors.Join(restoreErr, job.failTransaction(tx, receipt, errors.Join(fmt.Errorf("无法记录核心替换意图：%w", err), restoreErr)))
+		return errors.Join(restoreErr, job.failBeforeReplacement(receipt, errors.Join(fmt.Errorf("无法记录核心替换意图：%w", err), restoreErr)))
 	}
 	// Once executable replacement begins, do not blindly re-bootstrap in defer
 	// unless rollback cleanly restores files or the candidate passes health.
@@ -456,10 +456,11 @@ func decodeDigest(value string) ([sha256.Size]byte, error) {
 	return sum, nil
 }
 
-func (job supervisorJob) failTransaction(tx *updateTransaction, receipt updateReceipt, cause error) error {
-	_ = tx.setPhase(phaseFailed)
-	_ = clearActiveTransaction(job.DataDir)
-	return receipt.finish(job.DataDir, Failed, cause.Error())
+// Keep the last durable pre-swap phase if the marker survives a crash or
+// cleanup failure. phaseFailed would authorize replay of an incomplete backup.
+func (job supervisorJob) failBeforeReplacement(receipt updateReceipt, cause error) error {
+	cleanupErr := clearActiveTransaction(job.DataDir)
+	return errors.Join(cleanupErr, receipt.finish(job.DataDir, Failed, errors.Join(cause, cleanupErr).Error()))
 }
 
 // failPreservingRecovery marks a post-replacement failure while keeping
@@ -475,56 +476,34 @@ func (job supervisorJob) rollback(tx *updateTransaction, gate *startupGate, swap
 	if err := job.reacquireStartup(gate, swapGuard, core); err != nil {
 		return job.failPreservingRecovery(tx, receipt, fmt.Errorf("更新失败（%v）；%w", cause, err))
 	}
-	if err := tx.setPhase(phaseRollingBack); err != nil {
-		return job.failPreservingRecovery(tx, receipt, fmt.Errorf("更新失败（%v）；%w", cause, err))
+	if err := tx.restoreFiles(job.DataDir); err != nil {
+		return job.failPreservingRecovery(tx, receipt, fmt.Errorf("更新失败（%v），%w", cause, err))
 	}
-	var problems []string
-	backupOK := backupMatches(tx.BackupPath, tx.PreviousDigest)
-	if err := restoreDatabases(job.DataDir, tx.DBBackupDir); err != nil {
-		problems = append(problems, fmt.Sprintf("无法还原数据库：%v", err))
-	}
-	if backupOK {
-		if err := updateFile(tx.BackupPath, job.Executable, 0o755); err != nil {
-			problems = append(problems, fmt.Sprintf("无法还原旧核心文件：%v", err))
-		}
+	var old *runningCore
+	var err error
+	if job.LaunchdLabel != "" {
+		old, err = job.handOffToLaunchd(gate, swapGuard, tx, phaseFilesRestored)
 	} else {
-		problems = append(problems, "旧核心备份缺失或已损坏")
+		old, err = job.startCore(receipt.Ticket)
 	}
-	filesRestored := len(problems) == 0
-	if filesRestored {
-		var old *runningCore
-		var err error
+	if err == nil {
 		if job.LaunchdLabel != "" {
-			old, err = job.handOffToLaunchd(gate, swapGuard, tx, phaseRollingBack)
+			err = job.waitForLaunchdHealth(job.PreviousVersion)
 		} else {
-			old, err = job.startCore(receipt.Ticket)
+			err = job.waitForHealth(old, job.PreviousVersion)
 		}
 		if err == nil {
-			if job.LaunchdLabel != "" {
-				err = job.waitForLaunchdHealth(job.PreviousVersion)
-			} else {
-				err = job.waitForHealth(old, job.PreviousVersion)
+			swapGuard.markCoreHealthy()
+		} else {
+			if old != nil {
+				err = errors.Join(err, old.stop())
+			} else if job.LaunchdLabel != "" {
+				_, stopErr := job.stopAndConfirmLaunchdUnloaded(swapGuard)
+				err = errors.Join(err, stopErr)
 			}
-			if err == nil {
-				swapGuard.markCoreHealthy()
-			} else {
-				if old != nil {
-					err = errors.Join(err, old.stop())
-				} else if job.LaunchdLabel != "" {
-					_, stopErr := job.stopAndConfirmLaunchdUnloaded(swapGuard)
-					err = errors.Join(err, stopErr)
-				}
-			}
-		}
-		if err != nil {
-			// Old core failed to come back healthy or was explicitly stopped:
-			// keep defer restore disabled so we never silently re-bootstrap a
-			// failing core behind an explicit failure receipt.
-			swapGuard.setAllowDeferRestore(false)
-			problems = append(problems, fmt.Sprintf("旧核心未恢复运行：%v", err))
 		}
 	}
-	if len(problems) == 0 {
+	if err == nil {
 		reason := fmt.Sprintf("更新失败，已回滚：%v", cause)
 		if err := receipt.finish(job.DataDir, RolledBack, reason); err != nil {
 			return err
@@ -532,18 +511,12 @@ func (job supervisorJob) rollback(tx *updateTransaction, gate *startupGate, swap
 		_ = tx.setPhase(phaseRolledBack)
 		return job.cleanUpTransaction(tx, receipt, RolledBack, reason, nil)
 	}
-	if filesRestored {
-		_ = tx.setPhase(phaseFilesRestored)
-	} else {
-		_ = tx.setPhase(phaseFailed)
-	}
-	reason := fmt.Sprintf("更新失败（%v）；%s；备份保留在 %s", cause, strings.Join(problems, "；"), tx.dir)
+	swapGuard.setAllowDeferRestore(false)
+	reason := fmt.Sprintf("更新失败（%v）；旧核心未恢复运行：%v；备份保留在 %s", cause, err, tx.dir)
 	// A restored old core may keep writing after a health-check failure. Clearing
 	// the active transaction prevents a later restart from restoring the stale
 	// database snapshot over those new writes.
-	if filesRestored || !backupOK {
-		_ = clearActiveTransaction(job.DataDir)
-	}
+	_ = clearActiveTransaction(job.DataDir)
 	return receipt.finish(job.DataDir, Failed, reason)
 }
 
@@ -628,8 +601,7 @@ func (job supervisorJob) installReleaseLicenses(stage string) []string {
 func (job supervisorJob) cleanUpTransaction(tx *updateTransaction, receipt updateReceipt, state, reason string, warnings []string) error {
 	if err := clearActiveTransaction(job.DataDir); err != nil {
 		warnings = append(warnings, fmt.Sprintf("无法清理更新事务标记：%v", err))
-	}
-	if err := os.RemoveAll(tx.dir); err != nil {
+	} else if err := os.RemoveAll(tx.dir); err != nil {
 		warnings = append(warnings, fmt.Sprintf("无法删除更新备份：%v", err))
 	}
 	if len(warnings) == 0 {

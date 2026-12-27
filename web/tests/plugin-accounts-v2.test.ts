@@ -279,10 +279,10 @@ function fixture(t: TestContext, options: { floating?: "sync" | "async" | "faile
   };
 }
 
-test("bundle keeps the public exports and the v1.1.6 manifest contract", () => {
+test("bundle keeps the public exports and the v1.1.7 manifest contract", () => {
   assert.deepEqual(Object.keys(accounts).sort(), ["COMMAND_OPEN_SWITCH", "PLUGIN_ID", "activate", "formatQuotaSummary", "normalizeQuotaWindow", "renderSettings"]);
   const manifest = JSON.parse(readFileSync("../plugins/accounts/plugin.json", "utf8"));
-  assert.equal(manifest.version, "1.1.6");
+  assert.equal(manifest.version, "1.1.7");
   assert.equal(manifest.minCoreVersion, "0.2.25");
   assert.deepEqual(manifest.entry, { renderer: "renderer.js", settings: "renderer.js" });
   assert.deepEqual(manifest.capabilities, ["ui:settings", "ui:settings-slot", "ui:floating", "accounts:read", "accounts:manage", "metrics:read", "sessions:read", "sessions:send", "storage", "commands"]);
@@ -298,7 +298,7 @@ test("onboarding flowchart guide auto-expands for single-account users and switc
   assert.match(text(guide), /5 小时.*月额度.*按量钱包/);
   assert.equal(guide.querySelector(".ekdp-acc-guide-body")!.hidden, false, "expanded by default when <= 1 account");
   assert.equal(guide.querySelector('[data-ekdp-acc-flow="accounts"]')!.hidden, false);
-  click(guide, "缓存保活联动");
+  click(guide, "保活联动");
   assert.equal(guide.querySelector('[data-ekdp-acc-flow="keepalive"]')!.hidden, false);
   assert.equal(guide.querySelector('[data-ekdp-acc-flow="accounts"]')!.hidden, true);
   click(guide, "收起引导");
@@ -351,8 +351,8 @@ test("the manager translates a core wait target with an OAuth month key", async 
     waitTarget: { known: true, waitUntil, accountId: "source", blockingWindow: "monthTotal" },
   }));
   fx.settingsOpen();
-  await until(() => text(fx.settings).includes("预计最早可切换"), "wait notice displayed");
-  assert.match(text(fx.settings), /月额度 约/);
+  await until(() => text(fx.settings).includes("暂无可用账号，预计"), "wait notice displayed");
+  assert.match(text(fx.settings), /最快 月额度 /);
   assert.doesNotMatch(text(fx.settings), /monthTotal|每周/);
 });
 
@@ -376,7 +376,7 @@ test("manager and relay defer to a core wait target when every alternate is belo
   await fx.activate();
   fx.settingsOpen();
   await until(() => fx.settings.querySelector("[data-ekdp-acc-id]"), "manager rendered");
-  assert.match(text(fx.settings), /预计最早可切换「接力账号」.*月Code 约/);
+  assert.match(text(fx.settings), /预计「接力账号」最快 月Code /);
   assert.doesNotMatch(text(fx.settings), /→ 可切换到/);
   fx.setRecovery(waiting);
   assert.match((await fx.manual()).message || "", /月Code预计/);
@@ -930,6 +930,7 @@ test("Step 3 relay card: busy preflight offers primary queue + confirm-bound sec
     switchCalls += 1;
     if (switchCalls === 1) {
       preflightEpoch = 8;
+      fx.setState({ ...richState("source"), bindingEpoch: preflightEpoch } as ReturnType<typeof state>);
       throw Object.assign(new Error("会话或绑定周期已变更"), { code: "CONFIRMATION_STALE", status: 409 });
     }
     fx.setState(richState("target"));
@@ -989,4 +990,98 @@ test("Step 3 relay card: busy preflight offers primary queue + confirm-bound sec
   });
   // Core already returned continued: true, and other sessions (other-old, probe-only) are never continued.
   assert.equal(fx.trail("sessions.continue").length, 0);
+});
+
+
+test("a known binding epoch must not disappear between relay suggestion and confirmation", async t => {
+  const fx = fixture(t, { recovery: waiting });
+  fx.setState(Object.assign(state(), { bindingEpoch: 7 }));
+  await fx.activate();
+  await until(() => fx.relay(), "relay card");
+  fx.setState(state());
+  click(fx.relay(), "确认切号并续跑");
+  await until(() => text(fx.relay()).includes("无法核实账号绑定周期"), "missing epoch warning");
+  assert.equal(fx.trail("accounts.switch").length, 0);
+  assert.equal(fx.trail("sessions.continue").length, 0);
+});
+
+for (const [name, receipt, expected] of [
+  ["missing", {}, "未确认"],
+  ["advanced", { continueResult: { alreadyAdvanced: true, continued: false } }, "原会话已推进"],
+  ["conflicting IDs", { continueResult: { turnId: "x", turn_id: "y" } }, "未确认"],
+  ["foreign session", { continueResult: { session_id: "elsewhere", turn_id: "next" } }, "未确认"],
+] as const) {
+  test(`a bound switch never replays continuation (${name} receipt)`, async t => {
+    const fx = fixture(t, { recovery: waiting });
+    fx.requestHandlers.set("accounts.switchPreflight", ({ id }) => ({ ...preflight(String(id)), bindingEpoch: 7 }));
+    fx.requestHandlers.set("accounts.switch", () => {
+      fx.setState(state("target"));
+      return { switched: true, account: state("target").currentProfile, bindingEpoch: 8, ...receipt };
+    });
+    await fx.activate();
+    await until(() => fx.relay(), "relay card");
+    click(fx.relay(), "确认切号并续跑");
+    await until(() => fx.trail("accounts.switch").length === 1, "switch submitted");
+    await turn();
+    assert.equal(fx.trail("accounts.switch")[0]?.params.continueTurnId, "turn-1");
+    assert.equal(fx.trail("sessions.continue").length, 0);
+    assert.ok(text(fx.relay()).includes(expected), text(fx.relay()));
+    assert.doesNotMatch(text(fx.relay()), /已送达原会话/);
+  });
+}
+
+test("an unconfirmed inline continuation never triggers a second automatic request", async t => {
+  const fx = fixture(t, { recovery: waiting });
+  fx.requestHandlers.set("accounts.switch", () => {
+    fx.setState(state("target"));
+    return { switched: true, account: state("target").currentProfile, continued: true, continueResult: { deliveryUnknown: true } };
+  });
+  await fx.activate();
+  await until(() => fx.relay(), "relay card");
+  click(fx.relay(), "确认切号并续跑");
+  await until(() => text(fx.relay()).includes("未确认"), "unconfirmed receipt");
+  assert.equal(fx.trail("sessions.continue").length, 0);
+  assert.equal(fx.trail("accounts.switch").length, 1);
+  assert.doesNotMatch(text(fx.relay()), /已送达原会话/);
+});
+
+test("account readers share a bounded retry after failed quota refresh and stop when hidden", async t => {
+  const fx = fixture(t, { slot: true });
+  let time = 1_800_000_000_000;
+  t.mock.method(Date, "now", () => time);
+  const stale = state();
+  stale.accounts[0]!.quota.checkedAt = new Date(time - 65_000).toISOString();
+  fx.setState(stale);
+  fx.requestHandlers.set("accounts.refreshQuotas", () => { throw new Error("offline"); });
+  await fx.activate();
+  fx.settingsOpen();
+  await until(() => text(fx.slot).includes("主账号") && text(fx.settings).includes("主账号"), "both account readers");
+  const attempts = () => fx.trail("accounts.refreshQuotas").length;
+  assert.equal(attempts(), 1);
+  fx.emit("accounts", { type: "account.changed" });
+  await turn();
+  assert.equal(attempts(), 1);
+  time += 61_000;
+  fx.doc.visibilityState = "hidden";
+  fx.doc.dispatchEvent(events("visibilitychange"));
+  fx.emit("accounts", { type: "account.changed" });
+  await turn();
+  assert.equal(attempts(), 1);
+  fx.doc.visibilityState = "visible";
+  fx.doc.dispatchEvent(events("visibilitychange"));
+  await turn();
+  assert.equal(attempts(), 2);
+});
+
+
+test("one-click account switching needs an explicit idle preflight and unchanged identities", async () => {
+  const { evaluateDirectSwitch } = await importPluginFile("accounts-src/src/services/accounts.js");
+  const sourcePrincipal = { userId: "source", workspaceId: "w1", bindingEpoch: 3 };
+  const target = { id: "b", userId: "other", workspaceId: "w2" };
+  const snapshot = { sourcePrincipal, bindingEpoch: 3, vaultUnlocked: true, accounts: [target] };
+  const pre = { ...snapshot, target, canSwitch: true, canSwitchDirectly: true, busySessions: [], impactItems: [] };
+  const check = (change: object, latest: object = {}) => evaluateDirectSwitch({ ...pre, ...change }, snapshot, { ...snapshot, ...latest }, "b");
+  assert.deepEqual(check({}), { expectedSourceUserId: "source", expectedSourceWorkspaceId: "w1", expectedTargetId: "b", expectedTargetUserId: "other", expectedTargetWorkspaceId: "w2", expectedBindingEpoch: 3 });
+  for (const change of [{ canSwitchDirectly: undefined }, { canSwitch: false }, { busySessions: [{}] }, { impactItems: [{}] }, { cliRunning: true }, { modelMayDiffer: true }, { target: { ...target, userId: "new" } }]) assert.equal(check(change), null);
+  for (const change of [{ bindingEpoch: 4 }, { vaultUnlocked: false }, { pendingSwitch: {} }, { sourcePrincipal: { ...sourcePrincipal, workspaceId: "changed" } }]) assert.equal(check({}, change), null);
 });

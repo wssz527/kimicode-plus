@@ -3,7 +3,7 @@ import { PLUGIN_ID, ENTRY_ID, COMMAND_OPEN, COMMAND_CAPTURE, SYNC_EVENT, OFFICIA
   ACTIVE_SESSION_EVENT, nextId } from "../model/identity.js";
 import { HISTORY_LIMIT, EVAL_DEBOUNCE_MS } from "../model/limits.js";
 import { matchProfileForDirectory, normalizeDirectoryPath } from "../model/path-match.js";
-import { normalizeProfile, validateProfile, computeProfileDiff, parseOptionalPositiveInt, validateRollbackTarget } from "../model/profile-diff.js";
+import { isPoolV2, normalizeProfile, validateProfile, computeProfileDiff, parseOptionalPositiveInt, validateRollbackTarget } from "../model/profile-diff.js";
 import { readTimeoutMs as resolvePoolTimeoutMs } from "../model/timeout.js";
 import { BROADCAST_ORIGIN_ID, broadcastConfigEvents, errorText, extractSessionCwd, getActiveSessionId, normalizeLiveConfigSnapshot } from "../services/config.js";
 import { createProfileStorage, SETTINGS_KEY, HISTORY_KEY } from "../services/storage.js";
@@ -17,7 +17,8 @@ export { PLUGIN_ID, ENTRY_ID, COMMAND_OPEN, COMMAND_CAPTURE, resolveEffectiveDef
 export { isConflictError } from "../services/config.js";
 export { normalizeDirectoryPath, isDirectoryMatch, matchProfileForDirectory } from "../model/path-match.js";
 export { normalizeProfile, validateProfile, computeProfileDiff, resolvePoolTimeoutWrite, secondsToTimeoutMinutes,
-  buildAgentPoolSetPayload, buildAgentRulesSetPayload, validateRollbackTarget } from "../model/profile-diff.js";
+  buildAgentPoolSetPayload, buildAgentRulesSetPayload, validateRollbackTarget,
+  isPoolV2, normalizePoolProviders, samePoolProviders } from "../model/profile-diff.js";
 
 export async function activate(ctx) {
   let disposed = false;
@@ -29,6 +30,8 @@ export async function activate(ctx) {
   let evalSeq = 0;
   let liveFetchSeq = 0;
   let modelFetchSeq = 0;
+  let draftEpoch = 0;
+  let inspectEpoch = 0;
   let liveRead = null;
 
   const panelRenderers = new Set();
@@ -75,7 +78,7 @@ export async function activate(ctx) {
   const diffByProfile = new WeakMap();
   function cachedDiff(profile, live) {
     if (!profile || !live) return null;
-    const revision = JSON.stringify([live.defaultModel, live.pool?.revision, live.rules?.revision]);
+    const revision = JSON.stringify([live.defaultModel, live.pool?.poolVersion, live.pool?.revision, live.rules?.revision]);
     const previous = diffByProfile.get(profile);
     if (previous && (previous.live === live || (live.pool?.revision && live.rules?.revision && previous.revision === revision))) return previous.diff;
     const diff = computeProfileDiff(profile, live);
@@ -406,6 +409,8 @@ export async function activate(ctx) {
       setNotice("warn", "预设正在套用中，请等待执行完成后再新建或编辑，以免丢失套用结果。", 5000);
       return;
     }
+    draftEpoch += 1;
+    inspectEpoch += 1;
     state.view = "edit";
     state.editingId = null;
     state.editorSource = "new";
@@ -424,7 +429,11 @@ export async function activate(ctx) {
       applyDefaultModel: Boolean(state.live?.defaultModel || state.models[0]?.key),
       defaultModel: state.live?.defaultModel || state.models[0]?.key || "",
       applyAgentPool: false,
-      agentPool: { entries: [], defaultModel: "", timeoutSeconds: null, maxSteps: null },
+      agentPool: {
+        poolVersion: 2,
+        timeoutMs: null,
+        maxSteps: null,
+      },
       applyRules: false,
       dangerousCommandGuard: true,
       rules: [],
@@ -440,6 +449,8 @@ export async function activate(ctx) {
     }
     const target = state.profiles.find(p => p.id === profileId);
     if (!target) return;
+    draftEpoch += 1;
+    inspectEpoch += 1;
     state.view = "edit";
     state.editingId = target.id;
     state.editorSource = "edit";
@@ -459,6 +470,10 @@ export async function activate(ctx) {
       return;
     }
     state.capturing = true;
+    const captureDraft = state.draft;
+    const captureEditingId = state.editingId;
+    const captureView = state.view;
+    const captureEpoch = draftEpoch;
     notifyUI();
     try {
       const captureSeq = ++liveFetchSeq;
@@ -478,8 +493,20 @@ export async function activate(ctx) {
       state.liveError = null;
       recomputeMatchFromState();
 
+      if (
+        captureEpoch !== draftEpoch
+        || state.draft !== captureDraft
+        || state.editingId !== captureEditingId
+        || (preserveIdentity && state.view !== "edit")
+        || (!preserveIdentity && state.view !== captureView)
+      ) {
+        return;
+      }
+
       const folderName = displayBasename(state.activeCwd);
       const keepDraft = preserveIdentity && state.draft;
+      draftEpoch += 1;
+      inspectEpoch += 1;
       state.view = "edit";
       if (!keepDraft) {
         state.editingId = null;
@@ -489,6 +516,7 @@ export async function activate(ctx) {
       state.confirmDeleteId = null;
       state.confirmRollback = false;
       state.applyRun = null;
+      const hasPoolEntries = Array.isArray(poolRaw?.entries);
       state.draft = cloneProfileToDraft({
         id: keepDraft ? keepDraft.id : nextId("profile"),
         name: keepDraft ? keepDraft.name : (folderName ? `${folderName} 预设` : "当前配置预设"),
@@ -498,12 +526,30 @@ export async function activate(ctx) {
         applyDefaultModel: Boolean(live.defaultModel),
         defaultModel: live.defaultModel,
         applyAgentPool: true,
-        agentPool: {
-          entries: live.pool.entries,
-          defaultModel: live.pool.defaultModel,
-          timeoutMs: live.pool.timeoutMs > 0 ? live.pool.timeoutMs : null,
-          maxSteps: live.pool.maxStepsPerTurn > 0 ? live.pool.maxStepsPerTurn : null,
-        },
+        agentPool: live.pool.poolVersion === 2
+          ? {
+            poolVersion: 2,
+            ...(hasPoolEntries
+              ? {
+                entries: live.pool.entries.map(e => ({
+                  key: e.key,
+                  desc: e.desc,
+                  effort: typeof e.effort === "string" ? e.effort : "",
+                })),
+              }
+              : {}),
+            ...(Array.isArray(live.pool.providers) ? { providers: [...live.pool.providers] } : {}),
+            ...(typeof live.pool.followMain === "boolean" ? { followMain: live.pool.followMain } : {}),
+            ...(typeof live.pool.rule === "string" ? { rule: live.pool.rule } : {}),
+            timeoutMs: live.pool.timeoutMs > 0 ? live.pool.timeoutMs : null,
+            maxSteps: live.pool.maxStepsPerTurn > 0 ? live.pool.maxStepsPerTurn : null,
+          }
+          : {
+            ...(hasPoolEntries ? { entries: live.pool.entries.map(e => ({ key: e.key, desc: e.desc })) } : {}),
+            defaultModel: live.pool.defaultModel,
+            timeoutMs: live.pool.timeoutMs > 0 ? live.pool.timeoutMs : null,
+            maxSteps: live.pool.maxStepsPerTurn > 0 ? live.pool.maxStepsPerTurn : null,
+          },
         applyRules: true,
         dangerousCommandGuard: live.rules.dangerousCommandGuard,
         rules: live.rules.rules,
@@ -548,11 +594,13 @@ export async function activate(ctx) {
       clearIgnoredForProfile(normalized.id);
       if (state.draft === draft && JSON.stringify(draftToProfile(draft), (key, value) => key === "updatedAt" ? undefined : value) ===
         JSON.stringify(candidate, (key, value) => key === "updatedAt" ? undefined : value)) {
+        draftEpoch += 1;
         state.view = "list";
         state.editingId = null;
         state.draft = null;
         state.draftErrors = [];
       } else if (state.draft === draft) {
+        draftEpoch += 1;
         state.editingId = normalized.id;
       }
       recomputeMatchFromState();
@@ -595,6 +643,7 @@ export async function activate(ctx) {
       state.confirmDeleteId = null;
       clearIgnoredForProfile(profileId);
       if (state.inspectProfileId === profileId && !state.applyRun?.running) {
+        inspectEpoch += 1;
         state.inspectProfileId = null;
         state.view = "list";
         state.applyRun = null;
@@ -610,6 +659,9 @@ export async function activate(ctx) {
   function openInspectView(profileId, mode = "diff") {
     const target = state.profiles.find(p => p.id === profileId);
     if (!target || state.applyRun?.running) return;
+    draftEpoch += 1;
+    inspectEpoch += 1;
+    const openEpoch = inspectEpoch;
     state.view = "inspect";
     state.inspectProfileId = target.id;
     state.inspectMode = mode;
@@ -623,7 +675,7 @@ export async function activate(ctx) {
     void Promise.all([fetchLiveConfig({ silent: false }), fetchModels()]).then(() => {
       if (disposed) return;
       recomputeMatchFromState();
-      if (state.view === "inspect" && state.inspectProfileId === target.id && !state.applyRun?.running) {
+      if (inspectEpoch === openEpoch && state.view === "inspect" && state.inspectProfileId === target.id && !state.applyRun?.running) {
         state.previewSnapshot = freezePreviewSnapshot(target, state.live, state.activeCwd);
       }
       notifyUI("background");
@@ -642,10 +694,18 @@ export async function activate(ctx) {
       directory: profile.directory || "",
       cwd: cwd || "",
       defaultModelBaseline: String(snap.defaultModel ?? ""),
+      poolVersion: snap.pool?.poolVersion === 2 ? 2 : 1,
       poolRevision: typeof snap.pool?.revision === "string" ? snap.pool.revision : "",
       rulesRevision: typeof snap.rules?.revision === "string" ? snap.rules.revision : "",
-      poolEntries: (Array.isArray(snap.pool?.entries) ? snap.pool.entries : []).map(e => ({ key: e.key, desc: e.desc })),
-      poolDefaultModel: typeof snap.pool?.defaultModel === "string" ? snap.pool.defaultModel : "",
+      poolEntries: (Array.isArray(snap.pool?.entries) ? snap.pool.entries : []).map(e => ({
+        key: e.key,
+        desc: e.desc,
+        ...(typeof e.effort === "string" ? { effort: e.effort } : {}),
+      })),
+      poolProviders: Array.isArray(snap.pool?.providers) ? [...snap.pool.providers] : [],
+      poolFollowMain: typeof snap.pool?.followMain === "boolean" ? snap.pool.followMain : false,
+      poolRule: typeof snap.pool?.rule === "string" ? snap.pool.rule : "",
+      poolDefaultModel: snap.pool?.poolVersion === 2 ? "" : (typeof snap.pool?.defaultModel === "string" ? snap.pool.defaultModel : ""),
       poolTimeoutMs: Number.isFinite(Number(snap.pool?.timeoutMs)) && Number(snap.pool?.timeoutMs) > 0
         ? Math.round(Number(snap.pool?.timeoutMs))
         : 0,
@@ -659,7 +719,7 @@ export async function activate(ctx) {
     };
   }
 
-  function buildInitialApplySteps(profile, { isRollback = false } = {}) {
+  function buildInitialApplySteps(profile, { isRollback = false, diff = null } = {}) {
     const steps = [];
     const hasDefaultModelStep = Boolean(
       profile.applyDefaultModel
@@ -677,12 +737,40 @@ export async function activate(ctx) {
       });
     }
     if (profile.applyAgentPool) {
-      const count = profile.agentPool?.entries?.length || 0;
+      const pool = profile.agentPool || {};
+      const hasEntries = Array.isArray(pool.entries);
+      const count = hasEntries ? pool.entries.length : 0;
+      const hasGlobalPoolWrite = isPoolV2(pool) && (
+        Array.isArray(pool.providers)
+        || typeof pool.followMain === "boolean"
+        || typeof pool.rule === "string"
+      );
+      const timeoutOnly = isRollback
+        ? Boolean(pool.timeoutOnly)
+        : Boolean(diff?.agentPool && !diff.agentPool.poolConfigChanged && (diff.agentPool.timeoutChanged || diff.agentPool.stepsChanged));
+      let detail;
+      if (timeoutOnly) {
+        detail = isRollback ? "仅恢复运行上限，不改动模型池" : "仅更新运行上限，不改动模型池";
+      } else if (isPoolV2(pool) && pool.clearPool === true) {
+        detail = "清空整个模型池";
+      } else if (isPoolV2(pool)) {
+        detail = !hasEntries
+          ? (hasGlobalPoolWrite ? "保持当前候选并更新全局设置" : "仅更新运行上限，不改动模型池")
+          : (count === 0 ? "清空现有候选并更新其余设置" : `写入 ${count} 个候选并核对读回`);
+      } else if (diff?.agentPool?.poolVersion === 2) {
+        detail = !hasEntries
+          ? "保持当前候选，不改动全局设置"
+          : (count === 0 ? "清空现有候选，不改动全局设置" : `写入 ${count} 个候选并核对读回`);
+      } else {
+        detail = !hasEntries
+          ? "保持当前模型池"
+          : (count === 0 ? "清空模型池" : `写入 ${count} 个模型并核对读回`);
+      }
       steps.push({
         key: "agentPool",
         label: "子代理模型池",
         status: "pending",
-        detail: count === 0 ? "清空模型池（子代理跟随主模型）" : `写入 ${count} 个模型并核对读回`,
+        detail,
         conflict: false,
         readbackWarning: false,
       });
@@ -747,20 +835,33 @@ export async function activate(ctx) {
     // 回退执行时把 rollbackTarget 合成为等效预览快照：defaultModelBaseline
     // 取套用前原值、revision 取套用成功后刷新的新基线（rulesExpectedRevision /
     // agentPool.expectedRevision），首次回退直接用新基线提交，不再撞 409。
+    const rollbackPoolBaseline = isRollback ? (profile.appliedAgentPool || null) : null;
+    const rollbackPoolSource = rollbackPoolBaseline || profile.agentPool || {};
     const previewSnapshot = isRollback
       ? {
         profileId: profile.id,
         directory: profile.directory || "",
         cwd: "",
         defaultModelBaseline: typeof profile.appliedDefaultModel === "string" ? profile.appliedDefaultModel : "",
+        poolVersion: isPoolV2(rollbackPoolSource) ? 2 : 1,
         poolRevision: typeof profile.agentPool?.expectedRevision === "string" ? profile.agentPool.expectedRevision : "",
         rulesRevision: typeof profile.rulesExpectedRevision === "string" ? profile.rulesExpectedRevision : "",
-        poolEntries: Array.isArray(profile.agentPool?.entries)
-          ? profile.agentPool.entries.map(e => ({ key: e.key, desc: e.desc }))
+        appliedPoolBaseline: rollbackPoolBaseline ? structuredClone(rollbackPoolBaseline) : null,
+        poolEntries: Array.isArray(rollbackPoolSource.entries)
+          ? rollbackPoolSource.entries.map(e => ({
+            key: e.key,
+            desc: e.desc,
+            ...(typeof e.effort === "string" ? { effort: e.effort } : {}),
+          }))
           : [],
-        poolDefaultModel: typeof profile.agentPool?.defaultModel === "string" ? profile.agentPool.defaultModel : "",
-        poolTimeoutMs: parseOptionalPositiveInt(profile.agentPool?.timeoutMs ?? profile.agentPool?.timeout_ms) || 0,
-        poolMaxStepsPerTurn: parseOptionalPositiveInt(profile.agentPool?.maxSteps) || 0,
+        poolProviders: Array.isArray(rollbackPoolSource.providers) ? [...rollbackPoolSource.providers] : [],
+        poolFollowMain: typeof rollbackPoolSource.followMain === "boolean" ? rollbackPoolSource.followMain : false,
+        poolRule: typeof rollbackPoolSource.rule === "string" ? rollbackPoolSource.rule : "",
+        poolDefaultModel: isPoolV2(rollbackPoolSource)
+          ? ""
+          : (typeof rollbackPoolSource.defaultModel === "string" ? rollbackPoolSource.defaultModel : ""),
+        poolTimeoutMs: parseOptionalPositiveInt(rollbackPoolSource.timeoutMs ?? rollbackPoolSource.timeout_ms) || 0,
+        poolMaxStepsPerTurn: parseOptionalPositiveInt(rollbackPoolSource.maxStepsPerTurn ?? rollbackPoolSource.maxSteps) || 0,
         dangerousCommandGuard: typeof profile.dangerousCommandGuard === "boolean" ? profile.dangerousCommandGuard : null,
         rules: Array.isArray(profile.rules) ? profile.rules.map(r => ({ ...r })) : [],
         frozenAt: Date.now(),
@@ -776,10 +877,16 @@ export async function activate(ctx) {
       steps = prevRun.steps.map(step => (
         step.status === "ok"
           ? step
-          : { ...step, status: "pending", conflict: false, readbackWarning: false, detail: "等待重试…" }
+          : {
+            ...step,
+            status: "pending",
+            conflict: false,
+            readbackWarning: false,
+            detail: "等待重试…",
+          }
       ));
     } else {
-      steps = buildInitialApplySteps(profile, { isRollback });
+      steps = buildInitialApplySteps(profile, { isRollback, diff: isRollback ? null : previewSnapshot?.diff });
     }
 
     if (steps.length === 0) {
@@ -887,6 +994,7 @@ export async function activate(ctx) {
         // 盲写覆盖外部修改。
         if (poolSyncRes && typeof poolSyncRes.revision === "string" && poolSyncRes.revision) {
           rollbackTarget.appliedPoolRevision = poolSyncRes.revision;
+          rollbackTarget.appliedAgentPool = normalizeLiveConfigSnapshot(null, poolSyncRes, null).pool;
         }
         if (rulesSyncRes && typeof rulesSyncRes.revision === "string" && rulesSyncRes.revision) {
           rollbackTarget.appliedRulesRevision = rulesSyncRes.revision;
@@ -937,14 +1045,42 @@ export async function activate(ctx) {
 
   async function retryWithLatestBaseline(profileId, retryOpts) {
     if (disposed || state.applyRun?.running) return;
-    await fetchLiveConfig({ silent: false });
-    if (disposed) return;
+    const startView = state.view;
+    const startInspectId = state.inspectProfileId;
+    const startRun = state.applyRun;
+    const startEpoch = inspectEpoch;
     const isRollback = Boolean(retryOpts?.rollbackTarget);
+    const effectiveRetryOpts = (
+      !isRollback
+      && retryOpts?.retryFailedOnly === undefined
+      && startRun
+      && startRun.profileId === profileId
+      && !startRun.isRollback
+      && startRun.steps.some(step => step.status === "ok" || step.writeAttempted)
+    )
+      ? { ...retryOpts, retryFailedOnly: true }
+      : retryOpts;
+    await fetchLiveConfig({ silent: false });
+    if (
+      disposed
+      || state.applyRun?.running
+      || state.view !== startView
+      || state.inspectProfileId !== startInspectId
+      || inspectEpoch !== startEpoch
+      || state.applyRun !== startRun
+    ) {
+      return;
+    }
+    if (state.liveError || !state.live) {
+      setNotice("danger", `刷新最新配置失败，已取消重试写入：${state.liveError || "未读取到配置"}`, 6000);
+      notifyUI();
+      return;
+    }
     if (isRollback && state.live) {
       // M1：回退重试绝不把 expectedRevision 刷新为最新 revision——套用完成后
       // 记录的 appliedRevision 是回退 CAS 的唯一期望值。外部若已再改动配置，
       // 提交会如实撞 409，由用户显式确认，绝不静默覆盖。
-      const target = retryOpts.rollbackTarget;
+      const target = effectiveRetryOpts.rollbackTarget;
       if (target.agentPool && typeof target.appliedPoolRevision === "string" && target.appliedPoolRevision) {
         target.agentPool.expectedRevision = target.appliedPoolRevision;
       }
@@ -953,7 +1089,8 @@ export async function activate(ctx) {
       }
     } else {
       const profile = state.profiles.find(p => p.id === profileId);
-      if (profile && state.live) {
+      if (!profile) return;
+      if (state.live) {
         // 「重新获取最新版本并重试」显式刷新：以最新真实状态重建预览基线，
         // 未成功步骤在执行时会按新 revision 的实际原值刷新回退基线（M1）。
         state.previewSnapshot = freezePreviewSnapshot(profile, state.live, state.activeCwd);
@@ -961,7 +1098,7 @@ export async function activate(ctx) {
     }
     recomputeMatchFromState();
     notifyUI();
-    await executeProfileApply(profileId, retryOpts);
+    await executeProfileApply(profileId, effectiveRetryOpts);
   }
 
   const { renderRightPanel } = createPanel({

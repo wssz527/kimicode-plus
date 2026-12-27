@@ -1,6 +1,12 @@
 .ekdp-pet-floating { pointer-events: none; font-family: var(--ekdp-font-ui); }
 :where(.ekdp-pet-floating) * { box-sizing: border-box; }
 :where(.ekdp-pet-floating) .pet-stage { position: fixed; left: 0; top: 0; pointer-events: auto; user-select: none; touch-action: none; display: inline-flex; flex-direction: column; align-items: center; z-index: 9300; will-change: transform; -webkit-app-region: no-drag; }
+/* 右栏展开时只调整显示位置，不保存偏移，也不阻挡拖动。 */
+@supports (left: anchor(--ekdp-open-panel left, 100vw)) {
+  :where(.ekdp-pet-floating) .pet-stage:not(.is-dragging) {
+    left: clamp(calc(8px - var(--pet-x)), calc(anchor(--ekdp-open-panel left, 100vw) - var(--pet-x) - var(--pet-size) - 8px), 0px);
+  }
+}
 :where(.ekdp-pet-floating) .pet-stage.is-hidden { display: none; }
 :where(.ekdp-pet-floating) .pet-stage.is-snapping { transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1); }
 :where(.ekdp-pet-floating) .pet-body-btn { position: relative; display: inline-flex; align-items: center; justify-content: center; padding: 0; margin: 0; border: none; background: transparent; border-radius: var(--ekdp-radius-lg); cursor: grab; outline: none; transition: transform 140ms ease; }

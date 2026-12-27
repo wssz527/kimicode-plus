@@ -184,7 +184,7 @@ test("storage probe failure blocks issuance and legacy restoration, while metada
   const issue = legacy.panel.querySelector("[data-ekdp-pass-issue-btn]") as FakeElement & { disabled: boolean };
   assert.equal(issue.disabled, true);
   assert.equal(legacy.submitted.length, 0);
-  assert.ok(legacy.panel.querySelectorAll("div").some(node => node.textContent.includes("缺少存储 CAS")));
+  assert.ok(legacy.panel.querySelectorAll("div").some(node => node.textContent.includes("暂不支持免确认")));
 });
 
 test("an unknown approval receipt suppresses retries and appears in the audit", async t => {
@@ -422,16 +422,16 @@ test("revocation localStorage cache stays synced after removal so a re-appearing
   assert.equal((shared.records.get(key) as Value).status, "revoked");
 });
 
-test("manual-confirmation presets are separated from auto-approved rules in both the form and the active hero", async t => {
+test("only effective presets appear in the form and the active pass", async t => {
   const shared = startStorage();
   const ui = await mount(t, shared.storage, []);
   const autoPresetSection = ui.panel.querySelector("[data-ekdp-pass-auto-presets]");
   const manualPresetSection = ui.panel.querySelector("[data-ekdp-pass-manual-presets]");
   assert.ok(autoPresetSection);
-  assert.ok(manualPresetSection);
+  assert.equal(manualPresetSection, null);
   assert.ok(autoPresetSection.querySelector('[data-ekdp-pass-preset="readonly"]'));
-  assert.ok(manualPresetSection.querySelector('[data-ekdp-pass-preset="tests"][data-ekdp-pass-manual-only="true"]'));
-  assert.ok(manualPresetSection.querySelector('[data-ekdp-pass-preset="build_lint"][data-ekdp-pass-manual-only="true"]'));
+  assert.equal(ui.panel.querySelector('[data-ekdp-pass-preset="tests"]'), null);
+  assert.equal(ui.panel.querySelector('[data-ekdp-pass-preset="build_lint"]'), null);
 
   await ui.issue();
   const hero = ui.panel.querySelector("[data-ekdp-pass-hero]");
@@ -439,14 +439,13 @@ test("manual-confirmation presets are separated from auto-approved rules in both
   const activeRules = hero.querySelector("[data-ekdp-pass-active-rules]");
   const manualRules = hero.querySelector("[data-ekdp-pass-manual-rules]");
   assert.ok(activeRules);
-  assert.ok(manualRules);
+  assert.equal(manualRules, null);
 
   const activeTags = activeRules.querySelectorAll(".ekdp-ps-tag");
   assert.ok(activeTags.some(tag => tag.classList.contains("is-success") && tag.textContent.includes("只读检查")));
   assert.equal(activeTags.some(tag => /测试命令|构建与检查/.test(tag.textContent)), false);
 
-  const manualTags = manualRules.querySelectorAll(".ekdp-ps-tag");
-  assert.ok(manualTags.some(tag => tag.classList.contains("is-warning") && !tag.classList.contains("is-success") && tag.textContent.includes("测试命令")));
+
 });
 
 test("forwards literal paths after -- terminator and URL-scheme-like relative paths, and blocks ls symlink traversal and GNU getopt_long prefixes", () => {

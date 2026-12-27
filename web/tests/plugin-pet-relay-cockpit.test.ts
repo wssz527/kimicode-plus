@@ -1132,6 +1132,7 @@ const idleSession = { ...runningSession, status: "idle", busy: false, pending_in
 const approval = { id: "a1", toolName: "Shell" };
 
 type SessionOverrides = {
+  list?: () => unknown;
   tasks?: () => unknown;
   view?: () => unknown;
   initialStorage?: Map<string, unknown>;
@@ -1187,7 +1188,7 @@ async function startSessionPlugin(t: TestContext, plugin: typeof pet | typeof co
     },
     core: {
       async request(method: string, params: { id: string }) {
-        if (method === "sessions.list") return { items: [state.list] };
+        if (method === "sessions.list") return overrides.list ? overrides.list() : { items: [state.list] };
         if (method === "tasks.list") {
           if (overrides.tasks) return overrides.tasks();
           return { tasks: [] };
@@ -1272,6 +1273,58 @@ for (const type of ["turn.ended", "turns.failed", "interaction.ended"] as const)
     assert.equal(petMetric(h.panel, "异常"), type === "turns.failed" ? "异常 1" : "异常 0");
   });
 }
+
+for (const stage of ["list", "view"] as const) {
+  test(`pet keeps realtime approvals when an older ${stage} request finishes`, async t => {
+    let delay = false;
+    let resolve!: (value: SessionRow) => void;
+    const pending = () => new Promise<SessionRow>(done => { resolve = done; });
+    const h = await startSessionPlugin(t, pet, true, {
+      list: () => delay && stage === "list" ? pending() : { items: [runningSession] },
+      view: () => delay && stage === "view" ? pending() : { session: runningSession, approvals: [] },
+    });
+    const emit = h.listeners.get("session:s1")!;
+    delay = true;
+    h.panel.querySelector('[title="立即刷新对话状态"]')!.click();
+    await setImmediate();
+    assert.equal(typeof resolve, "function");
+    // Same clock tick, no updated_at. The order of delivery must still be respected.
+    emit({ session: runningSession, approvals: [approval] });
+    assert.equal(petMetric(h.panel, "待审批"), "待审批 1");
+    resolve(stage === "list" ? { items: [{ ...runningSession, id: "s2" }] } : { session: runningSession, approvals: [] });
+    await setImmediate();
+    assert.equal(petMetric(h.panel, "待审批"), "待审批 1");
+    if (stage === "list") assert.equal(petMetric(h.panel, "运行中"), "运行中 1", "other rows still refresh");
+    delay = false;
+    emit({ session_id: "s1", type: "interaction.ended", payload: { interactionId: "a1" } });
+    assert.equal(petMetric(h.panel, "待审批"), "待审批 0");
+  });
+}
+
+test("pet rejects a view for another session", async t => {
+  const h = await startSessionPlugin(t, pet, true, {
+    view: () => ({ session: { ...runningSession, id: "other" }, approvals: [approval] }),
+  });
+  assert.equal(petMetric(h.panel, "待审批"), "待审批 0");
+  assert.equal(petMetric(h.panel, "运行中"), "运行中 1");
+});
+
+test("pet accepts later list removal without claiming approval was handled", async t => {
+  let removed = false;
+  const h = await startSessionPlugin(t, pet, true, {
+    list: () => ({ items: removed ? [] : [runningSession] }),
+  });
+  const emit = h.listeners.get("session:s1")!;
+  emit({ session: { ...runningSession, id: "other" }, approvals: [approval] });
+  assert.equal(petMetric(h.panel, "待审批"), "待审批 0");
+  emit({ session: runningSession, approvals: [approval] });
+  assert.equal(petMetric(h.panel, "待审批"), "待审批 1");
+  removed = true;
+  h.panel.querySelector('[title="立即刷新对话状态"]')!.click();
+  await setImmediate();
+  assert.equal(petMetric(h.panel, "待审批"), "待审批 0");
+  assert.doesNotMatch(h.floating.querySelector(".pet-bubble-text")?.textContent ?? "", /已处理/);
+});
 
 test("pet drops pending activity when a list refresh explicitly clears it", async t => {
   const h = await startSessionPlugin(t, pet, true);

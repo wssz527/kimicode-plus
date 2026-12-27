@@ -385,6 +385,26 @@ func (s *Store) UnreadCount(ctx context.Context, pluginID string) (int, error) {
 	return count, err
 }
 
+func (s *Store) UnreadSessionless(ctx context.Context, pluginID string) (map[string]int, error) {
+	var failed, skipped int
+	err := s.db.QueryRowContext(ctx, `SELECT
+		COALESCE(SUM(CASE WHEN status=? THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN status=? THEN 1 ELSE 0 END), 0)
+		FROM scheduler_runs
+		WHERE plugin_id=? AND unread=1 AND archived=0
+		AND TRIM(COALESCE(session_id, ''), char(9, 10, 11, 12, 13, 32))=''
+		AND status IN (?,?)`,
+		RunFailed, RunSkipped, pluginID, RunFailed, RunSkipped,
+	).Scan(&failed, &skipped)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]int{
+		RunFailed:  failed,
+		RunSkipped: skipped,
+	}, nil
+}
+
 func (s *Store) MarkRunRead(ctx context.Context, pluginID, runID string, read bool) error {
 	res, err := s.db.ExecContext(ctx, `UPDATE scheduler_runs SET unread=? WHERE id=? AND plugin_id=?`, boolToInt(!read), runID, pluginID)
 	if err != nil {

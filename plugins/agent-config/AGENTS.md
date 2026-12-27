@@ -1,15 +1,15 @@
 # 子代理与权限维护交接
 
-`kimicode-plus.agent-config` 1.0.5（清单名称保持「子代理与权限」，与 `plugins/catalog.go` 和 `web/src/lib/pluginCatalog.ts` 的既有展示元数据一致）是默认内嵌的官方插件，也支持独立签名热更新。最低核心版本为 `0.2.15`，使用 API v2 的 inline 模式。设置页和官方 `agent-permissions` 槽共用同一个 `renderer.js` 产物。
+`kimicode-plus.agent-config` 1.0.6（清单名称保持「子代理与权限」，与 `plugins/catalog.go` 和 `web/src/lib/pluginCatalog.ts` 的既有展示元数据一致）是默认内嵌的官方插件，也支持独立签名热更新。最低核心版本为 `0.2.15`，使用 API v2 的 inline 模式。设置页和官方 `agent-permissions` 槽共用同一个 `renderer.js` 产物。
 
 ## 职责边界与挂载
 
-- 官方客户端 1.8.0 已在「设置 → 智能体」原生提供子智能体模型池（`secondary_model` 的 `models` / `providers` / `followMain` / `effort` / `rule`）。自 1.0.5 起，本插件**不再挂载 `agent-subagent` 槽**，不再渲染、编辑或提交模型池 `entries` / `defaultModel` / `clearPool`，模型选择完全交给官方原生设置。
+- 官方客户端 1.8.0 已在「设置 → 智能体」原生提供子智能体模型池。`secondary_model` 的 `models` 按顺序保存候选，每项可带 `description` 和 `effort`。池级字段包括 `providers`、`follow_main`（前端 `followMain`）与 `rule`，没有池级 `effort`。自 1.0.5 起，本插件**不再挂载 `agent-subagent` 槽**，不再渲染、编辑或提交模型池 `entries` / `defaultModel` / `clearPool`，模型选择完全交给官方原生设置。
 - 官方设置槽只挂载 `agent-permissions`，标题「权限规则与危险命令防护」。
 - 插件详情设置页（`renderSettings`，经 `entry.settings` 加载）只包含两块：
   1. 子代理运行上限（`pool-section.js` 的 `mountRuntimeLimitsSection` / 兼容别名 `mountSubagentSection`）：`subagent.timeout_ms`（支持小数秒与毫秒，留空传 `clearTimeout`）与 `loop_control.max_steps_per_turn`（1–5000）。保存通过 `agents.pool.set` 只发送 `{ revision, timeoutMs }` / `{ revision, clearTimeout: true }` 或 `{ revision, maxStepsPerTurn }`，绝不携带 `entries`、`defaultModel`、`clearPool`，也不拉取全量模型列表。
   2. 权限规则（`permissions-section.js` 的 `mountPermissionsSection`）：危险命令防护开关与工具权限规则。
-- 409 冲突处理：运行上限首次保存遇到 409 时，重新读取一次 `agents.pool.get` 获取最新 `revision`，保留用户正在编辑的 `timeoutText` / `stepsText` 草稿并用新 `revision` 安全重试当前字段 patch 一次（后端不传 `entries`/`defaultModel`/`clearPool` 时不会改动 `secondary_model`）；若最新 `revision` 与已发送的相同或重试后仍冲突，则进入原「版本冲突」提示（对比差异、重新加载或手动确认覆盖）；若重读请求本身失败则提示对应错误并保留草稿。绝不循环重试。
+- 保存运行上限遇到 409 时回读一次。仅在版本已变化且目标字段仍等于开始编辑时的值时自动重试一次。保留另一项的草稿，目标字段已变化或再次冲突时提示核对。
 - 命令 `kimicode-plus.agent-config.open`（id 不变）仍打开官方 `"agent"` 页，可直接编辑权限规则；命令 title 在运行时保持「打开智能体与权限配置」（`web/tests/plugin-w1d-fixes.test.ts` 断言），`plugin.json` 的 `contributes.commands` 声明 title 仍为「打开子代理与权限配置」。详情设置页顶部按钮可跳转官方 `"agent"` 设置页。
 - Profiles 插件的后台套用/采集仍通过 `agents.pool.get` / `agents.pool.set` 读写配置方案中的子代理池参数，属于后台 API 能力，不受本插件移除模型池 UI 的影响，保持原行为。
 
@@ -24,7 +24,7 @@
 
 `agents.rules.set` 使用草稿首次编辑时的 revision，冲突时可对比最新配置、重新加载或确认覆盖，核心继续校验 revision。模块内直接通知已挂载表面，DOM 和跨窗消息仅携带变更范围，读取继续走核心权限桥。
 
-本目录和 `agent-config-src/` 归本插件维护。目录登记及当前与历史内容摘要按[插件改版同步](../AGENTS.md#插件改版的五项同步)交接给核心所有者（1.0.5 发版时核心需把 `CurrentOfficialDigests` 的 1.0.4 摘要写入历史并更新 1.0.5 摘要；`pluginCatalog.ts` 的 `shortDescription` 仍含旧「模型顺序」表述，需 Host UI 所有者后续同步）。`AGENTS.md` 和 `RELEASE_NOTES.md` 由打包器排除。
+本目录和 `agent-config-src/` 归本插件维护。目录登记及当前与历史内容摘要按[插件改版同步](../AGENTS.md#插件改版的五项同步)交接给核心所有者。
 
 ## 构建和验证
 

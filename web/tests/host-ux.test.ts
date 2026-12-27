@@ -5512,3 +5512,38 @@ test("Stage 3 re-review Low #9: in-flight session.watch resolving with watching:
     rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("browser integration needs a fresh status, even for an activated module", () => {
+  const { bridgeSwitch } = extract("src/components/PluginSettings.tsx", ["bridgeSwitch"]) as any;
+  for (const stale of [null, {}, { enabled: 1 }, { enabled: "false" }]) {
+    assert.deepEqual(bridgeSwitch(true, stale, true), { checked: false, disabled: true });
+  }
+  assert.deepEqual(bridgeSwitch(true, {enabled: true}, false), { checked: false, disabled: true });
+  assert.deepEqual(bridgeSwitch(true, {enabled: false}, true), { checked: false, disabled: false });
+  assert.deepEqual(bridgeSwitch(true, {enabled: true}, true), { checked: true, disabled: false });
+  assert.equal(bridgeSwitch(false, {enabled: true}, true).checked, false);
+});
+
+test("startup burst leaves capacity for controls, cancels queued reads and never retries writes", async () => {
+  const calls: string[] = [];
+  const bridge = createBridgeTransport({ endpoint: "http://bridge", bridgeKey: "fake", transport: "main-loopback-rpc" }, {
+    window: { fetch: async (_url: string, init: RequestInit) => {
+      const { id, payload } = JSON.parse(String(init.body));
+      calls.push(payload.path);
+      const limited = payload.path.endsWith("storage.set");
+      return { ok: true, json: async () => ({ protocol: 1, id, result: limited
+        ? { status: 429, bodyBase64: btoa(JSON.stringify({ error: { code: "RATE_LIMIT" } })) }
+        : { status: 200, bodyBase64: btoa("{}") } }) };
+    } } as unknown as Window,
+  });
+  const controller = new AbortController();
+  const work = Array.from({ length: 206 }, () => bridge.corePost("/plugin-runtime/log", {}, { signal: controller.signal }));
+  const done = Promise.allSettled(work);
+  assert.ok(calls.length > 0 && calls.length <= 120);
+  await assert.rejects(bridge.corePost("/plugin-runtime/storage.set", {}), { status: 429 });
+  assert.equal(calls.filter(p => p.endsWith("storage.set")).length, 1);
+  controller.abort();
+  const replies = await done;
+  assert.ok(replies.some(r => r.status === "rejected"));
+  assert.ok(calls.length <= 121);
+});

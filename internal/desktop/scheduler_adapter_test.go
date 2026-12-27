@@ -43,7 +43,7 @@ func TestKAPArchiveAndAbortEndpoints(t *testing.T) {
 			_, _ = w.Write([]byte(`{"code":0,"data":{"archived":true}}`))
 		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/sessions/") && strings.HasSuffix(r.URL.Path, ":archive"):
 			_, _ = w.Write([]byte(`{"code":0,"data":{"archived":true}}`))
-		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/sessions/") && strings.HasSuffix(r.URL.Path, ":abort"):
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/sessions/sess_a:cancel":
 			_, _ = w.Write([]byte(`{"code":0,"data":{"aborted":true}}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -165,7 +165,7 @@ func TestSchedulerCheckAccountCustomVsManagedProvider(t *testing.T) {
 // contract between the prompts ACK and the turns listing: the ACK's
 // user_message_id equals the item_id of the turn's user_message item.
 func TestSchedulerSendPromptReceiptAndTurnUserMessageIDs(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	service, _ := newAutomationTestService(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/prompts"):
@@ -175,6 +175,8 @@ func TestSchedulerSendPromptReceiptAndTurnUserMessageIDs(t *testing.T) {
 				t.Errorf("expected permission_mode manual, got %v", body["permission_mode"])
 			}
 			_, _ = w.Write([]byte(`{"prompt_id":"p1","user_message_id":"um_1","status":"accepted"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/sessions/s1/prompts/p1:abort":
+			_, _ = w.Write([]byte(`{"code":0,"data":{"aborted":true}}`))
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/turns"):
 			_, _ = w.Write([]byte(`{"turns":[` +
 				`{"turn_id":"t1","ordinal":2,"items":[{"item_id":"um_1","type":"user_message","text":"hi"},{"item_id":"a1","type":"assistant_message","text":"ok"}]},` +
@@ -183,16 +185,20 @@ func TestSchedulerSendPromptReceiptAndTurnUserMessageIDs(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	defer server.Close()
-
-	kap := NewKAPClient(t.TempDir())
-	kap.base = server.URL
-	kap.token = "test-token"
-	exec := &SchedulerExecutor{service: &NativeService{kap: kap}}
+	exec := &SchedulerExecutor{service: service}
 
 	receipt, err := exec.SendPrompt(context.Background(), "s1", "hi", "", "", "manual")
 	if err != nil {
 		t.Fatalf("SendPrompt: %v", err)
+	}
+	if receipt.PromptID != "p1" {
+		t.Fatalf("wrong prompt ID: %+v", receipt)
+	}
+	if err := exec.AbortPrompt(context.Background(), "s1", receipt.PromptID); err != nil {
+		t.Fatal(err)
+	}
+	if err := exec.AbortPrompt(context.Background(), "s1", " "); err == nil {
+		t.Fatal("empty prompt ID accepted")
 	}
 	if receipt.UserMessageID != "um_1" {
 		t.Fatalf("expected the ACK user_message_id, got %q", receipt.UserMessageID)

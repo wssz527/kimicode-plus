@@ -5,8 +5,11 @@ import { BUILTIN_SKINS, findSkinById } from "../model/skin-presets.js";
 import {
   DEFAULT_PREFERENCES,
   OFFICIAL_SKIN_ID,
+  cloneSkin,
   normalizePreferences,
   normalizeSkin,
+  sanitizeSkinId,
+  uniqueImportedSkin,
 } from "../model/skin-schema.js";
 import { collectSkinBlobIds, createBlobAssetManager } from "../services/blob-assets.js";
 import {
@@ -37,6 +40,7 @@ import {
   writeSkinStateMeta,
 } from "../services/settings-store.js";
 import { createSoundEngine } from "../services/sound-engine.js";
+import { createThumbnails } from "../services/thumbnails.js";
 import { createBackdropManager, createComposerEffectManager, createFloatingSkinRenderer } from "../ui/floating-layer.js";
 import { createStudioPanelRenderer } from "../ui/studio-panel.js";
 import { prefersReducedMotion, safeQuery, warnOnce, watchLowPowerBattery, watchMotionPreference } from "../utils/dom.js";
@@ -55,6 +59,33 @@ const PENDING_BLOB_CLEANUP_KEY = Symbol.for("ekdp.tweaks-pending-blob-cleanup.v1
 const REMOUNT_HANDOFF_FALLBACK_MS = 6000;
 const REMOUNT_BLOB_FALLBACK_MS = 60000;
 const STORAGE_RETRY_DELAYS_MS = Object.freeze([1000, 2000, 4000, 8000]);
+const MAX_RECENT_SKINS = 3;
+const BUILTIN_SKIN_ID_SET = new Set(BUILTIN_SKINS.map((s) => s.id));
+
+function cloneDraft(draft) {
+  return draft?.skin ? { ...draft, skin: cloneSkin(draft.skin) } : null;
+}
+
+function buildNextRecentSkinIds(currentRecent, prevActiveId, nextActiveId, validCustomIds) {
+  const allowedCustom = validCustomIds ? new Set(validCustomIds) : null;
+  const isAvailable = (id) => {
+    if (!id || id === nextActiveId) return false;
+    if (BUILTIN_SKIN_ID_SET.has(id)) return true;
+    return allowedCustom ? allowedCustom.has(id) : true;
+  };
+  const next = [];
+  const push = (id) => {
+    if (!isAvailable(id) || next.includes(id)) return;
+    next.push(id);
+  };
+  if (prevActiveId && prevActiveId !== nextActiveId) {
+    push(prevActiveId);
+  }
+  for (const id of Array.isArray(currentRecent) ? currentRecent : []) {
+    push(id);
+  }
+  return next.slice(0, MAX_RECENT_SKINS);
+}
 
 function revokeBlobUrlSafe(url) {
   if (!url || typeof url !== "string" || !url.startsWith("blob:")) return;
@@ -166,8 +197,13 @@ export async function activateTweaks(ctx) {
   let customSkins = [];
   let persistedCustomSkinIds = [];
   let persistedSkinStateSnapshot = null;
-  let preferences = { ...DEFAULT_PREFERENCES, favoriteSkinIds: [] };
+  let preferences = normalizePreferences(DEFAULT_PREFERENCES);
   let previewSkin = null;
+  let editorDraft = null;
+  let skinWriteChain = Promise.resolve();
+  let pendingSkinWrites = 0;
+  let writeSeq = 0;
+  let selectionSeq = 0;
   let assetUrls = new Map();
   let lastResolvedBlobKey = "";
   let anchorReport = { route: "chat", regions: [] };
@@ -198,6 +234,7 @@ export async function activateTweaks(ctx) {
   const backdropManager = createBackdropManager(getDoc, { ownerId: instanceId });
   const composerFxManager = createComposerEffectManager(getDoc, { ownerId: instanceId });
   const blobAssets = createBlobAssetManager(ctx);
+  const thumbnails = createThumbnails(ctx);
   const soundEngine = createSoundEngine();
   const disposables = [];
 
@@ -557,7 +594,7 @@ export async function activateTweaks(ctx) {
       readConfigFromStorage(ctx, { fallbackCustomAccentHex: lastValidCustomHex }),
       readSkinStateFromStorage(ctx),
     ]);
-    if (disposed || seq !== loadSeq) return;
+    if (disposed || seq !== loadSeq || pendingSkinWrites > 0) return;
 
     const failedConfigKeys = new Set(cfgResult.failedKeys || []);
     let nextCfg = cfgResult.config;
@@ -637,6 +674,7 @@ export async function activateTweaks(ctx) {
     preferences = skinState.preferences;
     persistedCustomSkinIds = persistedIds;
     customSkins = mergedCustomSkins;
+    syncThumbnailRetention();
     hasLoadedSkinState = true;
     explicitUserOverride = false;
     preservedHandoffDom = false;
@@ -766,13 +804,104 @@ export async function activateTweaks(ctx) {
       customSkinIds: [...(Array.isArray(next.customSkinIds) ? next.customSkinIds : readRes.base.customSkinIds)],
     };
     try {
-      await writeSkinStateMeta(ctx, normalizedNext);
+      if (!await writeSkinStateMeta(ctx, normalizedNext)) throw new Error("当前运行环境缺少存储写入能力");
       persistedSkinStateSnapshot = normalizedNext;
       persistedCustomSkinIds = [...normalizedNext.customSkinIds];
       return { ok: true, state: normalizedNext };
     } catch (error) {
       return { ok: false, error };
     }
+  }
+
+  function syncThumbnailRetention() {
+    if (disposed) return;
+    const ids = new Set();
+    for (const skin of customSkins) {
+      for (const id of collectSkinBlobIds(skin)) ids.add(id);
+    }
+    if (previewSkin) {
+      for (const id of collectSkinBlobIds(previewSkin)) ids.add(id);
+    }
+    if (editorDraft?.skin) {
+      for (const id of collectSkinBlobIds(editorDraft.skin)) ids.add(id);
+    }
+    thumbnails.retain([...ids]);
+  }
+
+  function enqueueSkinWrite(task) {
+    const myWriteSeq = ++writeSeq;
+    loadSeq += 1;
+    pendingSkinWrites += 1;
+    const run = () => Promise.resolve()
+      .then(() => task(myWriteSeq))
+      .finally(() => {
+        pendingSkinWrites = Math.max(0, pendingSkinWrites - 1);
+      });
+    const next = skinWriteChain.then(run, run);
+    skinWriteChain = next.catch(() => {});
+    return next;
+  }
+
+  async function switchToSkin(skinId) {
+    cancelHotVarRaf();
+    clearStorageRetry();
+    storageRetryAttempt = 0;
+    loadSeq += 1;
+    explicitUserOverride = true;
+    preservedHandoffDom = false;
+    const mySelectionSeq = ++selectionSeq;
+    const target = findSkinById(skinId, customSkins);
+    const prevActiveId = activeSkinId;
+    activeSkinId = target.id;
+    previewSkin = null;
+    preferences = normalizePreferences({
+      ...preferences,
+      recentSkinIds: buildNextRecentSkinIds(
+        preferences.recentSkinIds,
+        prevActiveId,
+        target.id,
+        customSkins.map((s) => s.id),
+      ),
+    });
+    syncThumbnailRetention();
+    const applyPromise = refreshActiveAssetsAndApply();
+    const writePromise = enqueueSkinWrite(async (myWriteSeq) => {
+      if (disposed) {
+        return { ok: false, skinId: target.id, persisted: false, error: "插件已停用" };
+      }
+      const saved = await mutateSkinStateMeta((base) => ({
+        ...base,
+        activeSkinId: target.id,
+        preferences: normalizePreferences({
+          ...base.preferences,
+          recentSkinIds: buildNextRecentSkinIds(
+            base.preferences.recentSkinIds,
+            base.activeSkinId,
+            target.id,
+            base.customSkinIds,
+          ),
+        }),
+      }));
+      if (!disposed && saved.ok && saved.state) {
+        if (myWriteSeq === writeSeq && mySelectionSeq === selectionSeq) {
+          preferences = saved.state.preferences;
+          applyCompositeVisuals();
+        } else if (mySelectionSeq === selectionSeq) {
+          preferences = normalizePreferences({
+            ...saved.state.preferences,
+            recentSkinIds: preferences.recentSkinIds,
+          });
+        }
+      }
+      return {
+        ok: saved.ok,
+        skinId: target.id,
+        persisted: saved.ok,
+        error: saved.error ? String(saved.error.message || saved.error) : "",
+      };
+    });
+    const [, result] = await Promise.all([applyPromise, writePromise]);
+    return result;
   }
 
   function onWindowFocus() {
@@ -811,6 +940,16 @@ export async function activateTweaks(ctx) {
     getAllSkins,
     hasBlobApi: () => blobAssets.hasBlobApi(),
     getActiveBlobUrlCount: () => blobAssets.getActiveBlobUrlCount(),
+    getThumbnail(blobId) {
+      if (disposed || !blobId) return Promise.resolve("");
+      return thumbnails.get(blobId);
+    },
+    readDraft() {
+      return cloneDraft(editorDraft);
+    },
+    writeDraft(objOrNull) {
+      if (!disposed) editorDraft = cloneDraft(objOrNull);
+    },
     subscribe(listener) {
       subscribers.add(listener);
       return () => subscribers.delete(listener);
@@ -844,6 +983,7 @@ export async function activateTweaks(ctx) {
       }
       cancelHotVarRaf();
       previewSkin = skin ? normalizeSkin(skin) : null;
+      syncThumbnailRetention();
       const nextBlobKey = getSkinBlobKey(getEffectiveSkin());
       if (nextBlobKey === lastResolvedBlobKey) {
         applyCompositeVisuals();
@@ -851,51 +991,14 @@ export async function activateTweaks(ctx) {
         void refreshActiveAssetsAndApply();
       }
     },
-    async selectSkin(skinId) {
-      cancelHotVarRaf();
-      clearStorageRetry();
-      storageRetryAttempt = 0;
-      loadSeq += 1;
-      explicitUserOverride = true;
-      preservedHandoffDom = false;
-      const target = findSkinById(skinId, customSkins);
-      activeSkinId = target.id;
-      previewSkin = null;
-      await refreshActiveAssetsAndApply();
-      const saved = await mutateSkinStateMeta((base) => ({
-        ...base,
-        activeSkinId: target.id,
-      }));
-      return {
-        ok: saved.ok,
-        skinId: target.id,
-        persisted: saved.ok,
-        error: saved.error ? String(saved.error.message || saved.error) : "",
-      };
+    selectSkin(skinId) {
+      return switchToSkin(skinId);
     },
-    async resetToOfficial() {
-      cancelHotVarRaf();
-      clearStorageRetry();
-      storageRetryAttempt = 0;
-      loadSeq += 1;
-      explicitUserOverride = true;
-      preservedHandoffDom = false;
-      previewSkin = null;
-      activeSkinId = OFFICIAL_SKIN_ID;
+    resetToOfficial() {
       // Local visual reset must apply immediately regardless of storage health
       // (clearing skin CSS, backdrop, hot vars, and skin root attrs while
       // preserving independent composerEffect preference per product contract).
-      await refreshActiveAssetsAndApply();
-      const saved = await mutateSkinStateMeta((base) => ({
-        ...base,
-        activeSkinId: OFFICIAL_SKIN_ID,
-      }));
-      return {
-        ok: saved.ok,
-        skinId: OFFICIAL_SKIN_ID,
-        persisted: saved.ok,
-        error: saved.error ? String(saved.error.message || saved.error) : "",
-      };
+      return switchToSkin(OFFICIAL_SKIN_ID);
     },
     async cycleSkin() {
       const all = getAllSkins();
@@ -904,50 +1007,82 @@ export async function activateTweaks(ctx) {
       await runtime.selectSkin(next.id);
       return next;
     },
-    async updatePreferences(patch) {
-      const saved = await mutateSkinStateMeta((base) => ({
-        ...base,
-        preferences: normalizePreferences({ ...base.preferences, ...patch }),
-      }));
-      if (saved.ok && saved.state) {
-        preferences = saved.state.preferences;
-        if (!hasLoadedSkinState && !explicitUserOverride && saved.state.activeSkinId) {
-          activeSkinId = saved.state.activeSkinId;
+    updatePreferences(patch) {
+      return enqueueSkinWrite(async (myWriteSeq) => {
+        if (disposed) {
+          return { ok: false, persisted: false, error: "插件已停用" };
         }
-      } else {
-        preferences = normalizePreferences({ ...preferences, ...patch });
-      }
-      applyCompositeVisuals();
-      return {
-        ok: saved.ok,
-        persisted: saved.ok,
-        error: saved.error ? String(saved.error.message || saved.error) : "",
-      };
-    },
-    async toggleFavorite(skinId) {
-      const saved = await mutateSkinStateMeta((base) => {
-        const set = new Set(base.preferences.favoriteSkinIds || []);
-        if (set.has(skinId)) set.delete(skinId);
-        else set.add(skinId);
-        return {
+        const saved = await mutateSkinStateMeta((base) => ({
           ...base,
-          preferences: normalizePreferences({ ...base.preferences, favoriteSkinIds: [...set] }),
+          preferences: normalizePreferences({ ...base.preferences, ...patch }),
+        }));
+        if (disposed) {
+          return { ok: false, persisted: false, error: "插件已停用" };
+        }
+        if (saved.ok && saved.state) {
+          if (myWriteSeq === writeSeq) {
+            preferences = saved.state.preferences;
+            if (!hasLoadedSkinState && !explicitUserOverride && saved.state.activeSkinId) {
+              activeSkinId = saved.state.activeSkinId;
+            }
+            applyCompositeVisuals();
+          } else {
+            preferences = normalizePreferences({
+              ...saved.state.preferences,
+              recentSkinIds: preferences.recentSkinIds,
+            });
+          }
+        } else if (myWriteSeq === writeSeq) {
+          preferences = normalizePreferences({ ...preferences, ...patch });
+          applyCompositeVisuals();
+        }
+        return {
+          ok: saved.ok,
+          persisted: saved.ok,
+          error: saved.error ? String(saved.error.message || saved.error) : "",
         };
       });
-      if (saved.ok && saved.state) {
-        preferences = saved.state.preferences;
-      } else {
-        const set = new Set(preferences.favoriteSkinIds || []);
-        if (set.has(skinId)) set.delete(skinId);
-        else set.add(skinId);
-        preferences = normalizePreferences({ ...preferences, favoriteSkinIds: [...set] });
-      }
-      applyCompositeVisuals();
-      return {
-        ok: saved.ok,
-        persisted: saved.ok,
-        error: saved.error ? String(saved.error.message || saved.error) : "",
-      };
+    },
+    toggleFavorite(skinId) {
+      return enqueueSkinWrite(async (myWriteSeq) => {
+        if (disposed) {
+          return { ok: false, persisted: false, error: "插件已停用" };
+        }
+        const saved = await mutateSkinStateMeta((base) => {
+          const set = new Set(base.preferences.favoriteSkinIds || []);
+          if (set.has(skinId)) set.delete(skinId);
+          else set.add(skinId);
+          return {
+            ...base,
+            preferences: normalizePreferences({ ...base.preferences, favoriteSkinIds: [...set] }),
+          };
+        });
+        if (disposed) {
+          return { ok: false, persisted: false, error: "插件已停用" };
+        }
+        if (saved.ok && saved.state) {
+          if (myWriteSeq === writeSeq) {
+            preferences = saved.state.preferences;
+            applyCompositeVisuals();
+          } else {
+            preferences = normalizePreferences({
+              ...saved.state.preferences,
+              recentSkinIds: preferences.recentSkinIds,
+            });
+          }
+        } else if (myWriteSeq === writeSeq) {
+          const set = new Set(preferences.favoriteSkinIds || []);
+          if (set.has(skinId)) set.delete(skinId);
+          else set.add(skinId);
+          preferences = normalizePreferences({ ...preferences, favoriteSkinIds: [...set] });
+          applyCompositeVisuals();
+        }
+        return {
+          ok: saved.ok,
+          persisted: saved.ok,
+          error: saved.error ? String(saved.error.message || saved.error) : "",
+        };
+      });
     },
     async updateTweaksConfig(patch) {
       config = normalizeConfig({ ...config, ...patch }, { fallbackCustomAccentHex: lastValidCustomHex });
@@ -955,62 +1090,124 @@ export async function activateTweaks(ctx) {
       await writeConfigPatchToStorage(ctx, patch).catch(() => {});
       applyCompositeVisuals();
     },
-    async saveCustomSkin(skin, { activate = true } = {}) {
+    saveCustomSkin(skin, { activate = true, imported = false, createOnly = false } = {}) {
       cancelHotVarRaf();
-      const readRes = await readTrustedMetaBase();
-      if (!readRes.ok) {
-        throw new Error("皮肤索引暂时不可读，已取消保存以防覆盖已有自定义皮肤列表");
-      }
-      const { skin: saved, index } = await saveCustomSkinToStorage(ctx, skin, {
-        activeSkinId: readRes.base.activeSkinId,
-        preferences: readRes.base.preferences,
-        customSkinIds: readRes.base.customSkinIds,
-        activate,
+      const mySelectionSeq = activate ? ++selectionSeq : selectionSeq;
+      return enqueueSkinWrite(async (myWriteSeq) => {
+        if (disposed) {
+          throw new Error("插件已停用，已取消保存");
+        }
+        const readRes = await readTrustedMetaBase();
+        if (!readRes.ok) {
+          throw new Error("皮肤索引暂时不可读，已取消保存以防覆盖已有自定义皮肤列表");
+        }
+        const takenIds = new Set([
+          ...BUILTIN_SKINS.map((s) => s.id),
+          ...readRes.base.customSkinIds,
+          ...customSkins.map((s) => s.id),
+        ]);
+        const candidate = imported || (createOnly && takenIds.has(skin.id)) ? uniqueImportedSkin(skin, takenIds) : skin;
+        const normalizedId = normalizeSkin({ ...candidate, builtin: false, tier: "custom" }).id;
+        if (BUILTIN_SKIN_ID_SET.has(normalizedId)) throw new Error("不能覆盖内置皮肤");
+        const resolvedActiveId = activate ? normalizedId : readRes.base.activeSkinId;
+        const resolvedPreferences = normalizePreferences({
+          ...readRes.base.preferences,
+          recentSkinIds: buildNextRecentSkinIds(
+            readRes.base.preferences.recentSkinIds, readRes.base.activeSkinId, resolvedActiveId, readRes.base.customSkinIds,
+          ),
+        });
+        const { skin: saved, index } = await saveCustomSkinToStorage(ctx, candidate, {
+          activeSkinId: readRes.base.activeSkinId,
+          preferences: resolvedPreferences,
+          customSkinIds: readRes.base.customSkinIds,
+          expectedSkin: customSkins.find((item) => item.id === normalizedId),
+          activate,
+        });
+        persistedCustomSkinIds = index;
+        persistedSkinStateSnapshot = {
+          activeSkinId: resolvedActiveId,
+          preferences: resolvedPreferences,
+          customSkinIds: [...index],
+        };
+        const map = new Map(customSkins.map((s) => [s.id, s]));
+        map.set(saved.id, saved);
+        customSkins = index.map((id) => map.get(id)).filter(Boolean);
+        if (myWriteSeq === writeSeq) {
+          preferences = resolvedPreferences;
+        } else {
+          preferences = normalizePreferences({
+            ...resolvedPreferences,
+            recentSkinIds: preferences.recentSkinIds,
+          });
+        }
+        if (activate && mySelectionSeq === selectionSeq && !disposed) {
+          explicitUserOverride = true;
+          preservedHandoffDom = false;
+          activeSkinId = saved.id;
+          previewSkin = null;
+        }
+        syncThumbnailRetention();
+        if (activate && mySelectionSeq !== selectionSeq) {
+          notifySubscribers();
+        } else {
+          await refreshActiveAssetsAndApply();
+        }
+        void runtime.refreshDiagnostics();
+        return saved;
       });
-      persistedCustomSkinIds = index;
-      persistedSkinStateSnapshot = {
-        activeSkinId: activate ? saved.id : readRes.base.activeSkinId,
-        preferences: readRes.base.preferences,
-        customSkinIds: [...index],
-      };
-      const map = new Map(customSkins.map((s) => [s.id, s]));
-      map.set(saved.id, saved);
-      customSkins = index.map((id) => map.get(id)).filter(Boolean);
-      if (activate) {
-        explicitUserOverride = true;
-        preservedHandoffDom = false;
-        activeSkinId = saved.id;
-        previewSkin = null;
-      }
-      await refreshActiveAssetsAndApply();
-      void runtime.refreshDiagnostics();
-      return saved;
     },
-    async deleteCustomSkin(skinId) {
-      const readRes = await readTrustedMetaBase();
-      if (!readRes.ok) {
-        throw new Error("皮肤索引暂时不可读，已取消删除以防破坏自定义皮肤列表");
-      }
-      const nextIds = await deleteCustomSkinFromStorage(ctx, skinId, {
-        activeSkinId: readRes.base.activeSkinId,
-        preferences: readRes.base.preferences,
-        customSkinIds: readRes.base.customSkinIds,
+    deleteCustomSkin(skinId) {
+      return enqueueSkinWrite(async (myWriteSeq) => {
+        if (disposed) {
+          throw new Error("插件已停用，已取消删除");
+        }
+        const readRes = await readTrustedMetaBase();
+        if (!readRes.ok) {
+          throw new Error("皮肤索引暂时不可读，已取消删除以防破坏自定义皮肤列表");
+        }
+        const cleanId = sanitizeSkinId(skinId, "");
+        const nextCustomIdsBase = readRes.base.customSkinIds.filter((id) => id !== cleanId);
+        const nextActiveId = readRes.base.activeSkinId === cleanId ? OFFICIAL_SKIN_ID : readRes.base.activeSkinId;
+        const nextPreferences = normalizePreferences({
+          ...readRes.base.preferences,
+          favoriteSkinIds: readRes.base.preferences.favoriteSkinIds.filter((id) => id !== cleanId),
+          recentSkinIds: buildNextRecentSkinIds(
+            readRes.base.preferences.recentSkinIds,
+            "",
+            nextActiveId,
+            nextCustomIdsBase,
+          ),
+        });
+        const nextIds = await deleteCustomSkinFromStorage(ctx, skinId, {
+          activeSkinId: readRes.base.activeSkinId,
+          preferences: nextPreferences,
+          customSkinIds: readRes.base.customSkinIds,
+        });
+        persistedCustomSkinIds = nextIds;
+        persistedSkinStateSnapshot = {
+          activeSkinId: nextActiveId,
+          preferences: nextPreferences,
+          customSkinIds: [...nextIds],
+        };
+        const map = new Map(customSkins.map((s) => [s.id, s]));
+        map.delete(cleanId);
+        customSkins = nextIds.map((id) => map.get(id)).filter(Boolean);
+        if (myWriteSeq === writeSeq) {
+          preferences = nextPreferences;
+        } else {
+          preferences = normalizePreferences({
+            ...nextPreferences,
+            recentSkinIds: preferences.recentSkinIds.filter((id) => id !== cleanId),
+          });
+        }
+        if (activeSkinId === cleanId) {
+          activeSkinId = OFFICIAL_SKIN_ID;
+          previewSkin = null;
+        }
+        syncThumbnailRetention();
+        await refreshActiveAssetsAndApply();
+        void runtime.refreshDiagnostics();
       });
-      persistedCustomSkinIds = nextIds;
-      persistedSkinStateSnapshot = {
-        activeSkinId: readRes.base.activeSkinId === skinId ? OFFICIAL_SKIN_ID : readRes.base.activeSkinId,
-        preferences: readRes.base.preferences,
-        customSkinIds: [...nextIds],
-      };
-      const map = new Map(customSkins.map((s) => [s.id, s]));
-      map.delete(skinId);
-      customSkins = nextIds.map((id) => map.get(id)).filter(Boolean);
-      if (activeSkinId === skinId) {
-        activeSkinId = OFFICIAL_SKIN_ID;
-        previewSkin = null;
-      }
-      await refreshActiveAssetsAndApply();
-      void runtime.refreshDiagnostics();
     },
     async uploadAsset(file, kind, prefix) {
       const uploaded = await blobAssets.uploadAssetFile(file, kind, prefix);
@@ -1019,7 +1216,7 @@ export async function activateTweaks(ctx) {
     },
     async importSkinZip(file) {
       const result = await blobAssets.importSkinZipFile(file);
-      const saved = await runtime.saveCustomSkin(result.skin, { activate: true });
+      const saved = await runtime.saveCustomSkin(result.skin, { activate: true, imported: true });
       return { skin: saved, importedMediaCount: result.importedMediaCount };
     },
     async exportSkinZip(skin) {
@@ -1030,12 +1227,15 @@ export async function activateTweaks(ctx) {
       if (latest.metaReadFailed || latest.hadError || latest.customSkinIds.length !== latest.customSkins.length) {
         return { deletedCount: 0, reclaimedBytes: 0, skipped: true, reason: "皮肤配置暂未读取完整，已跳过清理以保护正在使用的素材，请稍后重试" };
       }
-      const referencedSkins = [...customSkins];
-      const knownIds = new Set(referencedSkins.map((s) => s.id));
-      for (const skin of latest.customSkins) {
-        if (!knownIds.has(skin.id)) referencedSkins.push(skin);
-      }
+      const referencedSkins = [
+        ...customSkins,
+        ...latest.customSkins,
+      ];
+      if (previewSkin) referencedSkins.push(previewSkin);
+      if (editorDraft?.skin) referencedSkins.push(editorDraft.skin);
+      if (editorDraft?.readHistory) referencedSkins.push(...editorDraft.readHistory());
       const out = await blobAssets.cleanupOrphanBlobs(referencedSkins);
+      syncThumbnailRetention();
       await runtime.refreshDiagnostics();
       return { ...out, skipped: false };
     },
@@ -1098,6 +1298,8 @@ export async function activateTweaks(ctx) {
     try { panelHandle?.dispose?.(); } catch {}
     floatingHandle = null;
     panelHandle = null;
+    editorDraft = null;
+    thumbnails.dispose();
     globalThis.removeEventListener?.(UPDATED_EVENT, onTweaksUpdated);
     globalThis.removeEventListener?.("storage", onWindowStorage);
     const doc = getDoc();

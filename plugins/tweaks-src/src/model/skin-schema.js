@@ -45,6 +45,8 @@ export const DEFAULT_PREFERENCES = Object.freeze({
   quickSwitcherMode: "auto",
   quickSwitcherCollapsed: false,
   favoriteSkinIds: Object.freeze([]),
+  recentSkinIds: Object.freeze([]),
+  readingFont: "skin",
   soundMuted: false,
   dismissedOnboarding: false,
   composerEffect: "none",
@@ -293,25 +295,141 @@ export function normalizePreferences(raw = {}) {
     quickSwitcherMode: ["auto", "always", "hidden"].includes(src.quickSwitcherMode) ? src.quickSwitcherMode : "auto",
     quickSwitcherCollapsed: src.quickSwitcherCollapsed === true,
     favoriteSkinIds: favs,
+    recentSkinIds: Array.isArray(src.recentSkinIds)
+      ? [...new Set(src.recentSkinIds.map((id) => sanitizeSkinId(id, "")).filter(Boolean))].slice(0, 3)
+      : [],
+    readingFont: ["default", "serif", "humanist", "mono"].includes(src.readingFont) ? src.readingFont : "skin",
     soundMuted: src.soundMuted === true,
     dismissedOnboarding: src.dismissedOnboarding === true,
     composerEffect: src.composerEffect === "snow" ? "snow" : "none",
   };
 }
 
-export function serializeSkinForExport(skin, { includeBlobIds = false } = {}) {
-  const clone = cloneSkin(skin);
-  clone.builtin = false;
-  if (!includeBlobIds) {
-    clone.wallpaper.blobId = "";
-    clone.sticker.blobId = "";
-    clone.sound.startBlobId = clone.sound.completeBlobId = clone.sound.approvalBlobId = clone.sound.errorBlobId = "";
+export function getActiveMediaFlags(skin) {
+  const wp = skin?.wallpaper;
+  const st = skin?.sticker;
+  const so = skin?.sound;
+  const soundCustom = so?.enabled === true && so?.preset === "custom";
+  return {
+    wallpaper: wp?.mode === "blob",
+    sticker: st?.enabled === true,
+    soundCustom,
+    soundStart: soundCustom && so?.onStart !== false,
+    soundComplete: soundCustom && so?.onComplete !== false,
+    soundApproval: soundCustom && so?.onApproval !== false,
+    soundError: soundCustom && so?.onError !== false,
+  };
+}
+
+function stripMediaFields(raw = {}, { includeBlobIds = false, includeAssetNames = true, stripDisabledOnly = false, clearUnbundled = false } = {}) {
+  const src = asObj(raw);
+  const wp = { ...asObj(src.wallpaper) };
+  const st = { ...asObj(src.sticker) };
+  const so = { ...asObj(src.sound) };
+  const flags = getActiveMediaFlags({ wallpaper: wp, sticker: st, sound: so });
+
+  if (!flags.wallpaper || (!stripDisabledOnly && !includeBlobIds)) wp.blobId = "";
+  if (!flags.wallpaper || (!stripDisabledOnly && !includeAssetNames)) wp.assetName = "";
+
+  if (!flags.sticker || (!stripDisabledOnly && !includeBlobIds)) st.blobId = "";
+  if (!flags.sticker || (!stripDisabledOnly && !includeAssetNames)) st.assetName = "";
+
+  const soundSlots = [
+    ["soundStart", "startBlobId", "startAssetName"],
+    ["soundComplete", "completeBlobId", "completeAssetName"],
+    ["soundApproval", "approvalBlobId", "approvalAssetName"],
+    ["soundError", "errorBlobId", "errorAssetName"],
+  ];
+  for (const [flagKey, blobKey, nameKey] of soundSlots) {
+    const active = flags[flagKey];
+    if (!active || (!stripDisabledOnly && !includeBlobIds)) so[blobKey] = "";
+    if (!active || (!stripDisabledOnly && !includeAssetNames)) so[nameKey] = "";
   }
+
+  if (clearUnbundled) {
+    if (wp.mode === "blob") wp.mode = "none";
+    if (st.enabled === true) st.enabled = false;
+    if (so.preset === "custom") {
+      so.enabled = false;
+      so.preset = "none";
+    }
+  }
+
+  return { ...src, wallpaper: wp, sticker: st, sound: so };
+}
+
+export function summarizeSkinExportAssets(skin) {
+  const flags = getActiveMediaFlags(skin);
+  const hasStr = (v) => typeof v === "string" && v.trim().length > 0;
+  const includedLabels = [];
+  const missingLabels = [];
+  const soundCueLabels = [
+    [flags.soundStart, "开始提示音", skin?.sound?.startBlobId, skin?.sound?.startAssetName],
+    [flags.soundComplete, "完成提示音", skin?.sound?.completeBlobId, skin?.sound?.completeAssetName],
+    [flags.soundApproval, "审批提示音", skin?.sound?.approvalBlobId, skin?.sound?.approvalAssetName],
+    [flags.soundError, "错误提示音", skin?.sound?.errorBlobId, skin?.sound?.errorAssetName],
+  ];
+
+  if (flags.wallpaper) {
+    if (hasStr(skin?.wallpaper?.blobId)) includedLabels.push("壁纸");
+    else missingLabels.push("壁纸");
+  }
+  if (flags.sticker) {
+    if (hasStr(skin?.sticker?.blobId)) includedLabels.push("立绘");
+    else missingLabels.push("立绘");
+  }
+  let soundIncludedCount = 0;
+  for (const [active, label, blobId, assetName] of soundCueLabels) {
+    if (!active) continue;
+    if (hasStr(blobId)) soundIncludedCount += 1;
+    else if (hasStr(assetName)) missingLabels.push(label);
+  }
+  if (soundIncludedCount > 0) {
+    includedLabels.push(`提示音（${soundIncludedCount}）`);
+  }
+
+  let summaryText;
+  if (skin?.id === OFFICIAL_SKIN_ID) {
+    summaryText = "当前是官方原版，切换任意皮肤后即可分享或导出。";
+  } else if (missingLabels.length > 0) {
+    summaryText = `导出受阻：已开启的${missingLabels.join("、")}素材缺失，请重新上传或关闭后再导出。`;
+  } else if (includedLabels.length > 0) {
+    summaryText = `本次 ZIP 将包含：${includedLabels.join("、")}。已关闭或未启用的素材不会导出。`;
+  } else {
+    summaryText = "本次 ZIP 仅含配色与参数，不包含壁纸、立绘或自定义提示音。";
+  }
+
+  return {
+    wallpaper: flags.wallpaper,
+    sticker: flags.sticker,
+    soundCustom: flags.soundCustom,
+    includedLabels,
+    missingLabels,
+    summaryText,
+  };
+}
+
+export function uniqueImportedSkin(skin, takenIds = []) {
+  const cleaned = cloneSkin(stripMediaFields(skin, { stripDisabledOnly: true }));
+  const taken = new Set([OFFICIAL_SKIN_ID, ...Array.from(takenIds, (id) => sanitizeSkinId(id, ""))]);
+  const baseId = sanitizeSkinId(cleaned.id, "custom-skin");
+  for (let n = 2; taken.has(cleaned.id); n += 1) {
+    const suffix = `-${n}`;
+    cleaned.id = `${baseId.slice(0, 48 - suffix.length).replace(/-+$/, "")}${suffix}`;
+  }
+  cleaned.builtin = false;
+  cleaned.tier = "custom";
+  return cleaned;
+}
+
+export function serializeSkinForExport(skin, { includeBlobIds = false, includeAssetNames = true, clearUnbundled = false } = {}) {
+  const clone = stripMediaFields(cloneSkin(skin), { includeBlobIds, includeAssetNames, clearUnbundled });
+  clone.builtin = false;
   return clone;
 }
 
 export function encodeSkinShareCode(skin) {
-  const payload = serializeSkinForExport(skin, { includeBlobIds: false });
+  const payload = serializeSkinForExport(skin, { includeBlobIds: false, includeAssetNames: false, clearUnbundled: true });
   delete payload.updatedAt;
   return `${SKIN_SHARE_PREFIX}${utf8ToBase64Url(JSON.stringify(payload))}`;
 }
@@ -550,7 +668,7 @@ function parseSimplePaletteObject(parsed) {
   });
 }
 
-export function decodeSkinShareCode(rawText) {
+export function decodeSkinShareCode(rawText, { keepAssetNames = false } = {}) {
   const trimmed = unwrapCodeFence(rawText);
   if (!trimmed) return { ok: false, error: "内容为空：请粘贴分享码、Codex / VS Code / Base16 主题或 JSON" };
   if (trimmed.startsWith(CODEX_THEME_PREFIX)) return parseCodexThemeString(trimmed);
@@ -558,7 +676,11 @@ export function decodeSkinShareCode(rawText) {
     try {
       const parsed = JSON.parse(base64UrlToUtf8(trimmed.slice(SKIN_SHARE_PREFIX.length).trim()));
       if (!parsed || typeof parsed !== "object") return { ok: false, error: "分享码内容不是有效的皮肤对象" };
-      return { ok: true, source: "kimi-skin-v1", skin: normalizeSkin({ ...parsed, builtin: false, tier: "custom" }) };
+      return {
+        ok: true,
+        source: "kimi-skin-v1",
+        skin: normalizeSkin(stripMediaFields({ ...parsed, builtin: false, tier: "custom" }, { includeBlobIds: false, includeAssetNames: keepAssetNames, clearUnbundled: !keepAssetNames })),
+      };
     } catch {
       return { ok: false, error: "分享码解码失败，请确认已复制完整（以 kimi-skin-v1: 开头）" };
     }
@@ -572,11 +694,21 @@ export function decodeSkinShareCode(rawText) {
     if (parsed.colors && typeof parsed.colors === "object" && !parsed.palette) return parseVsCodeThemeJson(parsed);
     if (parsed.base00 || parsed.BASE00 || parsed.palette?.base00 || parsed.palette?.BASE00) return parseBase16Theme(parsed);
     if (parsed.palette || parsed.customCss || parsed.format === SKIN_FORMAT) {
-      return { ok: true, source: "json", skin: normalizeSkin({ ...parsed, builtin: false, tier: "custom" }) };
+      return {
+        ok: true,
+        source: "json",
+        skin: normalizeSkin(stripMediaFields({ ...parsed, builtin: false, tier: "custom" }, { includeBlobIds: false, includeAssetNames: keepAssetNames, clearUnbundled: !keepAssetNames })),
+      };
     }
     const simple = parseSimplePaletteObject(parsed);
     if (simple) return { ok: true, source: "palette-json", skin: simple };
-    if (parsed.name) return { ok: true, source: "json", skin: normalizeSkin({ ...parsed, builtin: false, tier: "custom" }) };
+    if (parsed.name) {
+      return {
+        ok: true,
+        source: "json",
+        skin: normalizeSkin(stripMediaFields({ ...parsed, builtin: false, tier: "custom" }, { includeBlobIds: false, includeAssetNames: keepAssetNames, clearUnbundled: !keepAssetNames })),
+      };
+    }
     return { ok: false, error: "未识别到皮肤配色字段（支持 skin.json、VS Code colors、Codex theme 或 Base16 色板）" };
   }
   if (/(?:^|\n)\s*base00\s*:/i.test(trimmed)) return parseBase16Theme(trimmed);

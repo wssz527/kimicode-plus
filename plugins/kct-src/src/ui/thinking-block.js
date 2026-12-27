@@ -3,6 +3,8 @@ import { createBlockScheduler } from "../state/blocks.js";
 import { translationSignature } from "../state/settings.js";
 
 const KCT_DISPOSE_KEY = "__ekdpKctDispose";
+const COPY_LABEL = "复制译文";
+const COPY_RESET_MS = 2000;
 export function decorateThinking(ctx, engine, blocks, popover, scheduler) {
   const { schedule, cancel, requestTranslation } = scheduler;
   return ctx.ui.decorate("thinking", (block, info) => {
@@ -27,6 +29,8 @@ export function decorateThinking(ctx, engine, blocks, popover, scheduler) {
     status.setAttribute("aria-live", "polite");
     status.disabled = true;
 
+    const copy = toolbarButton(COPY_LABEL, COPY_LABEL, "ekdp-kct-copy");
+    copy.hidden = true;
     const toggle = toolbarButton("翻译", "翻译这段思考");
     toggle.setAttribute("aria-pressed", "false");
     const settings = toolbarButton("设置", "翻译设置");
@@ -36,7 +40,12 @@ export function decorateThinking(ctx, engine, blocks, popover, scheduler) {
     const destination = document.createElement("span");
     destination.className = "ekdp-kct-destination";
     destination.hidden = true;
-    bar.append(status, destination, toggle, settings);
+    const copyNote = document.createElement("span");
+    copyNote.className = "ekdp-kct-copy-note";
+    copyNote.setAttribute("role", "status");
+    copyNote.setAttribute("aria-live", "polite");
+    copyNote.hidden = true;
+    bar.append(status, destination, copy, toggle, settings, copyNote);
     head.after(bar);
 
     const state = {
@@ -47,6 +56,8 @@ export function decorateThinking(ctx, engine, blocks, popover, scheduler) {
       root,
       status,
       destination,
+      copy,
+      copyNote,
       toggle,
       info,
       rawTextWrappers: [],
@@ -70,12 +81,17 @@ export function decorateThinking(ctx, engine, blocks, popover, scheduler) {
       timerDue: 0,
       timerForce: false,
       streamSince: 0,
+      copyTimer: 0,
+      copySeq: 0,
+      copyFeedback: "",
+      disposed: false,
       // 译文是用哪一组设置产生的；设置变化后与之比较以决定是否重译。
       signature: translationSignature(engine.settings),
     };
     blocks.add(state);
     bar.hidden = !info.open;
 
+    copy.addEventListener("click", () => copyTranslation(state));
     toggle.addEventListener("click", () => {
       if (state.rendered) {
         state.preferOriginal = state.view === "translated";
@@ -98,6 +114,8 @@ export function decorateThinking(ctx, engine, blocks, popover, scheduler) {
     const dispose = () => {
       if (disposed) return;
       disposed = true;
+      state.disposed = true;
+      resetCopyFeedback(state, true);
       if (block[KCT_DISPOSE_KEY] === dispose) {
         delete block[KCT_DISPOSE_KEY];
       }
@@ -124,7 +142,11 @@ export function decorateThinking(ctx, engine, blocks, popover, scheduler) {
         if (disposed) return;
         state.info = next;
         bar.hidden = !next.open;
-        if (!next.open) popover.closeFor(settings);
+        if (!next.open) {
+          popover.closeFor(settings);
+          resetCopyFeedback(state, true);
+        }
+        syncCopyButton(state);
         schedule(state, false);
       },
       dispose,
@@ -136,7 +158,89 @@ function revealOriginal(state) {
   for (const wrapper of state.rawTextWrappers.splice(0)) wrapper.replaceWith(...wrapper.childNodes);
 }
 
+function readTranslatedText(state) {
+  // Only the exact string handed to render is eligible. The host owns the rest of the DOM.
+  return state.rendered && !state.skipped && state.copyText?.trim() ? state.copyText : "";
+}
+
+function copyErrorHint(state) {
+  return state.view === "translated" ? "复制失败，请手动选择译文" : "复制失败，请切到译文后手动选择";
+}
+
+function resetCopyFeedback(state, cancelPending = false) {
+  if (state.copyTimer) {
+    clearTimeout(state.copyTimer);
+    state.copyTimer = 0;
+  }
+  if (cancelPending) state.copySeq = (state.copySeq ?? 0) + 1;
+  state.copyFeedback = "";
+  if (state.copy) {
+    state.copy.textContent = COPY_LABEL;
+    state.copy.title = COPY_LABEL;
+    state.copy.setAttribute("aria-label", COPY_LABEL);
+    delete state.copy.dataset.state;
+  }
+  if (state.copyNote) {
+    state.copyNote.textContent = "";
+    state.copyNote.hidden = true;
+  }
+}
+
+function showCopyResult(state, kind, message = "") {
+  if (state.disposed || !state.copy) return;
+  if (state.copyTimer) {
+    clearTimeout(state.copyTimer);
+    state.copyTimer = 0;
+  }
+  state.copyFeedback = kind;
+  state.copy.dataset.state = kind;
+  if (kind === "copied") {
+    state.copy.textContent = "已复制";
+    state.copy.title = "已复制译文";
+    state.copy.setAttribute("aria-label", "已复制译文");
+    if (state.copyNote) {
+      state.copyNote.textContent = "";
+      state.copyNote.hidden = true;
+    }
+    state.copyTimer = setTimeout(() => {
+      state.copyTimer = 0;
+      if (!state.disposed && state.copyFeedback === "copied") resetCopyFeedback(state);
+    }, COPY_RESET_MS);
+    return;
+  }
+  const hint = message || copyErrorHint(state);
+  state.copy.textContent = "复制失败";
+  state.copy.title = hint;
+  state.copy.setAttribute("aria-label", hint);
+  if (state.copyNote) {
+    state.copyNote.textContent = hint;
+    state.copyNote.hidden = false;
+  }
+}
+
+function syncCopyButton(state) {
+  if (!state.copy) return;
+  const available = Boolean(readTranslatedText(state));
+  state.copy.hidden = !available;
+  if (!available) resetCopyFeedback(state, true);
+}
+
+async function copyTranslation(state) {
+  const text = readTranslatedText(state);
+  if (state.disposed || !text) return;
+  resetCopyFeedback(state, true);
+  const seq = state.copySeq;
+  let result = "copied";
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    result = "error";
+  }
+  if (!state.disposed && seq === state.copySeq && text === readTranslatedText(state)) showCopyResult(state, result);
+}
+
 function setView(state, view) {
+  const prevView = state.view;
   state.view = view;
   state.block.setAttribute("data-ekdp-kct-view", view);
   if (view === "original") revealOriginal(state);
@@ -157,6 +261,12 @@ function setView(state, view) {
   state.toggle.setAttribute("aria-label", state.toggle.title);
   state.toggle.setAttribute("aria-pressed", String(view === "translated"));
   state.toggle.hidden = state.skipped;
+  if (state.copy) {
+    syncCopyButton(state);
+    if (prevView !== view && state.copyFeedback === "error") {
+      showCopyResult(state, "error", copyErrorHint(state));
+    }
+  }
 }
 
 function render(state, text, { allowSkip = true } = {}) {
@@ -179,6 +289,8 @@ function render(state, text, { allowSkip = true } = {}) {
     state.body.appendChild(node);
   }
   if (node.textContent !== text) node.textContent = text;
+  if (state.copyText !== text) resetCopyFeedback(state, true);
+  state.copyText = text;
   state.rendered = true;
   setView(state, state.preferOriginal ? "original" : "translated");
 }

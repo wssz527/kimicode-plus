@@ -1,10 +1,10 @@
 {
   "id": "kimicode-plus.cockpit",
   "name": "任务总览",
-  "version": "1.0.12",
-  "minCoreVersion": "0.2.15",
+  "version": "1.1.0",
+  "minCoreVersion": "0.2.36",
   "apiVersion": 2,
-  "description": "一处查看正在跑、等你确认和需要排查的对话，也可以用悬浮小窗看进展。",
+  "description": "用悬浮小窗看进展，在总览查看审批、验证和定时异常，可并排打开会话或暂停自动化一小时。",
   "author": "KimiCode+",
   "license": "MIT",
   "hostVersions": [
@@ -23,6 +23,8 @@
     "sessions:read",
     "sessions:approve",
     "sessions:abort",
+    "automation:hold",
+    "schedule:summary",
     "metrics:read",
     "commands",
     "storage"

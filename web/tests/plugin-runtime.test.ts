@@ -1869,3 +1869,11 @@ test("createSharedReads treats schedule.prefs as a write and cross-invalidates a
   const refreshedAutomation = await gate("automation.get", {}, undefined, async () => ({ rev: ++automationCalls }));
   assert.deepEqual(refreshedAutomation, { rev: 2 }, "recovery.watch must invalidate cached automation.get");
 });
+
+test("schedule summary is an independent read-only grant", () => {
+  assert.equal(actionAllowed("schedule.summary", ["schedule:summary"]), true);
+  assert.equal(actionAllowed("schedule.summary", ["schedule:manage", "metrics:read"]), false);
+  for (const action of ["schedule.list", "schedule.runs", "schedule.save", "schedule.runNow", "schedule.markRead"]) {
+    assert.equal(actionAllowed(action, ["schedule:summary"]), false);
+  }
+});

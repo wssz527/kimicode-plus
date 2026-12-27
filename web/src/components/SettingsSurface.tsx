@@ -663,11 +663,12 @@ export interface CredentialVaultStatus {
   unlocked: boolean;
   osKeychain: boolean;
   osKeychainAvailable: boolean;
+  osKeychainRetryable?: boolean;
   osKeychainBackend: string;
   legacyPasswordVault: boolean;
 }
 
-export type CredentialVaultMode = "os-unlocked" | "pending-migration" | "manual-unlocked" | "locked";
+export type CredentialVaultMode = "os-unlocked" | "pending-migration" | "manual-unlocked" | "locked" | "unavailable";
 
 export function describeCredentialVault(status: CredentialVaultStatus | null): {
   mode: CredentialVaultMode;
@@ -695,6 +696,12 @@ export function describeCredentialVault(status: CredentialVaultStatus | null): {
       : status.osKeychainBackend === "WINDOWS_DPAPI"
         ? "Windows DPAPI"
         : "";
+  if (!status.unlocked && status.osKeychainRetryable) {
+    return {
+      mode: "unavailable", badge: "暂不可用", tone: "unknown", backendLabel,
+      showPasswordForm: false, showMigrateButton: false, showResetEntry: false,
+    };
+  }
   if (status.unlocked && status.osKeychain) {
     return {
       mode: "os-unlocked",
@@ -734,8 +741,8 @@ export function describeCredentialVault(status: CredentialVaultStatus | null): {
     tone: "warn",
     backendLabel,
     showPasswordForm: true,
-    showMigrateButton: Boolean(status.osKeychainAvailable),
-    showResetEntry: Boolean(status.legacyPasswordVault || status.osKeychainAvailable),
+    showMigrateButton: false,
+    showResetEntry: status.legacyPasswordVault,
   };
 }
 
@@ -743,6 +750,7 @@ function normalizeVaultResponse(raw: {
   unlocked?: boolean;
   osKeychain?: boolean;
   osKeychainAvailable?: boolean;
+  osKeychainRetryable?: boolean;
   osKeychainBackend?: string;
   legacyPasswordVault?: boolean;
 }): CredentialVaultStatus {
@@ -750,6 +758,7 @@ function normalizeVaultResponse(raw: {
     unlocked: raw.unlocked === true,
     osKeychain: raw.osKeychain === true,
     osKeychainAvailable: raw.osKeychainAvailable === true,
+    osKeychainRetryable: raw.osKeychainRetryable === true,
     osKeychainBackend: typeof raw.osKeychainBackend === "string" ? raw.osKeychainBackend : "",
     legacyPasswordVault: raw.legacyPasswordVault === true,
   };
@@ -780,15 +789,23 @@ export function CredentialVaultSection({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
-  const loadVault = useCallback(async () => {
+  const loadID = useRef(0);
+  const loadVault = useCallback(async (manual = false) => {
+    if (manual) setLoading(true);
+    const key = ++loadID.current;
     try {
-      const next = await features.vault();
+      const next = await (manual ? features.retryVault() : features.vault());
+      if (key !== loadID.current) return;
       setStatus(normalizeVaultResponse(next));
+      if (next.unlocked || next.osKeychainRetryable) {
+        setPassword("");
+        setConfirmReset(false);
+      }
       setError("");
     } catch (cause) {
-      setError(errorText(cause));
+      if (key === loadID.current) setError(errorText(cause));
     } finally {
-      setLoading(false);
+      if (key === loadID.current) setLoading(false);
     }
   }, []);
 
@@ -800,9 +817,16 @@ export function CredentialVaultSection({
       void loadVault();
     });
     return () => {
+      ++loadID.current;
       unsub();
     };
   }, [host, initialStatus, loadVault]);
+
+  useEffect(() => {
+    if (!status?.osKeychainRetryable) return;
+    const retry = setTimeout(() => void loadVault(), 2500);
+    return () => clearTimeout(retry);
+  }, [status?.osKeychainRetryable, loadVault]);
 
   const view = describeCredentialVault(status);
 
@@ -816,6 +840,7 @@ export function CredentialVaultSection({
       await features.unlock(password);
       setPassword("");
       const next = normalizeVaultResponse(await features.vault());
+      ++loadID.current;
       setStatus(next);
       setConfirmReset(false);
       if (next.osKeychain) {
@@ -844,6 +869,7 @@ export function CredentialVaultSection({
     try {
       const next = await resetAccountVault(host);
       const normalized = normalizeAccountsVaultState(next);
+      ++loadID.current;
       setStatus(normalized);
       setConfirmReset(false);
       setPassword("");
@@ -865,7 +891,7 @@ export function CredentialVaultSection({
         <div className="ekds-row">
           <span className="ekds-row-label">
             <strong>凭据保险库</strong>
-            <small>正在读取凭据保险库状态…</small>
+            <small>正在加载…</small>
           </span>
         </div>
       </div>
@@ -888,6 +914,16 @@ export function CredentialVaultSection({
     );
   }
 
+  if (view.mode === "unavailable") {
+    return <div className="ekds-row" data-ekd-vault-status="unavailable">
+      <span className="ekds-row-label">
+        <strong>暂时无法访问系统钥匙串</strong>
+        <small>已保存的账号和密钥暂不可用，其他功能可以继续使用。</small>
+      </span>
+      <button type="button" className="ekds-btn" disabled={loading} onClick={() => void loadVault(true)}>{loading ? "正在重试…" : "重试"}</button>
+    </div>;
+  }
+
   if (view.mode === "os-unlocked") {
     return (
       <div className="ekds-group">
@@ -895,7 +931,7 @@ export function CredentialVaultSection({
           <span className="ekds-row-label">
             <strong>凭据保险库</strong>
             <small>
-              已通过系统钥匙串自动解锁{view.backendLabel ? `（${view.backendLabel}）` : ""}
+              {view.backendLabel || "系统钥匙串"}自动保管，无需额外密码
             </small>
           </span>
           <span className="ekds-state is-ready" data-ekd-vault-status="os-unlocked">
@@ -925,7 +961,7 @@ export function CredentialVaultSection({
   }
 
   const isPendingMigration = view.mode === "pending-migration";
-  const legacyVault = Boolean(!status.unlocked && (status.legacyPasswordVault || status.osKeychainAvailable));
+  const legacyVault = !status.unlocked && status.legacyPasswordVault;
   const migratingVault = Boolean(status.osKeychainAvailable);
 
   return (
@@ -943,15 +979,15 @@ export function CredentialVaultSection({
               {isPendingMigration
                 ? "凭据保险库待迁移至系统钥匙串"
                 : legacyVault
-                  ? "检测到旧版手动密码凭据保险库"
-                  : "解锁加密凭据保险库"}
+                  ? "解锁已保存的账号和密钥"
+                  : "设置本地凭据密码"}
             </strong>
             <small>
               {isPendingMigration
                 ? `当前保险库已手动解锁，尚未交由${view.backendLabel || "系统钥匙串"}托管。输入原密码即可一键迁移，后续启动将自动解锁。`
                 : migratingVault
-                  ? `输入原密码解锁即可恢复已保存账号与插件凭据；解锁后可同步迁移至${view.backendLabel || "系统钥匙串"}自动托管，无需再记密码。`
-                  : "账号令牌与插件密钥只加密保存在本地增强核心，输入原密码解锁后即可恢复访问。"}
+                  ? `解锁后将尝试由${view.backendLabel || "系统钥匙串"}自动保管。`
+                  : legacyVault ? "输入原密码即可使用，重启后需重新输入。" : "需要保存账号或密钥时再设置，密码至少 12 字节。"}
             </small>
           </span>
           <span className={`ekds-state is-${view.tone}`} data-ekd-vault-status={view.mode}>
@@ -978,32 +1014,24 @@ export function CredentialVaultSection({
                 data-ekd-vault-unlock="true"
                 disabled={!password.trim() || busy !== null}
               >
-                {busy === "unlock" ? "解锁中…" : "解锁"}
+                {busy === "unlock" ? "处理中…" : migratingVault ? "解锁并自动保管" : legacyVault ? "解锁" : "设置密码"}
               </button>
             ) : null}
             {view.showMigrateButton ? (
               <button
-                type={isPendingMigration ? "submit" : "button"}
-                className={isPendingMigration ? "ekds-btn is-primary" : "ekds-btn"}
+                type="submit"
+                className="ekds-btn is-primary"
                 data-ekd-vault-migrate="true"
                 disabled={!password.trim() || busy !== null}
-                onClick={isPendingMigration ? undefined : () => void handleUnlock("migrate")}
               >
                 {busy === "migrate" ? "迁移中…" : "一键迁移至系统钥匙串"}
               </button>
             ) : null}
           </div>
         </div>
-        {view.showResetEntry ? (
-          <div className="ekds-row">
-            <span className="ekds-row-label">
-              <strong>忘记了旧密码？</strong>
-              <small>
-                {migratingVault
-                  ? "可以重置凭据保险库：旧的加密账号令牌与插件密钥会被清空，并立即建立一个由系统钥匙串托管的新库；不会退出当前官方 Kimi 登录。"
-                  : "可以重置凭据保险库：旧的加密账号令牌与插件密钥会被清空，随后可设置新的加密库密码；不会退出当前官方 Kimi 登录。"}
-              </small>
-            </span>
+        {view.showResetEntry && !confirmReset ? (
+          <details className="ekds-note">
+            <summary>忘记密码</summary>
             <button
               type="button"
               className="ekds-btn"
@@ -1017,7 +1045,7 @@ export function CredentialVaultSection({
             >
               忘记密码，重置凭据库
             </button>
-          </div>
+          </details>
         ) : null}
       </form>
 
@@ -1030,7 +1058,7 @@ export function CredentialVaultSection({
         >
           <strong>确认重置凭据保险库？</strong>
           <p className="ekds-note">
-            重置会清空旧凭据库中已加密的账号令牌和插件密钥，
+            重置会删除所有已保存的账号、令牌和插件密钥，
             {migratingVault
               ? "并立即建立一个由系统钥匙串托管的新库。"
               : "随后需要设置一个新的加密库密码。"}
@@ -1153,17 +1181,31 @@ function DiagnosticsSection({
   const [openLog, setOpenLog] = useState(false);
   const [openNotices, setOpenNotices] = useState(false);
 
+  const [healthUnavailable, setHealthUnavailable] = useState(false);
   useEffect(() => {
     let cancelled = false;
-    api.health().then(
-      value => { if (!cancelled) setHealth(value); },
-      () => { if (!cancelled) setHealth(null); },
-    );
-    return () => { cancelled = true; };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const probe = async (attempt: number) => {
+      try {
+        const value = await api.health();
+        if (cancelled) return;
+        if (value.status !== "OK") throw new Error();
+        setHealth(value);
+        setHealthUnavailable(false);
+      } catch {
+        if (cancelled) return;
+        if (attempt < 2) timer = setTimeout(() => void probe(attempt + 1), 500 * (attempt + 1));
+        else setHealthUnavailable(true);
+      }
+    };
+    void probe(0);
+    return () => { cancelled = true; clearTimeout(timer); };
   }, [healthTick]);
 
-  const refreshHealth = useCallback(() => setHealthTick(tick => tick + 1), []);
-
+  const refreshHealth = useCallback(() => {
+    setHealthUnavailable(false);
+    setHealthTick(tick => tick + 1);
+  }, []);
   const reload = useCallback(async () => {
     try {
       const [next, files, contractReport] = await Promise.all([
@@ -1211,19 +1253,24 @@ function DiagnosticsSection({
     }
   }
 
-  const coreRunning = Boolean(coreVersion) || health?.status === "OK";
+  const onRecovered = useCallback(() => {
+    refreshHealth();
+    void reload();
+  }, [refreshHealth, reload]);
+  const coreRunning = !healthUnavailable && (Boolean(coreVersion) || health?.status === "OK");
   const coreDiagnostics = <>
     <div className="ekds-group">
       <div className="ekds-row">
         <span className="ekds-row-label">
           <strong>增强核心</strong>
-          <small>{coreRunning ? `运行中 · 版本 ${coreVersion || health?.version || "未知"}` : "未连接，下面的状态可能不是最新的"}</small>
+          <small>{coreRunning ? `运行中 · 版本 ${coreVersion || health?.version || "未知"}` : healthUnavailable ? "暂时无法读取状态，稍后可重试" : "正在连接…"}</small>
         </span>
-        <span className={`ekds-state is-${coreRunning ? "ready" : "unknown"}`}>{coreRunning ? "运行中" : "未连接"}</span>
+        <span className={`ekds-state is-${coreRunning ? "ready" : "unknown"}`}>{coreRunning ? "运行中" : healthUnavailable ? "状态未知" : "连接中"}</span>
+        {healthUnavailable ? <button type="button" className="ekds-btn" onClick={refreshHealth}>重试</button> : null}
       </div>
     </div>
     <SafeModeSection onChanged={refreshHealth} />
-    <CoreUpdateSection host={host} fallbackVersion={health?.version} onVersion={setCoreVersion} onRecovered={reload} />
+    <CoreUpdateSection host={host} fallbackVersion={health?.version} onVersion={setCoreVersion} onRecovered={onRecovered} />
   </>;
   if (!status) {
     return <div className="ekds-body">

@@ -2,7 +2,7 @@
 
 ## 身份卡
 
-- `kimicode-plus.pet`，桌面宠物，`1.0.6`。按需签名安装的官方扩展，支持独立热更。
+- `kimicode-plus.pet`，桌面宠物，`1.0.8`。按需签名安装的官方扩展，支持独立热更。
 - `apiVersion: 2`，`executionMode: inline`（清单缺省），`minCoreVersion: 0.2.15`，`hostVersions: ["1.*"]`。
 - 官方运行时文件集含 `plugin.json`、`renderer.js`、`LICENSE`。默认 7 款内置形象由 `renderer.js` 内嵌无损 WebP 图集 `BUILTIN_ARTWORK` 自包含绘制；历史未被引用的 `artwork/*.svg` 已于 `1.0.6` 移至 `plugins/pet-src/artwork/` 作为源资产归档，不再随发行包重复打包。
 
@@ -29,3 +29,7 @@ node plugins/pet-src/build/bundle.mjs --check
 ```
 
 隔离测试请使用 `work/` 下的独立 tsconfig 继承 `web/tsconfig.test.json`，编译并实跑 `web/tests/plugin-pet-v2.test.ts` 与 `web/tests/plugin-pet-relay-cockpit.test.ts`，测试完毕后清理临时目录。
+
+## 1.0.8 维护要点
+
+右键点击桌宠或选择「看看任务」即可查看最近状态，优先恢复审批和异常气泡。沿用已有任务数据。列表与详情回读按会话核对 `eventSeq` 和 `refreshSeq`，保留请求发出后收到的事件。下一次读取可移除消失的会话，仅在收到对应 `interaction.ended` 时提示审批已处理。

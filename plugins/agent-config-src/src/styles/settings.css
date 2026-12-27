@@ -23,7 +23,7 @@
   display: flex; align-items: center; justify-content: space-between; gap: var(--ekdp-space-2); flex-wrap: wrap;
 }
 .ekdp-ac-section-title { margin: 0; font-size: var(--ekdp-text-md); font-weight: 600; color: var(--ekdp-text); }
-.ekdp-ac-card { width: 100%; }
+.ekdp-ac-root .ekdp-ac-card { width: 100%; border: 0; border-radius: var(--radius-xl, 16px); box-shadow: none; }
 .ekdp-ac-card .ekdp-kit-card-body { display: flex; flex-direction: column; gap: var(--ekdp-space-3); }
 .ekdp-ac-card .ekdp-kit-card-foot { justify-content: space-between; flex-wrap: wrap; }
 .ekdp-ac-card-head { gap: var(--ekdp-space-2); }
@@ -91,7 +91,16 @@
 .ekdp-ac-icon-btn.is-danger:hover:not(:disabled) {
   background: color-mix(in srgb, var(--ekdp-danger) 14%, transparent); color: var(--ekdp-danger);
 }
-.ekdp-ac-number-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--ekdp-space-3); }
+.ekdp-ac-number-grid { display: flex; flex-direction: column; background: var(--ekdp-surface); border-radius: var(--radius-xl, 16px); }
+.ekdp-ac-number-grid .ekdp-ac-card { background: transparent; border-radius: 0; }
+.ekdp-ac-number-grid .ekdp-ac-card + .ekdp-ac-card { border-top: 1px solid var(--ekdp-line); }
+.ekdp-ac-number-grid .ekdp-kit-card-body > div { display: grid; align-items: center; gap: 4px 16px; }
+.ekdp-ac-number-grid .ekdp-ac-status:empty { display: none; }
+@container (min-width: 561px) {
+  .ekdp-ac-number-grid .ekdp-kit-card-body > div { grid-template-columns: minmax(0, 1fr) auto; }
+  .ekdp-ac-number-grid .ekdp-ac-number-row { grid-column: 2; grid-row: 1 / 3; }
+  .ekdp-ac-number-grid :is(.ekdp-ac-status,.ekdp-ac-issue) { grid-column: 1 / -1; }
+}
 .ekdp-ac-number-row { gap: var(--ekdp-space-2); }
 .ekdp-ac-number-input-wrap { display: inline-flex; align-items: center; gap: 6px; }
 .ekdp-ac-number-input { width: 108px !important; font-family: var(--ekdp-font-mono); font-variant-numeric: tabular-nums; }
@@ -157,7 +166,6 @@
 .ekdp-ac-empty-box .ekdp-kit-empty-title { font-size: var(--ekdp-text-sm); }
 .ekdp-ac-invalid-input { border-color: var(--ekdp-danger) !important; }
 @container (max-width: 560px) {
-  .ekdp-ac-number-grid { grid-template-columns: minmax(0, 1fr); }
   .ekdp-ac-pool-card { grid-template-columns: auto minmax(0, 1fr); align-items: start; }
   .ekdp-ac-pool-fields { grid-template-columns: minmax(0, 1fr); gap: 6px; }
   .ekdp-ac-pool-actions { grid-column: 1 / -1; justify-content: flex-end; padding-top: 2px; }

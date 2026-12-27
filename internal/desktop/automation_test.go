@@ -157,6 +157,14 @@ func TestCompactionUsesOfficialContextAndWaitsForCompletion(t *testing.T) {
 	if err = service.storeAutomationSettings(context.Background(), settings); err != nil {
 		t.Fatal(err)
 	}
+	releaseHold := holdForTest(t, service, "s1")
+	if err := service.automationTick(context.Background(), now); err != nil {
+		t.Fatal(err)
+	}
+	if compactions.Load() != 0 {
+		t.Fatal("automatic request during manual hold")
+	}
+	releaseHold()
 	if err = service.automationTick(context.Background(), now); err != nil {
 		t.Fatal(err)
 	}
@@ -513,6 +521,8 @@ func TestNativeRecoveryUsesOfficialQuotaAndRemovesWaiter(t *testing.T) {
 		base.ServeHTTP(w, r)
 	})
 	service, _ := newAutomationTestServiceWithHome(t, handler, home)
+	service.cancel()
+	service.wg.Wait()
 	service.quota.httpClient = &http.Client{
 		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			return jsonResponse(http.StatusOK, `{"usages":{"limit_5h":{"used_ratio":0.2}},"wallet":{"monthlyChargeLimitEnabled":false}}`), nil
@@ -529,6 +539,14 @@ func TestNativeRecoveryUsesOfficialQuotaAndRemovesWaiter(t *testing.T) {
 	if err := service.storeAutomationSettings(context.Background(), settings); err != nil {
 		t.Fatal(err)
 	}
+	releaseHold := holdForTest(t, service, "s1")
+	if err := service.automationTick(context.Background(), time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if continues.Load() != 0 || prompts.Load() != 0 {
+		t.Fatal("automatic request during manual hold")
+	}
+	releaseHold()
 	if err := service.automationTick(context.Background(), time.Now().Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
@@ -596,6 +614,8 @@ func TestNativeRecoveryFallsBackToPromptWhenContinueUnsupported(t *testing.T) {
 		automationTestSessionHandler(t, session, turns, map[string]any{"status": "active"}, usage, func(string, map[string]any) {}).ServeHTTP(w, r)
 	})
 	service, _ := newAutomationTestServiceWithHome(t, handler, home)
+	service.cancel()
+	service.wg.Wait()
 	service.quota.httpClient = &http.Client{
 		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			return jsonResponse(http.StatusOK, `{"usages":{"limit_5h":{"used_ratio":0.2}},"wallet":{"monthlyChargeLimitEnabled":false}}`), nil
@@ -612,6 +632,14 @@ func TestNativeRecoveryFallsBackToPromptWhenContinueUnsupported(t *testing.T) {
 	if err := service.storeAutomationSettings(context.Background(), settings); err != nil {
 		t.Fatal(err)
 	}
+	releaseHold := holdForTest(t, service, "s1")
+	if err := service.automationTick(context.Background(), time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if continues.Load() != 0 || prompts.Load() != 0 {
+		t.Fatal("automatic request during manual hold")
+	}
+	releaseHold()
 	if err := service.automationTick(context.Background(), time.Now().Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}

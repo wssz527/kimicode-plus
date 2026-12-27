@@ -296,7 +296,7 @@ test("Agent Config keeps drafts through late reads, validates on input and clear
   assert.doesNotMatch(text(root), /已保存为 1.501 秒/);
 });
 
-function profilesHarness(t: TestContext, initial = [sample]) {
+function profilesHarness(t: TestContext, initial = [sample], modern = false) {
   const doc = new Document();
   const root = doc.createElement("div");
   doc.body.append(root);
@@ -304,7 +304,12 @@ function profilesHarness(t: TestContext, initial = [sample]) {
   const commands = new Map<string, { run(): Promise<unknown> }>();
   const calls: [string, unknown][] = [];
   let model = "old/default";
-  let remotePool = pool();
+  const modernPool = {
+    poolVersion: 2, revision: "pool-v2", timeoutMs: 1501, maxStepsPerTurn: 10, defaultModel: "",
+    entries: [{ key: "openrouter/anthropic/claude-sonnet", desc: "Review", effort: "high" }],
+    providers: ["openrouter"], rule: "review first", followMain: true,
+  };
+  let remotePool: ReturnType<typeof pool> | typeof modernPool = modern ? modernPool : pool();
   let remoteRules = permission();
   const ctx = {
     storage,
@@ -324,6 +329,13 @@ function profilesHarness(t: TestContext, initial = [sample]) {
       if (action === "agents.pool.set") {
         const input = body as { revision: string; timeoutMs?: number; clearTimeout?: boolean };
         if (input.revision !== remotePool.revision) throw Object.assign(new Error("revision conflict"), { status: 409 });
+        if (modern) {
+          const patch = body as Partial<typeof modernPool>;
+          assert.equal(patch.poolVersion, 2);
+          assert.equal("defaultModel" in patch, false);
+          remotePool = { ...modernPool, ...remotePool, ...patch, revision: `${input.revision}+` };
+          return { ...remotePool, readbackMatched: true };
+        }
         remotePool = { ...pool("pool-applied"), timeoutMs: input.clearTimeout ? 0 : input.timeoutMs ?? remotePool.timeoutMs };
         return remotePool;
       }
@@ -443,7 +455,7 @@ test("Profiles writes and independently reads back clearTimeout and ordered rule
   ]);
   assert.equal(host.state().remotePool.timeoutMs, 0);
   assert.equal(host.state().remoteRules.rules[0]?.pattern, "write(tmp/*)");
-  assert.match(text(host.root), /已核对 0 个模型，超时已清除/);
+  assert.match(text(host.root), /已核对超时已清除（模型池未改动）/);
 });
 
 test("Profiles reports a failed preference save, rolls the switch back, and retains the open history", async t => {
@@ -827,7 +839,7 @@ test("Agent Config runtime limit saves never send entries, defaultModel or clear
   assert.equal(field(limits, "子代理超时").value, "");
 });
 
-test("Agent Config retries timeout save once after 409 by re-reading revision and preserving other drafts", async t => {
+for (const conflict of [false, true]) test(`Agent Config ${conflict ? "stops after a same-field timeout conflict" : "retries timeout once after an unrelated 409"} and preserves other drafts`, async t => {
   let remote: { revision: string; entries: Array<{ key: string; desc: string }>; defaultModel: string; timeoutMs: number; maxStepsPerTurn: number } = { ...pool("pool-1"), timeoutMs: 30_000, maxStepsPerTurn: 20 };
   const setPayloads: Array<Record<string, unknown>> = [];
   let poolReads = 0;
@@ -861,7 +873,7 @@ test("Agent Config retries timeout save once after 409 by re-reading revision an
     revision: "pool-official-changed",
     entries: [{ key: "provider/official-model", desc: "官方设置改的新模型" }],
     defaultModel: "provider/official-model",
-    timeoutMs: 45_000,
+    timeoutMs: conflict ? 45_000 : 30_000,
   };
 
   input(field(limits, "子代理超时"), "3.25s");
@@ -869,6 +881,12 @@ test("Agent Config retries timeout save once after 409 by re-reading revision an
   timeoutSave.click();
   await tick();
 
+  if (conflict) {
+    assert.deepEqual(setPayloads, [{ revision: "pool-1", timeoutMs: 3250 }]);
+    assert.equal(remote.timeoutMs, 45_000);
+    assert.equal(field(limits, "单轮最大步数").value, "99");
+    return;
+  }
   assert.deepEqual(setPayloads, [
     { revision: "pool-1", timeoutMs: 3250 },
     { revision: "pool-official-changed", timeoutMs: 3250 },
@@ -915,4 +933,33 @@ test("Agent Config 409 retry never loops when concurrent writers keep advancing 
   assert.equal(poolReads, 2);
   assert.equal(field(limits, "子代理超时").value, "", "unsaved clear draft stays in input on repeated conflict");
   assert.match(text(limits), /版本冲突/);
+});
+
+// Exercise the source-level profile transactions alongside the built plugins.
+await import(new URL("../../../tests/profiles-pool-v2.mjs", import.meta.url).href);
+
+test("Profiles capture, edit, preview, apply and undo an ordered v2 pool from the panel", async t => {
+  const host = profilesHarness(t, [], true);
+  await host.mount();
+  await host.commands.get("kimicode-plus.profiles.captureCurrent")!.run();
+  const original = structuredClone(host.state().remotePool);
+  input(field(host.root, "预设名称"), "Review profile");
+  input(field(host.root, "第 1 个候选用途说明"), "Code review");
+  input(field(host.root, "第 1 个候选思考档位"), "medium");
+  button(host.root, "保存预设").click();
+  await tick();
+  button(host.root, "立即套用").click();
+  await tick();
+  assert.match(text(host.root), /Code review/);
+  assert.match(text(host.root), /medium/);
+  assert.deepEqual(host.state().remotePool, original);
+  button(host.root, "确认套用预设").click();
+  await tick();
+  assert.deepEqual(host.state().remotePool.entries, [{key: "openrouter/anthropic/claude-sonnet", desc: "Code review", effort: "medium"}]);
+  button(host.root, "撤销这次切换").click();
+  await tick();
+  button(host.root, "确认撤销这次切换").click();
+  await tick();
+  assert.deepEqual({ ...host.state().remotePool, revision: original.revision }, original);
+  assert.equal(host.calls.filter(([name]) => name === "agents.pool.set").length, 2);
 });

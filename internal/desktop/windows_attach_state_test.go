@@ -1201,7 +1201,7 @@ func TestAttachWindowsCompatCDPAndFallbackPersistFailure(t *testing.T) {
 			URL:          "http://127.0.0.1:8321",
 			PairingToken: token,
 			PID:          os.Getpid(),
-			Version:      "0.2.10",
+			Version:      "0.2.36",
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -1551,7 +1551,7 @@ func TestAttachWindowsCompatCDPReadOnlyDirInvalidatesBeforeCDP(t *testing.T) {
 			URL:          "http://127.0.0.1:8321",
 			PairingToken: token,
 			PID:          selfPID,
-			Version:      "0.2.10",
+			Version:      "0.2.36",
 		})
 		if err != nil {
 			t.Fatal(err)

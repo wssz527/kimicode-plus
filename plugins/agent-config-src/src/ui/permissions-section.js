@@ -168,7 +168,7 @@ export function mountPermissionsSection(ctx, hostEl, options = {}) {
       if (!snap.readbackMatched) {
         state.banner = {
           tone: "warning",
-          title: "读回校验不一致",
+          title: "未能确认已保存",
           message: READBACK_MISMATCH_MESSAGE,
           actionLabel: "重新读取",
           onAction: () => void refreshAll(),
@@ -177,8 +177,8 @@ export function mountPermissionsSection(ctx, hostEl, options = {}) {
         state.guardNotice = {
           tone: "success",
           text: snap.dangerousCommandGuard
-            ? "危险命令防护已开启并读回核对，下一次权限判定立即生效。"
-            : "危险命令防护已关闭并读回核对，下一次权限判定立即生效。",
+            ? "已保存，危险命令防护已开启，下次操作生效。"
+            : "已保存，危险命令防护已关闭，下次操作生效。",
         };
       }
     } catch (err) {
@@ -213,7 +213,7 @@ export function mountPermissionsSection(ctx, hostEl, options = {}) {
       if (!snap.readbackMatched) {
         state.banner = {
           tone: "warning",
-          title: "读回校验不一致",
+          title: "未能确认已保存",
           message: READBACK_MISMATCH_MESSAGE,
           actionLabel: "重新读取",
           onAction: () => void refreshAll(),
@@ -221,7 +221,7 @@ export function mountPermissionsSection(ctx, hostEl, options = {}) {
       } else {
         state.rulesNotice = {
           tone: "success",
-          text: `已保存 ${serialized.length} 条权限规则并读回核对，下一次权限判定立即生效。`,
+          text: `已保存 ${serialized.length} 条规则，下次操作生效。`,
         };
       }
     } catch (err) {
@@ -433,7 +433,7 @@ export function mountPermissionsSection(ctx, hostEl, options = {}) {
         issueEl.hidden = !initialIssue;
         issueEl.textContent = initialIssue || "";
         if (extraKeys.length > 0) {
-          const extraNote = createNode(doc, "span", "ekdp-ac-rule-extra", `保留扩展字段：${extraKeys.join("、")}`);
+          const extraNote = createNode(doc, "span", "ekdp-ac-rule-extra", `已保留其他字段 ${extraKeys.join("、")}`);
           meta.append(extraNote);
         }
         meta.append(issueEl);
@@ -551,9 +551,9 @@ export function mountPermissionsSection(ctx, hostEl, options = {}) {
     function updateSimulation() {
       const match = simulateRules(state.rules, state.simulation);
       for (const [index, row] of ruleRows.entries()) row.classList.toggle("is-rule-match", match?.index === index);
-      if (!match) simulationResult.textContent = "只模拟列表中的规则。未命中时由宿主权限流程决定。";
-      else if (match.error) simulationResult.textContent = `第 ${match.error.position + 1} 个字符：${match.error.message}`;
-      else if (match.index < 0) simulationResult.textContent = "未命中，交由宿主权限流程。";
+      if (!match) simulationResult.textContent = "仅按当前列表试算，未命中时按默认处理。";
+      else if (match.error) simulationResult.textContent = `第 ${match.error.position + 1} 个字符，${match.error.message}`;
+      else if (match.index < 0) simulationResult.textContent = "未命中，按默认处理。";
       else simulationResult.textContent = `命中第 ${match.index + 1} 条 · ${ { allow: "放行", ask: "确认", deny: "拦截" }[match.decision] ?? match.decision}`;
     }
     const simulationInput = kit.createInput({

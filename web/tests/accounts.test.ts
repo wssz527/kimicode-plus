@@ -12,7 +12,7 @@ import { createPluginRuntime } from "../src/plugin-runtime/runtime.js";
 import { FakeDocument } from "./helpers/fake-dom.js";
 
 const { formatQuotaSummary } = await import(new URL("../../../../plugins/accounts/renderer.js", import.meta.url).href) as {
-  formatQuotaSummary(quota: Record<string, unknown> | null | undefined): string;
+  formatQuotaSummary(quota: Record<string, unknown> | null | undefined, now?: number): string;
 };
 const { relayQuotaFresh, relayCandidates, computeRelayWaitTarget, relayQuotaLabel } =
   await import(new URL("../../../../plugins/accounts-src/src/model/quota.js", import.meta.url).href) as {
@@ -28,7 +28,7 @@ test("account quota summaries keep missing and failed values unknown and surface
   assert.equal(formatQuotaSummary({ status: "unknown", error: "network_error" }), "5小时：未知（network_error）");
   assert.equal(formatQuotaSummary({ status: "auth_rejected" }), "令牌已失效，需要重新登录");
   assert.match(formatQuotaSummary({ status: "ok", limit5hUsed: 24.6, limit7dUsed: 71.2 }), /5小时 剩余 75%[\s\S]*每周 剩余 29%/);
-  assert.equal(formatQuotaSummary({ status: "ok", limit5hUsed: 0 }), "5小时 剩余 100%（已用 0%）");
+  assert.equal(formatQuotaSummary({ status: "ok", limit5hUsed: 0 }), "上次读数（缺少读取时间） · 5小时 剩余 100%（已用 0%）");
 
   const newPlanSummary = formatQuotaSummary({
     status: "ok",
@@ -67,7 +67,7 @@ test("absent and inapplicable weekly limits neither block nor appear on 5h + mon
   ]) {
     const quota = state.accounts[0]!.quota;
     assert.equal(relayQuotaFresh(quota, quotaNow), true);
-    assert.equal(formatQuotaSummary(quota), "5小时 剩余 80%（已用 20%） · 月额度 剩余 40%（已用 60%）");
+    assert.equal(formatQuotaSummary(quota, quotaNow), "5小时 剩余 80%（已用 20%） · 月额度 剩余 40%（已用 60%）");
     for (const relay of [undefined, { candidates: [{ accountId: "target" }] }]) {
       const [candidate] = relayCandidates({ ...state, relay }, quotaNow);
       assert.ok(candidate);
@@ -80,7 +80,7 @@ test("absent and inapplicable weekly limits neither block nor appear on 5h + mon
 
 test("old OAuth keys preserve monthly total, Code subset and pressure without adding them together", () => {
   const state = relayState({ limit5h: fiveHours, monthTotal, monthCode: { status: "known", remainingPercent: 10 } });
-  assert.equal(formatQuotaSummary(state.accounts[0]!.quota),
+  assert.equal(formatQuotaSummary(state.accounts[0]!.quota, quotaNow),
     "5小时 剩余 80%（已用 20%） · 月总 剩余 40%（已用 60%） · 月Code 剩余 10%（已用 90%）");
   const [candidate] = relayCandidates(state, quotaNow);
   assert.ok(candidate);
@@ -88,7 +88,7 @@ test("old OAuth keys preserve monthly total, Code subset and pressure without ad
   assert.equal(candidate.longTermPressureBucket, 3);
   assert.equal(relayQuotaLabel(candidate), "5 小时剩余 80% · 月总剩余 40% · 月Code剩余 10%");
   const only5h = relayState({ limit5h: fiveHours });
-  assert.equal(formatQuotaSummary(only5h.accounts[0]!.quota), "5小时 剩余 80%（已用 20%）");
+  assert.equal(formatQuotaSummary(only5h.accounts[0]!.quota, quotaNow), "5小时 剩余 80%（已用 20%）");
   assert.equal(relayCandidates(only5h, quotaNow).length, 1);
 });
 
@@ -117,7 +117,7 @@ test("a mixed snapshot cannot hide an expired or exhausted OAuth month behind a 
   const exhausted = { ...monthTotal, usedRatio: 1 };
   for (const windows of [{ ...canonical, monthTotal: exhausted }, { monthTotal: exhausted, ...canonical }]) {
     const state = relayState(windows, { limitMonthTotal: monthTotal });
-    assert.equal(formatQuotaSummary(state.accounts[0]!.quota), "5小时 剩余 80%（已用 20%） · 月额度 剩余 0%（已用 100%）");
+    assert.equal(formatQuotaSummary(state.accounts[0]!.quota, quotaNow), "上次读数（窗口读数冲突，已按更紧值显示） · 5小时 剩余 80%（已用 20%） · 月额度 剩余 0%（已用 100%）");
     assert.deepEqual(relayCandidates(state, quotaNow), []);
     assert.equal(computeRelayWaitTarget(state, quotaNow).waitUntil, resetMonth);
   }
@@ -359,9 +359,9 @@ test("multi-window quota model handles 7d not_applicable, monthly exhaustion fai
 test("the active accounts plugin keeps busy-session force and queued switch choices", () => {
   const source = readFileSync("../plugins/accounts-src/src/ui/common.js", "utf8");
   assert.equal(source.includes("已拒绝立即切换"), false, "copy should warn instead of hard-refusing");
-  assert.ok(source.includes("个会话仍在运行中"));
+  assert.ok(source.includes("个会话正在运行"));
   assert.ok(source.includes("仍然立即切换"));
-  assert.ok(source.includes("排队等待空闲后切号"));
+  assert.ok(source.includes("空闲后自动切换"));
   const controller = readFileSync("../plugins/accounts-src/src/state/quick-switch.js", "utf8");
   assert.match(controller, /if \(force\) payload\.force = true;\s*else if \(waitUntilIdle\) payload\.waitUntilIdle = true;/);
   const active = readFileSync("../plugins/accounts/renderer.js", "utf8");
@@ -431,12 +431,12 @@ test("the trusted settings vault auto-unlock and two-step reset stay available w
   const exports = {} as {
     CredentialVaultSection: React.ComponentType<{ host: object; initialStatus?: Record<string, unknown> | null }>;
   };
-  new Function("exports", "React", "useCallback", "useEffect", "useState", "features", "resetAccountVault", "errorText", outputText)(
+  new Function("exports", "React", "useCallback", "useEffect", "useState", "useRef", "features", "resetAccountVault", "errorText", outputText)(
     exports,
     React,
     React.useCallback,
     React.useEffect,
-    React.useState,
+    React.useState, React.useRef,
     { vault: async () => ({}), unlock: async () => ({}) },
     async () => ({}),
     (error: unknown) => String(error),
@@ -446,13 +446,13 @@ test("the trusted settings vault auto-unlock and two-step reset stay available w
     initialStatus,
   }));
   const unlocked = render({ unlocked: true, osKeychain: true, osKeychainAvailable: true, osKeychainBackend: "MACOS_KEYCHAIN", legacyPasswordVault: false });
-  assert.ok(unlocked.includes("已通过系统钥匙串自动解锁（macOS 钥匙串）"));
+  assert.ok(unlocked.includes("macOS 钥匙串自动保管，无需额外密码"));
   assert.equal(unlocked.includes("data-ekd-vault-password"), false);
   assert.equal(unlocked.includes("data-ekd-vault-reset"), false);
   const legacy = render({ unlocked: false, osKeychain: false, osKeychainAvailable: true, legacyPasswordVault: true });
   assert.ok(legacy.includes("忘记密码，重置凭据库"));
   const reset = readFileSync("src/components/SettingsSurface.tsx", "utf8");
-  assert.ok(reset.includes("不会退出当前官方 Kimi 登录"));
+  assert.ok(reset.includes("不会让你退出当前官方 Kimi 账号"));
   assert.ok(reset.includes("确认重置凭据库"));
   assert.ok(reset.includes("resetAccountVault(host)"));
   assert.ok(legacy.includes('data-ekd-vault-unlock="true"'));
@@ -640,4 +640,21 @@ test("Stage 3 re-review Medium #5: accounts plugin mounts account-menu switcher 
     if (prevKeyboardEvent === undefined) delete (globalThis as { KeyboardEvent?: unknown }).KeyboardEvent;
     else (globalThis as { KeyboardEvent?: unknown }).KeyboardEvent = prevKeyboardEvent;
   }
+});
+
+
+test("relay rejects future evidence even after core admission and marks stale readings", () => {
+  const future = new Date(quotaNow + 3600_000).toISOString();
+  const quota = relayState({ limit_5h: fiveHours }).accounts[0]!.quota;
+  for (const invalid of [
+    { ...quota, checkedAt: future },
+    { ...quota, windows: { limit_5h: { ...fiveHours, observedAt: future } } },
+    { ...quota, wallet: { status: "disabled", observedAt: future } },
+    { ...quota, windows: { limit_5h: { ...fiveHours, remainingPercent: 5 } } },
+  ]) {
+    for (const coreAdmitted of [false, true]) assert.equal(relayQuotaFresh(invalid, quotaNow, { coreAdmitted }), false);
+  }
+  assert.match(formatQuotaSummary({ ...quota, checkedAt: future }, quotaNow), /上次读数.*未来/);
+  assert.match(formatQuotaSummary(quota, quotaNow + 61_000), /上次读数.*过期.*剩余 80%/);
+  assert.match(formatQuotaSummary(quota, Date.parse(reset5h)), /已过重置时间/);
 });

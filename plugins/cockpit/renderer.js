@@ -842,7 +842,11 @@ function createRefreshQueue(refresh, isPaused) {
         if (!queued) return;
         const next = queued;
         queued = null;
-        request(next).then(next.resolve, next.reject);
+        try {
+          request(next).then(next.resolve, next.reject);
+        } catch (cause) {
+          next.reject(cause);
+        }
       });
       return inFlight;
     }
@@ -1482,7 +1486,7 @@ function styleRegistry(attribute, value, css) {
 }
 
 // plugins/cockpit-src/src/styles/cockpit.css
-var cockpit_default = '.ekdp-ck-root, .ekdp-ck-float { color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: 13px; line-height: 1.45; box-sizing: border-box; color-scheme: light; }\n.ekdp-ck-root *, .ekdp-ck-float * { box-sizing: border-box; }\n.ekdp-ck-root[data-ekdp-scheme="light"], .ekdp-ck-root[data-color-scheme="light"],\n.ekdp-ck-float[data-ekdp-scheme="light"], .ekdp-ck-float[data-color-scheme="light"] {\n  color-scheme: light;\n  --ekdp-bg: var(--color-bg, #ffffff);\n  --ekdp-bg-secondary: var(--color-bg-secondary, var(--panel, #f5f5f5));\n  --ekdp-surface: var(--color-surface, #ffffff);\n  --ekdp-surface-elevated: var(--color-surface-elevated, #ffffff);\n  --ekdp-text: var(--color-text, rgba(0, 0, 0, 0.9));\n  --ekdp-text-secondary: var(--color-text-secondary, #626262);\n  --ekdp-text-muted: var(--color-text-muted, #686868);\n  --ekdp-line: var(--color-line, rgba(0, 0, 0, 0.12));\n  --ekdp-border: var(--color-border, var(--color-line, rgba(0, 0, 0, 0.16)));\n  --ekdp-hover: var(--color-hover, rgba(0, 0, 0, 0.05));\n  --ekdp-active: var(--color-active, rgba(0, 0, 0, 0.09));\n  --ekdp-accent: var(--color-accent, var(--blue, #1783ff));\n  --ekdp-success: var(--color-success, #27865a);\n  --ekdp-warning: var(--color-warning, #b4761f);\n  --ekdp-danger: var(--color-danger, #c64b52);\n  --ekdp-shadow-sm: var(--shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.06));\n  --ekdp-shadow-md: var(--shadow-md, 0 8px 24px rgba(0, 0, 0, 0.12));\n}\n.ekdp-ck-root[data-ekdp-scheme="dark"], .ekdp-ck-root[data-color-scheme="dark"],\n.ekdp-ck-float[data-ekdp-scheme="dark"], .ekdp-ck-float[data-color-scheme="dark"] {\n  color-scheme: dark;\n  --ekdp-bg: var(--color-bg, #121212);\n  --ekdp-bg-secondary: var(--color-bg-secondary, var(--panel2, #1a1a1a));\n  --ekdp-surface: var(--color-surface, var(--panel, #1b1b1b));\n  --ekdp-surface-elevated: var(--color-surface-elevated, #242424);\n  --ekdp-text: var(--color-text, rgba(255, 255, 255, 0.88));\n  --ekdp-text-secondary: var(--color-text-secondary, #b4b4b4);\n  --ekdp-text-muted: var(--color-text-muted, #8f8f8f);\n  --ekdp-line: var(--color-line, rgba(255, 255, 255, 0.12));\n  --ekdp-border: var(--color-border, var(--color-line, rgba(255, 255, 255, 0.16)));\n  --ekdp-hover: var(--color-hover, rgba(255, 255, 255, 0.06));\n  --ekdp-active: var(--color-active, rgba(255, 255, 255, 0.11));\n  --ekdp-accent: var(--color-accent, var(--blue, #1a88ff));\n  --ekdp-success: var(--color-success, #67ca8c);\n  --ekdp-warning: var(--color-warning, #e3b654);\n  --ekdp-danger: var(--color-danger, #ff8a8c);\n  --ekdp-shadow-sm: var(--shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.28));\n  --ekdp-shadow-md: var(--shadow-md, 0 12px 32px rgba(0, 0, 0, 0.45));\n}\n.ekdp-ck-root { container-type: inline-size; display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; width: 100%; background: var(--ekdp-bg); overflow: hidden; }\n.ekdp-ck-inner { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; min-width: 0; width: 100%; max-width: 1040px; margin: 0 auto; }\n.ekdp-ck-root.is-compact .ekdp-ck-inner { max-width: none; }\n.ekdp-ck-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg); flex-shrink: 0; flex-wrap: wrap; }\n.ekdp-ck-root.is-compact .ekdp-ck-head { padding: 10px 12px; }\n.ekdp-ck-head-left { display: flex; align-items: center; gap: 8px; min-width: 0; }\n.ekdp-ck-title-icon { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: var(--ekdp-radius-sm); background: color-mix(in srgb, var(--ekdp-accent) 12%, transparent); color: var(--ekdp-accent); flex-shrink: 0; }\n.ekdp-ck-title-wrap { display: flex; flex-direction: column; min-width: 0; }\n.ekdp-ck-title-row { display: flex; align-items: center; gap: 8px; min-width: 0; }\n.ekdp-ck-title { color: var(--ekdp-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.ekdp-ck-subtitle { margin: 0; font-size: 11.5px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.ekdp-ck-head-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n.ekdp-ck-btn { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 28px; padding: 0 10px; border-radius: var(--ekdp-radius-sm, 6px); border: 1px solid var(--ekdp-border); background: var(--ekdp-surface); color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap; flex-shrink: 0; cursor: pointer; transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease, opacity 0.12s ease; }\n.ekdp-ck-btn:hover:not(:disabled) { background: var(--ekdp-hover); border-color: color-mix(in srgb, var(--ekdp-text) 22%, transparent); }\n.ekdp-ck-btn:active:not(:disabled) { background: var(--ekdp-active); }\n.ekdp-ck-btn:disabled { opacity: 0.52; cursor: not-allowed; }\n.ekdp-ck-btn.is-xs { min-height: 24px; height: 24px; padding: 0 8px; font-size: 11.5px; border-radius: var(--ekdp-radius-sm, 6px); }\n.ekdp-ck-btn:focus-visible, .ekdp-ck-pill-btn:focus-visible, .ekdp-ck-icon-btn:focus-visible, .ekdp-ck-link-btn:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }\n.ekdp-ck-btn.is-primary { border-color: transparent; background: var(--ekdp-accent); color: #ffffff; }\n.ekdp-ck-btn.is-primary:hover:not(:disabled) { border-color: transparent; background: color-mix(in srgb, var(--ekdp-accent) 88%, #000000); color: #ffffff; }\n.ekdp-ck-btn.is-approve { border-color: transparent; background: var(--ekdp-success); color: #ffffff; }\n[data-ekdp-scheme="dark"] .ekdp-ck-btn.is-approve,\n[data-color-scheme="dark"] .ekdp-ck-btn.is-approve { background: #218358; color: #ffffff; }\n[data-ekdp-scheme="dark"] .ekdp-ck-btn.is-approve:hover:not(:disabled),\n[data-color-scheme="dark"] .ekdp-ck-btn.is-approve:hover:not(:disabled) { background: #269464; }\n.ekdp-ck-btn.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 42%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 10%, transparent); color: var(--ekdp-danger); }\n.ekdp-ck-btn.is-danger:hover:not(:disabled) { border-color: color-mix(in srgb, var(--ekdp-danger) 56%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 18%, transparent); }\n.ekdp-ck-btn.is-danger-solid { border-color: transparent; background: var(--ekdp-danger); color: #ffffff; }\n.ekdp-ck-btn.is-danger-solid:hover:not(:disabled) { border-color: transparent; background: color-mix(in srgb, var(--ekdp-danger) 88%, #000000); }\n.ekdp-ck-btn.is-ghost { border-color: transparent; background: transparent; color: var(--ekdp-text-secondary); }\n.ekdp-ck-btn.is-ghost:hover:not(:disabled) { border-color: transparent; background: var(--ekdp-hover); color: var(--ekdp-text); }\n.ekdp-ck-btn.is-active { border-color: color-mix(in srgb, var(--ekdp-accent) 48%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 12%, transparent); color: var(--ekdp-accent); }\n.ekdp-ck-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; flex-shrink: 0; }\n.ekdp-ck-link-btn { border: 0; padding: 0; background: transparent; color: var(--ekdp-accent); font-family: var(--ekdp-font-ui); font-size: 11.5px; cursor: pointer; text-decoration: none; white-space: nowrap; flex-shrink: 0; }\n.ekdp-ck-link-btn:hover { text-decoration: underline; }\n.ekdp-ck-triage { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 12px 16px 8px; flex-shrink: 0; }\n.ekdp-ck-root.is-compact .ekdp-ck-triage { padding: 10px 12px 6px; gap: 6px; }\n.ekdp-ck-pill-btn { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 11px; border-radius: var(--ekdp-radius-md); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text); font-family: var(--ekdp-font-ui); cursor: pointer; text-align: left; transition: border-color 0.12s ease, background-color 0.12s ease; }\n.ekdp-ck-pill-btn:hover { background: var(--ekdp-hover); }\n.ekdp-ck-pill-btn[aria-pressed="true"] { border-color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 9%, var(--ekdp-surface)); }\n.ekdp-ck-pill-btn.tone-warning.has-items { border-color: color-mix(in srgb, var(--ekdp-warning) 52%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 10%, var(--ekdp-surface)); }\n.ekdp-ck-pill-btn.tone-danger.has-items { border-color: color-mix(in srgb, var(--ekdp-danger) 50%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 9%, var(--ekdp-surface)); }\n.ekdp-ck-pill-btn.tone-accent.has-items { border-color: color-mix(in srgb, var(--ekdp-accent) 44%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 8%, var(--ekdp-surface)); }\n.ekdp-ck-pill-label { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; color: var(--ekdp-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.ekdp-ck-pill-count { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1; color: var(--ekdp-text); }\n.ekdp-ck-pill-btn.tone-warning.has-items .ekdp-ck-pill-count { color: var(--ekdp-warning); }\n.ekdp-ck-pill-btn.tone-danger.has-items .ekdp-ck-pill-count { color: var(--ekdp-danger); }\n.ekdp-ck-pill-btn.tone-accent.has-items .ekdp-ck-pill-count { color: var(--ekdp-accent); }\n.ekdp-ck-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ekdp-text-muted); flex-shrink: 0; }\n.ekdp-ck-dot.is-warning { background: var(--ekdp-warning); }\n.ekdp-ck-dot.is-danger { background: var(--ekdp-danger); }\n.ekdp-ck-dot.is-accent { background: var(--ekdp-accent); }\n.ekdp-ck-dot.is-success { background: var(--ekdp-success); }\n.ekdp-ck-dot.is-live { animation: ekdp-ck-pulse 1.8s ease-in-out infinite; }\n@keyframes ekdp-ck-pulse {\n  0%, 100% { opacity: 1; }\n  50% { opacity: 0.35; }\n}\n.ekdp-ck-banners { display: flex; flex-direction: column; gap: 6px; padding: 0 16px 8px; flex-shrink: 0; }\n.ekdp-ck-banners:empty { display: none; }\n.ekdp-ck-root.is-compact .ekdp-ck-banners { padding: 0 12px 6px; }\n.ekdp-ck-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 10px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); font-size: 12px; }\n.ekdp-ck-banner.is-warning { border-color: color-mix(in srgb, var(--ekdp-warning) 44%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 10%, var(--ekdp-surface)); color: var(--ekdp-warning); }\n.ekdp-ck-banner.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 44%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 10%, var(--ekdp-surface)); color: var(--ekdp-danger); }\n.ekdp-ck-banner.is-success { border-color: color-mix(in srgb, var(--ekdp-success) 42%, transparent); background: color-mix(in srgb, var(--ekdp-success) 10%, var(--ekdp-surface)); color: var(--ekdp-success); }\n.ekdp-ck-banner-text { min-width: 0; word-break: break-word; }\n.ekdp-ck-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 4px 16px 16px; display: flex; flex-direction: column; gap: 16px; }\n.ekdp-ck-root.is-compact .ekdp-ck-body { padding: 4px 12px 12px; gap: 12px; }\n.ekdp-ck-section { display: flex; flex-direction: column; gap: 8px; }\n.ekdp-ck-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n.ekdp-ck-section-title { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 12px; font-weight: 600; color: var(--ekdp-text-secondary); letter-spacing: 0.01em; }\n.ekdp-ck-section-count { font-variant-numeric: tabular-nums; font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 999px; background: var(--ekdp-bg-secondary); border: 1px solid var(--ekdp-line); color: var(--ekdp-text-secondary); }\n.ekdp-ck-list { display: flex; flex-direction: column; gap: 8px; }\n.ekdp-ck-card { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; min-width: 0; }\n.ekdp-ck-card.is-approval { border-left-width: 3px; border-left-color: var(--ekdp-warning); background: color-mix(in srgb, var(--ekdp-warning) 3%, var(--ekdp-surface)); }\n.ekdp-ck-card.is-stalled { border-left-width: 3px; border-left-color: var(--ekdp-danger); background: color-mix(in srgb, var(--ekdp-danger) 3%, var(--ekdp-surface)); }\n.ekdp-ck-card.is-running { border-left-width: 3px; border-left-color: var(--ekdp-accent); }\n.ekdp-ck-card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; min-width: 0; }\n.ekdp-ck-card-ident { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; flex: 1 1 auto; }\n.ekdp-ck-session-title { font-size: 13px; font-weight: 600; color: var(--ekdp-text); background: transparent; border: 0; padding: 0; text-align: left; cursor: pointer; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ekdp-ck-session-title:hover { color: var(--ekdp-accent); text-decoration: underline; }\n.ekdp-ck-badge { gap: 4px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); max-width: 100%; overflow: hidden; text-overflow: ellipsis; }\n.ekdp-ck-badge.is-mono { font-family: var(--ekdp-font-mono); }\n.ekdp-ck-badge.is-tabular { font-variant-numeric: tabular-nums; }\n.ekdp-ck-badge.is-warning { border-color: color-mix(in srgb, var(--ekdp-warning) 44%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 12%, transparent); color: var(--ekdp-warning); }\n.ekdp-ck-badge.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 44%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 12%, transparent); color: var(--ekdp-danger); }\n.ekdp-ck-badge.is-accent { border-color: color-mix(in srgb, var(--ekdp-accent) 44%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 12%, transparent); color: var(--ekdp-accent); }\n.ekdp-ck-badge.is-success { border-color: color-mix(in srgb, var(--ekdp-success) 44%, transparent); background: color-mix(in srgb, var(--ekdp-success) 12%, transparent); color: var(--ekdp-success); }\n.ekdp-ck-timer { font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ekdp-text-secondary); white-space: nowrap; flex-shrink: 0; }\n.ekdp-ck-card.is-approval .ekdp-ck-timer { color: var(--ekdp-warning); }\n.ekdp-ck-card.is-stalled .ekdp-ck-timer { color: var(--ekdp-danger); }\n.ekdp-ck-detail-box { display: flex; flex-direction: column; gap: 4px; padding: 7px 9px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); min-width: 0; }\n.ekdp-ck-tool-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n.ekdp-ck-summary { margin: 0; font-family: var(--ekdp-font-mono); font-size: 11.5px; line-height: 1.45; color: var(--ekdp-text); white-space: pre-wrap; word-break: break-word; max-height: 76px; overflow: hidden; }\n.ekdp-ck-summary.is-expanded { max-height: 280px; overflow-y: auto; }\n.ekdp-ck-reason { margin: 0; font-size: 12px; color: var(--ekdp-text-secondary); word-break: break-word; }\n.ekdp-ck-meta-strip { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n.ekdp-ck-context-wrap { display: inline-flex; align-items: center; gap: 6px; }\n.ekdp-ck-context-bar { width: 52px; height: 4px; border-radius: 999px; background: var(--ekdp-line); overflow: hidden; flex-shrink: 0; }\n.ekdp-ck-context-fill { height: 100%; border-radius: 999px; background: var(--ekdp-accent); }\n.ekdp-ck-context-fill.is-warn { background: var(--ekdp-warning); }\n.ekdp-ck-context-fill.is-high { background: var(--ekdp-danger); }\n.ekdp-ck-subtasks { display: flex; flex-direction: column; gap: 5px; padding-top: 2px; }\n.ekdp-ck-subtask-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 8px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); min-width: 0; }\n.ekdp-ck-subtask-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }\n.ekdp-ck-subtask-title { font-size: 11.5px; font-weight: 500; color: var(--ekdp-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ekdp-ck-subtask-meta { font-size: 11px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; }\n.ekdp-ck-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n.ekdp-ck-card-error { margin: 0; font-size: 11.5px; color: var(--ekdp-danger); word-break: break-word; }\n.ekdp-ck-state { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 28px 18px; border-radius: var(--ekdp-radius-md); border: 1px dashed var(--ekdp-border); background: var(--ekdp-bg-secondary); text-align: center; }\n.ekdp-ck-state-title { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--ekdp-text); }\n.ekdp-ck-state-desc { margin: 0; font-size: 12px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; max-width: 420px; }\n.ekdp-ck-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 16px; border-top: 1px solid var(--ekdp-line); background: var(--ekdp-bg); color: var(--ekdp-text-muted); font-size: 11.5px; font-variant-numeric: tabular-nums; flex-shrink: 0; flex-wrap: wrap; }\n.ekdp-ck-root.is-compact .ekdp-ck-foot { padding: 7px 12px; }\n.ekdp-ck-root.is-hud { container-type: inline-size; display: flex; flex-direction: column; background: var(--ekdp-surface); height: 100%; min-height: 0; overflow: hidden; border: 1px solid var(--ekdp-border); }\n.ekdp-ck-root.is-hud.is-collapsed { justify-content: center; align-items: stretch; -webkit-app-region: drag; }\n.ekdp-ck-root.is-hud.is-collapsed.is-collapsed-compact { padding: 0; background: var(--ekdp-bg-secondary); border-radius: 10px; }\n.ekdp-ck-root.is-hud.is-collapsed.is-collapsed-centered { padding: 8px; background: var(--ekdp-bg-secondary); }\n.ekdp-ck-hud-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; height: 40px; min-height: 38px; padding: 0 8px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); -webkit-app-region: drag; user-select: none; flex-shrink: 0; min-width: 0; flex-wrap: nowrap; }\n.ekdp-ck-root.is-hud.is-collapsed.is-collapsed-compact .ekdp-ck-hud-bar { height: 100%; border-bottom: 0; background: transparent; }\n.ekdp-ck-root.is-hud.is-collapsed.is-collapsed-centered .ekdp-ck-hud-bar { height: 40px; border: 1px solid var(--ekdp-border); border-radius: 10px; background: var(--ekdp-surface-elevated); box-shadow: var(--ekdp-shadow-sm); }\n.ekdp-ck-hud-left { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; min-width: 0; }\n.ekdp-ck-hud-calm-tag { font-size: 11px; font-weight: 500; color: var(--ekdp-text-muted); white-space: nowrap; flex-shrink: 0; }\n.ekdp-ck-hud-calm-tag.is-danger { color: var(--ekdp-danger); }\n.ekdp-ck-hud-grip { flex: 1 1 16px; min-width: 16px; height: 100%; -webkit-app-region: drag; }\n.ekdp-ck-hud-nodrag { -webkit-app-region: no-drag; }\n.ekdp-ck-hud-pills { display: flex; align-items: center; gap: 4px; -webkit-app-region: no-drag; flex: 0 1 auto; min-width: 0; flex-wrap: nowrap; overflow: hidden; }\n.ekdp-ck-hud-pill { display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 24px; padding: 0 7px; border-radius: 999px; border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-ui); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; flex-shrink: 0; cursor: pointer; -webkit-app-region: no-drag; transition: border-color 0.12s ease, background-color 0.12s ease, box-shadow 0.12s ease, color 0.12s ease; }\n.ekdp-ck-hud-pill.is-calm { background: transparent; color: var(--ekdp-text-muted); border-color: color-mix(in srgb, var(--ekdp-line) 80%, transparent); font-weight: 500; }\n.ekdp-ck-hud-pill:hover { background: var(--ekdp-hover); color: var(--ekdp-text); }\n.ekdp-ck-hud-pill.is-warning { border-color: color-mix(in srgb, var(--ekdp-warning) 52%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 14%, var(--ekdp-surface)); color: var(--ekdp-warning); }\n.ekdp-ck-hud-pill.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 50%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 14%, var(--ekdp-surface)); color: var(--ekdp-danger); }\n.ekdp-ck-hud-pill.is-accent { border-color: color-mix(in srgb, var(--ekdp-accent) 46%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 12%, var(--ekdp-surface)); color: var(--ekdp-accent); }\n.ekdp-ck-hud-pill.is-selected { border-color: var(--ekdp-accent); box-shadow: 0 0 0 1px var(--ekdp-accent); color: var(--ekdp-accent); }\n.ekdp-ck-hud-pill.is-warning.is-selected { border-color: var(--ekdp-warning); box-shadow: 0 0 0 1px var(--ekdp-warning); color: var(--ekdp-warning); }\n.ekdp-ck-hud-pill.is-danger.is-selected { border-color: var(--ekdp-danger); box-shadow: 0 0 0 1px var(--ekdp-danger); color: var(--ekdp-danger); }\n.ekdp-ck-hud-pill.is-accent.is-selected { border-color: var(--ekdp-accent); box-shadow: 0 0 0 1px var(--ekdp-accent); color: var(--ekdp-accent); }\n.ekdp-ck-hud-controls { display: flex; align-items: center; gap: 2px; -webkit-app-region: no-drag; flex: 0 0 auto; flex-shrink: 0; flex-wrap: nowrap; }\n.ekdp-ck-hud-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border-radius: 6px; border: 1px solid transparent; background: transparent; color: var(--ekdp-text-secondary); cursor: pointer; flex-shrink: 0; -webkit-app-region: no-drag; transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease; }\n.ekdp-ck-hud-icon-btn:hover:not(:disabled) { background: var(--ekdp-hover); color: var(--ekdp-text); }\n.ekdp-ck-hud-icon-btn:disabled { opacity: 0.45; cursor: default; }\n.ekdp-ck-hud-pin.is-pinned { color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 14%, transparent); border-color: color-mix(in srgb, var(--ekdp-accent) 40%, transparent); }\n.ekdp-ck-hud-icon-btn:focus-visible, .ekdp-ck-hud-pill:focus-visible, .ekdp-ck-hud-empty-filter:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }\n.ekdp-ck-hud-body { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; scroll-behavior: smooth; -webkit-app-region: no-drag; scrollbar-width: thin; scrollbar-color: var(--ekdp-border) transparent; transition: opacity 120ms ease, transform 120ms ease; }\n.ekdp-ck-hud-body.is-entering { opacity: 0.92; transform: translateY(-2px); }\n.ekdp-ck-hud-batch-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 3px 6px; border-radius: 6px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); font-size: 11px; color: var(--ekdp-text-secondary); flex-shrink: 0; }\n.ekdp-ck-hud-btn-nodrag { -webkit-app-region: no-drag; }\n.ekdp-ck-hud-body::-webkit-scrollbar { width: 5px; height: 5px; }\n.ekdp-ck-hud-body::-webkit-scrollbar-track { background: transparent; }\n.ekdp-ck-hud-body::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--ekdp-text-muted) 42%, transparent); border-radius: 999px; }\n.ekdp-ck-hud-body::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--ekdp-text-muted) 68%, transparent); }\n.ekdp-ck-hud-content { display: flex; flex-direction: column; justify-content: flex-start; gap: 6px; padding: 6px 8px; flex-shrink: 0; min-width: 0; }\n.ekdp-ck-hud-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; min-height: 48px; padding: 6px 9px; border-radius: 8px; border: 1px solid var(--ekdp-line); border-left-width: 3px; background: var(--ekdp-bg-secondary); cursor: pointer; transition: background-color 0.12s ease, border-color 0.12s ease; flex-shrink: 0; }\n.ekdp-ck-hud-item:hover { background: var(--ekdp-hover); }\n.ekdp-ck-hud-item.is-approval { border-left-color: var(--ekdp-warning); background: color-mix(in srgb, var(--ekdp-warning) 5%, var(--ekdp-surface)); }\n.ekdp-ck-hud-item.is-approval:hover { background: color-mix(in srgb, var(--ekdp-warning) 10%, var(--ekdp-surface)); }\n.ekdp-ck-hud-item.is-stalled { border-left-color: var(--ekdp-danger); background: color-mix(in srgb, var(--ekdp-danger) 5%, var(--ekdp-surface)); }\n.ekdp-ck-hud-item.is-stalled:hover { background: color-mix(in srgb, var(--ekdp-danger) 10%, var(--ekdp-surface)); }\n.ekdp-ck-hud-item.is-running { border-left-color: var(--ekdp-accent); }\n.ekdp-ck-hud-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }\n.ekdp-ck-hud-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }\n.ekdp-ck-hud-title-line { display: flex; align-items: center; gap: 5px; min-width: 0; flex-wrap: nowrap; }\n.ekdp-ck-hud-item.is-running .ekdp-ck-hud-title-line:has(.ekdp-ck-badge + .ekdp-ck-badge) { flex-wrap: wrap; row-gap: 2px; }\n.ekdp-ck-hud-item.is-running .ekdp-ck-badge + .ekdp-ck-badge + .ekdp-ck-hud-session { flex: 1 1 6em; }\n.ekdp-ck-hud-title-line > .ekdp-ck-badge { flex-shrink: 0; white-space: nowrap; }\n.ekdp-ck-hud-session { font-size: 12px; font-weight: 600; color: var(--ekdp-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 0 1 auto; }\n.ekdp-ck-hud-snippet { font-family: var(--ekdp-font-mono); font-size: 11px; color: var(--ekdp-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ekdp-ck-hud-snippet.is-error { font-family: var(--ekdp-font-ui); color: var(--ekdp-danger); }\n.ekdp-ck-hud-btns { display: flex; align-items: center; gap: 4px; flex-shrink: 0; flex-wrap: nowrap; }\n.ekdp-ck-hud-calm { font-size: 12px; color: var(--ekdp-text-muted); display: flex; align-items: center; gap: 6px; padding: 6px 4px; min-height: 28px; }\n.ekdp-ck-hud-empty-filter { display: flex; align-items: center; justify-content: center; width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px dashed var(--ekdp-line); background: transparent; color: var(--ekdp-text-muted); font-family: var(--ekdp-font-ui); font-size: 11.5px; cursor: pointer; transition: background-color 0.12s ease, color 0.12s ease; }\n.ekdp-ck-hud-empty-filter:hover { background: var(--ekdp-hover); color: var(--ekdp-accent); }\n.ekdp-ck-hud-notice { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 4px 8px; border-radius: 6px; border: 1px solid color-mix(in srgb, var(--ekdp-accent) 32%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 8%, var(--ekdp-surface)); color: var(--ekdp-text-secondary); font-size: 11px; flex-shrink: 0; }\n.ekdp-ck-hud-notice > span { min-width: 0; overflow-wrap: anywhere; }\n.ekdp-ck-float { position: fixed; right: 16px; bottom: 16px; z-index: 9300; pointer-events: auto; max-width: min(440px, calc(100vw - 32px)); }\n.ekdp-ck-float-card { display: flex; flex-direction: column; border-radius: var(--ekdp-radius-lg); border: 1px solid var(--ekdp-border); background: var(--ekdp-surface-elevated); box-shadow: var(--ekdp-shadow-md); overflow: hidden; }\n.ekdp-ck-float-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 40px; padding: 6px 8px; background: var(--ekdp-bg-secondary); flex-wrap: nowrap; }\n.ekdp-ck-float-card.is-expanded .ekdp-ck-float-bar { border-bottom: 1px solid var(--ekdp-line); }\n.ekdp-ck-float-left { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; }\n.ekdp-ck-float-body { display: flex; flex-direction: column; gap: 6px; padding: 8px; background: var(--ekdp-surface); max-height: 280px; overflow-y: auto; scroll-behavior: smooth; }\n.ekdp-ck-float-mode-note { font-size: 11px; color: var(--ekdp-text-muted); display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n.ekdp-ck-filter-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-radius: var(--ekdp-radius-sm); border: 1px solid color-mix(in srgb, var(--ekdp-accent) 28%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-accent) 7%, var(--ekdp-surface)); font-size: 12px; color: var(--ekdp-text-secondary); }\n.ekdp-ck-recent-list { display: flex; flex-direction: column; gap: 6px; }\n.ekdp-ck-recent-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 11px; border-radius: var(--ekdp-radius-md); border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); cursor: pointer; text-align: left; width: 100%; font-family: var(--ekdp-font-ui); transition: background-color 0.12s ease, border-color 0.12s ease; }\n.ekdp-ck-recent-row:hover { background: var(--ekdp-hover); border-color: var(--ekdp-border); }\n.ekdp-ck-recent-row:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }\n.ekdp-ck-recent-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }\n.ekdp-ck-recent-title { font-size: 12.5px; font-weight: 600; color: var(--ekdp-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ekdp-ck-recent-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11.5px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; }\n.ekdp-ck-state-actions { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; margin-top: 4px; }\n/* Keep the close target fixed as counters grow. An expanded four-counter\n   row shares its width with two additional toolbar buttons. */\n.ekdp-ck-root.is-expanded .ekdp-ck-hud-bar:has([data-ekdp-hud-filter="suspected"]) { gap: 4px; }\n.ekdp-ck-root.is-expanded .ekdp-ck-hud-pills:has([data-ekdp-hud-filter="suspected"]) { gap: 2px; }\n.ekdp-ck-root.is-expanded .ekdp-ck-hud-pills:has([data-ekdp-hud-filter="suspected"]) .ekdp-ck-hud-pill { padding-inline: 3px; font-size: 10.5px; }\n@container (max-width: 360px) {\n  .ekdp-ck-hud-pill { padding: 0 6px; font-size: 10.5px; }\n}\n@container (max-width: 332px) {\n  .ekdp-ck-hud-bar { padding: 0 8px; gap: 4px; }\n  .ekdp-ck-hud-pills { gap: 3px; }\n  .ekdp-ck-hud-pill { padding: 0 5px; height: 22px; }\n  .ekdp-ck-hud-pills:has([data-ekdp-hud-filter="suspected"]) .ekdp-ck-hud-pill { padding-inline: 4px; }\n  .ekdp-ck-hud-controls { gap: 1px; }\n  .ekdp-ck-hud-open-secondary { display: none; }\n}\n@container (max-width: 440px) {\n  .ekdp-ck-triage { grid-template-columns: repeat(3, minmax(0, 1fr)); }\n  .ekdp-ck-pill-btn { padding: 7px 8px; flex-direction: column; align-items: flex-start; gap: 4px; }\n  .ekdp-ck-card-top { flex-direction: column; gap: 4px; }\n}\n@media (prefers-reduced-motion: reduce) {\n  .ekdp-ck-dot.is-live { animation: none; }\n  .ekdp-ck-hud-body, .ekdp-ck-float-body { scroll-behavior: auto; transition: none; }\n  .ekdp-ck-hud-body.is-entering { opacity: 1; transform: none; }\n  .ekdp-ck-btn, .ekdp-ck-pill-btn, .ekdp-ck-icon-btn, .ekdp-ck-hud-icon-btn, .ekdp-ck-hud-pill { transition: none; }\n}\n\n.ekdp-ck-subtitle { white-space: normal; max-width: 62ch; }\n.ekdp-ck-triage.has-concerns { grid-template-columns: repeat(4, minmax(0, 1fr)); }\n.ekdp-ck-card.is-suspected, .ekdp-ck-hud-item.is-suspected {\n  border-color: color-mix(in srgb, var(--ekdp-warning) 52%, var(--ekdp-line));\n  background: color-mix(in srgb, var(--ekdp-warning) 7%, var(--ekdp-surface));\n}\n.ekdp-ck-hud-item.is-suspected .ekdp-ck-timer { color: var(--ekdp-warning); }\n@container (max-width: 440px) {\n  .ekdp-ck-triage.has-concerns { grid-template-columns: repeat(2, minmax(0, 1fr)); }\n}\n';
+var cockpit_default = '.ekdp-ck-root, .ekdp-ck-float { color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: 13px; line-height: 1.45; box-sizing: border-box; color-scheme: light; }\n.ekdp-ck-root *, .ekdp-ck-float * { box-sizing: border-box; }\n.ekdp-ck-root[data-ekdp-scheme="light"], .ekdp-ck-root[data-color-scheme="light"],\n.ekdp-ck-float[data-ekdp-scheme="light"], .ekdp-ck-float[data-color-scheme="light"] {\n  color-scheme: light;\n  --ekdp-bg: var(--color-bg, #ffffff);\n  --ekdp-bg-secondary: var(--color-bg-secondary, var(--panel, #f5f5f5));\n  --ekdp-surface: var(--color-surface, #ffffff);\n  --ekdp-surface-elevated: var(--color-surface-elevated, #ffffff);\n  --ekdp-text: var(--color-text, rgba(0, 0, 0, 0.9));\n  --ekdp-text-secondary: var(--color-text-secondary, #626262);\n  --ekdp-text-muted: var(--color-text-muted, #686868);\n  --ekdp-line: var(--color-line, rgba(0, 0, 0, 0.12));\n  --ekdp-border: var(--color-border, var(--color-line, rgba(0, 0, 0, 0.16)));\n  --ekdp-hover: var(--color-hover, rgba(0, 0, 0, 0.05));\n  --ekdp-active: var(--color-active, rgba(0, 0, 0, 0.09));\n  --ekdp-accent: var(--color-accent, var(--blue, #1783ff));\n  --ekdp-success: var(--color-success, #27865a);\n  --ekdp-warning: var(--color-warning, #b4761f);\n  --ekdp-danger: var(--color-danger, #c64b52);\n  --ekdp-shadow-sm: var(--shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.06));\n  --ekdp-shadow-md: var(--shadow-md, 0 8px 24px rgba(0, 0, 0, 0.12));\n}\n.ekdp-ck-root[data-ekdp-scheme="dark"], .ekdp-ck-root[data-color-scheme="dark"],\n.ekdp-ck-float[data-ekdp-scheme="dark"], .ekdp-ck-float[data-color-scheme="dark"] {\n  color-scheme: dark;\n  --ekdp-bg: var(--color-bg, #121212);\n  --ekdp-bg-secondary: var(--color-bg-secondary, var(--panel2, #1a1a1a));\n  --ekdp-surface: var(--color-surface, var(--panel, #1b1b1b));\n  --ekdp-surface-elevated: var(--color-surface-elevated, #242424);\n  --ekdp-text: var(--color-text, rgba(255, 255, 255, 0.88));\n  --ekdp-text-secondary: var(--color-text-secondary, #b4b4b4);\n  --ekdp-text-muted: var(--color-text-muted, #8f8f8f);\n  --ekdp-line: var(--color-line, rgba(255, 255, 255, 0.12));\n  --ekdp-border: var(--color-border, var(--color-line, rgba(255, 255, 255, 0.16)));\n  --ekdp-hover: var(--color-hover, rgba(255, 255, 255, 0.06));\n  --ekdp-active: var(--color-active, rgba(255, 255, 255, 0.11));\n  --ekdp-accent: var(--color-accent, var(--blue, #1a88ff));\n  --ekdp-success: var(--color-success, #67ca8c);\n  --ekdp-warning: var(--color-warning, #e3b654);\n  --ekdp-danger: var(--color-danger, #ff8a8c);\n  --ekdp-shadow-sm: var(--shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.28));\n  --ekdp-shadow-md: var(--shadow-md, 0 12px 32px rgba(0, 0, 0, 0.45));\n}\n.ekdp-ck-root { container-type: inline-size; display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; width: 100%; background: var(--ekdp-bg); overflow: hidden; }\n.ekdp-ck-inner { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; min-width: 0; width: 100%; max-width: 1040px; margin: 0 auto; }\n.ekdp-ck-root.is-compact .ekdp-ck-inner { max-width: none; }\n.ekdp-ck-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg); flex-shrink: 0; flex-wrap: wrap; }\n.ekdp-ck-root.is-compact .ekdp-ck-head { padding: 10px 12px; }\n.ekdp-ck-head-left { display: flex; align-items: center; gap: 8px; min-width: 0; }\n.ekdp-ck-title-icon { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: var(--ekdp-radius-sm); background: color-mix(in srgb, var(--ekdp-accent) 12%, transparent); color: var(--ekdp-accent); flex-shrink: 0; }\n.ekdp-ck-title-wrap { display: flex; flex-direction: column; min-width: 0; }\n.ekdp-ck-title-row { display: flex; align-items: center; gap: 8px; min-width: 0; }\n.ekdp-ck-title { color: var(--ekdp-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.ekdp-ck-subtitle { margin: 0; font-size: 11.5px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.ekdp-ck-head-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n.ekdp-ck-btn { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 28px; padding: 0 10px; border-radius: var(--ekdp-radius-sm, 6px); border: 1px solid var(--ekdp-border); background: var(--ekdp-surface); color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap; flex-shrink: 0; cursor: pointer; transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease, opacity 0.12s ease; }\n.ekdp-ck-btn:hover:not(:disabled) { background: var(--ekdp-hover); border-color: color-mix(in srgb, var(--ekdp-text) 22%, transparent); }\n.ekdp-ck-btn:active:not(:disabled) { background: var(--ekdp-active); }\n.ekdp-ck-btn:disabled { opacity: 0.52; cursor: not-allowed; }\n.ekdp-ck-btn.is-xs { min-height: 24px; height: 24px; padding: 0 8px; font-size: 11.5px; border-radius: var(--ekdp-radius-sm, 6px); }\n.ekdp-ck-btn:focus-visible, .ekdp-ck-pill-btn:focus-visible, .ekdp-ck-icon-btn:focus-visible, .ekdp-ck-link-btn:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }\n.ekdp-ck-btn.is-primary { border-color: transparent; background: var(--ekdp-accent); color: #ffffff; }\n.ekdp-ck-btn.is-primary:hover:not(:disabled) { border-color: transparent; background: color-mix(in srgb, var(--ekdp-accent) 88%, #000000); color: #ffffff; }\n.ekdp-ck-btn.is-approve { border-color: transparent; background: var(--ekdp-success); color: #ffffff; }\n[data-ekdp-scheme="dark"] .ekdp-ck-btn.is-approve,\n[data-color-scheme="dark"] .ekdp-ck-btn.is-approve { background: #218358; color: #ffffff; }\n[data-ekdp-scheme="dark"] .ekdp-ck-btn.is-approve:hover:not(:disabled),\n[data-color-scheme="dark"] .ekdp-ck-btn.is-approve:hover:not(:disabled) { background: #269464; }\n.ekdp-ck-btn.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 42%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 10%, transparent); color: var(--ekdp-danger); }\n.ekdp-ck-btn.is-danger:hover:not(:disabled) { border-color: color-mix(in srgb, var(--ekdp-danger) 56%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 18%, transparent); }\n.ekdp-ck-btn.is-danger-solid { border-color: transparent; background: var(--ekdp-danger); color: #ffffff; }\n.ekdp-ck-btn.is-danger-solid:hover:not(:disabled) { border-color: transparent; background: color-mix(in srgb, var(--ekdp-danger) 88%, #000000); }\n.ekdp-ck-btn.is-ghost { border-color: transparent; background: transparent; color: var(--ekdp-text-secondary); }\n.ekdp-ck-btn.is-ghost:hover:not(:disabled) { border-color: transparent; background: var(--ekdp-hover); color: var(--ekdp-text); }\n.ekdp-ck-btn.is-active { border-color: color-mix(in srgb, var(--ekdp-accent) 48%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 12%, transparent); color: var(--ekdp-accent); }\n.ekdp-ck-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; flex-shrink: 0; }\n.ekdp-ck-link-btn { border: 0; padding: 0; background: transparent; color: var(--ekdp-accent); font-family: var(--ekdp-font-ui); font-size: 11.5px; cursor: pointer; text-decoration: none; white-space: nowrap; flex-shrink: 0; }\n.ekdp-ck-link-btn:hover { text-decoration: underline; }\n.ekdp-ck-triage { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 12px 16px 8px; flex-shrink: 0; }\n.ekdp-ck-root.is-compact .ekdp-ck-triage { padding: 10px 12px 6px; gap: 6px; }\n.ekdp-ck-pill-btn { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 11px; border-radius: var(--ekdp-radius-md); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text); font-family: var(--ekdp-font-ui); cursor: pointer; text-align: left; transition: border-color 0.12s ease, background-color 0.12s ease; }\n.ekdp-ck-pill-btn:hover { background: var(--ekdp-hover); }\n.ekdp-ck-pill-btn[aria-pressed="true"] { border-color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 9%, var(--ekdp-surface)); }\n.ekdp-ck-pill-btn.tone-warning.has-items { border-color: color-mix(in srgb, var(--ekdp-warning) 52%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 10%, var(--ekdp-surface)); }\n.ekdp-ck-pill-btn.tone-danger.has-items { border-color: color-mix(in srgb, var(--ekdp-danger) 50%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 9%, var(--ekdp-surface)); }\n.ekdp-ck-pill-btn.tone-accent.has-items { border-color: color-mix(in srgb, var(--ekdp-accent) 44%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 8%, var(--ekdp-surface)); }\n.ekdp-ck-pill-label { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; color: var(--ekdp-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.ekdp-ck-pill-count { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1; color: var(--ekdp-text); }\n.ekdp-ck-pill-btn.tone-warning.has-items .ekdp-ck-pill-count { color: var(--ekdp-warning); }\n.ekdp-ck-pill-btn.tone-danger.has-items .ekdp-ck-pill-count { color: var(--ekdp-danger); }\n.ekdp-ck-pill-btn.tone-accent.has-items .ekdp-ck-pill-count { color: var(--ekdp-accent); }\n.ekdp-ck-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ekdp-text-muted); flex-shrink: 0; }\n.ekdp-ck-dot.is-warning { background: var(--ekdp-warning); }\n.ekdp-ck-dot.is-danger { background: var(--ekdp-danger); }\n.ekdp-ck-dot.is-accent { background: var(--ekdp-accent); }\n.ekdp-ck-dot.is-success { background: var(--ekdp-success); }\n.ekdp-ck-dot.is-live { animation: ekdp-ck-pulse 1.8s ease-in-out infinite; }\n@keyframes ekdp-ck-pulse {\n  0%, 100% { opacity: 1; }\n  50% { opacity: 0.35; }\n}\n.ekdp-ck-banners { display: flex; flex-direction: column; gap: 6px; padding: 0 16px 8px; flex-shrink: 0; }\n.ekdp-ck-banners:empty { display: none; }\n.ekdp-ck-root.is-compact .ekdp-ck-banners { padding: 0 12px 6px; }\n.ekdp-ck-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 10px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); font-size: 12px; }\n.ekdp-ck-banner.is-warning { border-color: color-mix(in srgb, var(--ekdp-warning) 44%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 10%, var(--ekdp-surface)); color: var(--ekdp-warning); }\n.ekdp-ck-banner.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 44%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 10%, var(--ekdp-surface)); color: var(--ekdp-danger); }\n.ekdp-ck-banner.is-success { border-color: color-mix(in srgb, var(--ekdp-success) 42%, transparent); background: color-mix(in srgb, var(--ekdp-success) 10%, var(--ekdp-surface)); color: var(--ekdp-success); }\n.ekdp-ck-banner-text { min-width: 0; word-break: break-word; }\n.ekdp-ck-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 4px 16px 16px; display: flex; flex-direction: column; gap: 16px; }\n.ekdp-ck-root.is-compact .ekdp-ck-body { padding: 4px 12px 12px; gap: 12px; }\n.ekdp-ck-section { display: flex; flex-direction: column; gap: 8px; }\n.ekdp-ck-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n.ekdp-ck-section-title { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 12px; font-weight: 600; color: var(--ekdp-text-secondary); letter-spacing: 0.01em; }\n.ekdp-ck-section-count { font-variant-numeric: tabular-nums; font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 999px; background: var(--ekdp-bg-secondary); border: 1px solid var(--ekdp-line); color: var(--ekdp-text-secondary); }\n.ekdp-ck-list { display: flex; flex-direction: column; gap: 8px; }\n.ekdp-ck-card { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; min-width: 0; }\n.ekdp-ck-card.is-approval { border-left-width: 3px; border-left-color: var(--ekdp-warning); background: color-mix(in srgb, var(--ekdp-warning) 3%, var(--ekdp-surface)); }\n.ekdp-ck-card.is-stalled { border-left-width: 3px; border-left-color: var(--ekdp-danger); background: color-mix(in srgb, var(--ekdp-danger) 3%, var(--ekdp-surface)); }\n.ekdp-ck-card.is-running { border-left-width: 3px; border-left-color: var(--ekdp-accent); }\n.ekdp-ck-card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; min-width: 0; }\n.ekdp-ck-card-ident { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; flex: 1 1 auto; }\n.ekdp-ck-session-title { font-size: 13px; font-weight: 600; color: var(--ekdp-text); background: transparent; border: 0; padding: 0; text-align: left; cursor: pointer; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ekdp-ck-session-title:hover { color: var(--ekdp-accent); text-decoration: underline; }\n.ekdp-ck-badge { gap: 4px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); max-width: 100%; overflow: hidden; text-overflow: ellipsis; }\n.ekdp-ck-badge.is-mono { font-family: var(--ekdp-font-mono); }\n.ekdp-ck-badge.is-tabular { font-variant-numeric: tabular-nums; }\n.ekdp-ck-badge.is-warning { border-color: color-mix(in srgb, var(--ekdp-warning) 44%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 12%, transparent); color: var(--ekdp-warning); }\n.ekdp-ck-badge.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 44%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 12%, transparent); color: var(--ekdp-danger); }\n.ekdp-ck-badge.is-accent { border-color: color-mix(in srgb, var(--ekdp-accent) 44%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 12%, transparent); color: var(--ekdp-accent); }\n.ekdp-ck-badge.is-success { border-color: color-mix(in srgb, var(--ekdp-success) 44%, transparent); background: color-mix(in srgb, var(--ekdp-success) 12%, transparent); color: var(--ekdp-success); }\n.ekdp-ck-timer { font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ekdp-text-secondary); white-space: nowrap; flex-shrink: 0; }\n.ekdp-ck-card.is-approval .ekdp-ck-timer { color: var(--ekdp-warning); }\n.ekdp-ck-card.is-stalled .ekdp-ck-timer { color: var(--ekdp-danger); }\n.ekdp-ck-detail-box { display: flex; flex-direction: column; gap: 4px; padding: 7px 9px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); min-width: 0; }\n.ekdp-ck-tool-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n.ekdp-ck-summary { margin: 0; font-family: var(--ekdp-font-mono); font-size: 11.5px; line-height: 1.45; color: var(--ekdp-text); white-space: pre-wrap; word-break: break-word; max-height: 76px; overflow: hidden; }\n.ekdp-ck-summary.is-expanded { max-height: 280px; overflow-y: auto; }\n.ekdp-ck-reason { margin: 0; font-size: 12px; color: var(--ekdp-text-secondary); word-break: break-word; }\n.ekdp-ck-meta-strip { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n.ekdp-ck-context-wrap { display: inline-flex; align-items: center; gap: 6px; }\n.ekdp-ck-context-bar { width: 52px; height: 4px; border-radius: 999px; background: var(--ekdp-line); overflow: hidden; flex-shrink: 0; }\n.ekdp-ck-context-fill { height: 100%; border-radius: 999px; background: var(--ekdp-accent); }\n.ekdp-ck-context-fill.is-warn { background: var(--ekdp-warning); }\n.ekdp-ck-context-fill.is-high { background: var(--ekdp-danger); }\n.ekdp-ck-subtasks { display: flex; flex-direction: column; gap: 5px; padding-top: 2px; }\n.ekdp-ck-subtask-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 8px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); min-width: 0; }\n.ekdp-ck-subtask-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }\n.ekdp-ck-subtask-title { font-size: 11.5px; font-weight: 500; color: var(--ekdp-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ekdp-ck-subtask-meta { font-size: 11px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; }\n.ekdp-ck-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n.ekdp-ck-card-error { margin: 0; font-size: 11.5px; color: var(--ekdp-danger); word-break: break-word; }\n.ekdp-ck-state { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 28px 18px; border-radius: var(--ekdp-radius-md); border: 1px dashed var(--ekdp-border); background: var(--ekdp-bg-secondary); text-align: center; }\n.ekdp-ck-state-title { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--ekdp-text); }\n.ekdp-ck-state-desc { margin: 0; font-size: 12px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; max-width: 420px; }\n.ekdp-ck-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 16px; border-top: 1px solid var(--ekdp-line); background: var(--ekdp-bg); color: var(--ekdp-text-muted); font-size: 11.5px; font-variant-numeric: tabular-nums; flex-shrink: 0; flex-wrap: wrap; }\n.ekdp-ck-root.is-compact .ekdp-ck-foot { padding: 7px 12px; }\n.ekdp-ck-root.is-hud { container-type: inline-size; display: flex; flex-direction: column; background: var(--ekdp-surface); height: 100%; min-height: 0; overflow: hidden; border: 1px solid var(--ekdp-border); }\n.ekdp-ck-root.is-hud.is-collapsed { justify-content: center; align-items: stretch; -webkit-app-region: drag; }\n.ekdp-ck-root.is-hud.is-collapsed.is-collapsed-compact { padding: 0; background: var(--ekdp-bg-secondary); border-radius: 10px; }\n.ekdp-ck-root.is-hud.is-collapsed.is-collapsed-centered { padding: 8px; background: var(--ekdp-bg-secondary); }\n.ekdp-ck-hud-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; height: 40px; min-height: 38px; padding: 0 8px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); -webkit-app-region: drag; user-select: none; flex-shrink: 0; min-width: 0; flex-wrap: nowrap; }\n.ekdp-ck-root.is-hud.is-collapsed.is-collapsed-compact .ekdp-ck-hud-bar { height: 100%; border-bottom: 0; background: transparent; }\n.ekdp-ck-root.is-hud.is-collapsed.is-collapsed-centered .ekdp-ck-hud-bar { height: 40px; border: 1px solid var(--ekdp-border); border-radius: 10px; background: var(--ekdp-surface-elevated); box-shadow: var(--ekdp-shadow-sm); }\n.ekdp-ck-hud-left { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; min-width: 0; }\n.ekdp-ck-hud-calm-tag { font-size: 11px; font-weight: 500; color: var(--ekdp-text-muted); white-space: nowrap; flex-shrink: 0; }\n.ekdp-ck-hud-calm-tag.is-danger { color: var(--ekdp-danger); }\n.ekdp-ck-hud-grip { flex: 1 1 16px; min-width: 16px; height: 100%; -webkit-app-region: drag; }\n.ekdp-ck-hud-nodrag { -webkit-app-region: no-drag; }\n.ekdp-ck-hud-pills { display: flex; align-items: center; gap: 4px; -webkit-app-region: no-drag; flex: 0 1 auto; min-width: 0; flex-wrap: nowrap; overflow: hidden; }\n.ekdp-ck-hud-pill { display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 24px; padding: 0 7px; border-radius: 999px; border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-ui); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; flex-shrink: 0; cursor: pointer; -webkit-app-region: no-drag; transition: border-color 0.12s ease, background-color 0.12s ease, box-shadow 0.12s ease, color 0.12s ease; }\n.ekdp-ck-hud-pill.is-calm { background: transparent; color: var(--ekdp-text-muted); border-color: color-mix(in srgb, var(--ekdp-line) 80%, transparent); font-weight: 500; }\n.ekdp-ck-hud-pill:hover { background: var(--ekdp-hover); color: var(--ekdp-text); }\n.ekdp-ck-hud-pill.is-warning { border-color: color-mix(in srgb, var(--ekdp-warning) 52%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 14%, var(--ekdp-surface)); color: var(--ekdp-warning); }\n.ekdp-ck-hud-pill.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 50%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 14%, var(--ekdp-surface)); color: var(--ekdp-danger); }\n.ekdp-ck-hud-pill.is-accent { border-color: color-mix(in srgb, var(--ekdp-accent) 46%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 12%, var(--ekdp-surface)); color: var(--ekdp-accent); }\n.ekdp-ck-hud-pill.is-selected { border-color: var(--ekdp-accent); box-shadow: 0 0 0 1px var(--ekdp-accent); color: var(--ekdp-accent); }\n.ekdp-ck-hud-pill.is-warning.is-selected { border-color: var(--ekdp-warning); box-shadow: 0 0 0 1px var(--ekdp-warning); color: var(--ekdp-warning); }\n.ekdp-ck-hud-pill.is-danger.is-selected { border-color: var(--ekdp-danger); box-shadow: 0 0 0 1px var(--ekdp-danger); color: var(--ekdp-danger); }\n.ekdp-ck-hud-pill.is-accent.is-selected { border-color: var(--ekdp-accent); box-shadow: 0 0 0 1px var(--ekdp-accent); color: var(--ekdp-accent); }\n.ekdp-ck-hud-controls { display: flex; align-items: center; gap: 2px; -webkit-app-region: no-drag; flex: 0 0 auto; flex-shrink: 0; flex-wrap: nowrap; }\n.ekdp-ck-hud-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border-radius: 6px; border: 1px solid transparent; background: transparent; color: var(--ekdp-text-secondary); cursor: pointer; flex-shrink: 0; -webkit-app-region: no-drag; transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease; }\n.ekdp-ck-hud-icon-btn:hover:not(:disabled) { background: var(--ekdp-hover); color: var(--ekdp-text); }\n.ekdp-ck-hud-icon-btn:disabled { opacity: 0.45; cursor: default; }\n.ekdp-ck-hud-pin.is-pinned { color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 14%, transparent); border-color: color-mix(in srgb, var(--ekdp-accent) 40%, transparent); }\n.ekdp-ck-hud-icon-btn:focus-visible, .ekdp-ck-hud-pill:focus-visible, .ekdp-ck-hud-empty-filter:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }\n.ekdp-ck-hud-body { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; scroll-behavior: smooth; -webkit-app-region: no-drag; scrollbar-width: thin; scrollbar-color: var(--ekdp-border) transparent; transition: opacity 120ms ease, transform 120ms ease; }\n.ekdp-ck-hud-body.is-entering { opacity: 0.92; transform: translateY(-2px); }\n.ekdp-ck-hud-batch-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 3px 6px; border-radius: 6px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); font-size: 11px; color: var(--ekdp-text-secondary); flex-shrink: 0; }\n.ekdp-ck-hud-btn-nodrag { -webkit-app-region: no-drag; }\n.ekdp-ck-hud-body::-webkit-scrollbar { width: 5px; height: 5px; }\n.ekdp-ck-hud-body::-webkit-scrollbar-track { background: transparent; }\n.ekdp-ck-hud-body::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--ekdp-text-muted) 42%, transparent); border-radius: 999px; }\n.ekdp-ck-hud-body::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--ekdp-text-muted) 68%, transparent); }\n.ekdp-ck-hud-content { display: flex; flex-direction: column; justify-content: flex-start; gap: 6px; padding: 6px 8px; flex-shrink: 0; min-width: 0; }\n.ekdp-ck-hud-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; min-height: 48px; padding: 6px 9px; border-radius: 8px; border: 1px solid var(--ekdp-line); border-left-width: 3px; background: var(--ekdp-bg-secondary); cursor: pointer; transition: background-color 0.12s ease, border-color 0.12s ease; flex-shrink: 0; }\n.ekdp-ck-hud-item:hover { background: var(--ekdp-hover); }\n.ekdp-ck-hud-item.is-approval { border-left-color: var(--ekdp-warning); background: color-mix(in srgb, var(--ekdp-warning) 5%, var(--ekdp-surface)); }\n.ekdp-ck-hud-item.is-approval:hover { background: color-mix(in srgb, var(--ekdp-warning) 10%, var(--ekdp-surface)); }\n.ekdp-ck-hud-item.is-stalled { border-left-color: var(--ekdp-danger); background: color-mix(in srgb, var(--ekdp-danger) 5%, var(--ekdp-surface)); }\n.ekdp-ck-hud-item.is-stalled:hover { background: color-mix(in srgb, var(--ekdp-danger) 10%, var(--ekdp-surface)); }\n.ekdp-ck-hud-item.is-running { border-left-color: var(--ekdp-accent); }\n.ekdp-ck-hud-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }\n.ekdp-ck-hud-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }\n.ekdp-ck-hud-title-line { display: flex; align-items: center; gap: 5px; min-width: 0; flex-wrap: nowrap; }\n.ekdp-ck-hud-item.is-running .ekdp-ck-hud-title-line:has(.ekdp-ck-badge + .ekdp-ck-badge) { flex-wrap: wrap; row-gap: 2px; }\n.ekdp-ck-hud-item.is-running .ekdp-ck-badge + .ekdp-ck-badge + .ekdp-ck-hud-session { flex: 1 1 6em; }\n.ekdp-ck-hud-title-line > .ekdp-ck-badge { flex-shrink: 0; white-space: nowrap; }\n.ekdp-ck-hud-session { font-size: 12px; font-weight: 600; color: var(--ekdp-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 0 1 auto; }\n.ekdp-ck-hud-snippet { font-family: var(--ekdp-font-mono); font-size: 11px; color: var(--ekdp-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ekdp-ck-hud-snippet.is-error { font-family: var(--ekdp-font-ui); color: var(--ekdp-danger); }\n.ekdp-ck-hud-btns { display: flex; align-items: center; gap: 4px; flex-shrink: 0; flex-wrap: nowrap; }\n.ekdp-ck-hud-calm { font-size: 12px; color: var(--ekdp-text-muted); display: flex; align-items: center; gap: 6px; padding: 6px 4px; min-height: 28px; }\n.ekdp-ck-hud-empty-filter { display: flex; align-items: center; justify-content: center; width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px dashed var(--ekdp-line); background: transparent; color: var(--ekdp-text-muted); font-family: var(--ekdp-font-ui); font-size: 11.5px; cursor: pointer; transition: background-color 0.12s ease, color 0.12s ease; }\n.ekdp-ck-hud-empty-filter:hover { background: var(--ekdp-hover); color: var(--ekdp-accent); }\n.ekdp-ck-hud-notice { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 4px 8px; border-radius: 6px; border: 1px solid color-mix(in srgb, var(--ekdp-accent) 32%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 8%, var(--ekdp-surface)); color: var(--ekdp-text-secondary); font-size: 11px; flex-shrink: 0; }\n.ekdp-ck-hud-notice > span { min-width: 0; overflow-wrap: anywhere; }\n.ekdp-ck-float { position: fixed; right: 16px; bottom: 16px; z-index: 9300; pointer-events: auto; max-width: min(440px, calc(100vw - 32px)); }\n.ekdp-ck-float-card { display: flex; flex-direction: column; border-radius: var(--ekdp-radius-lg); border: 1px solid var(--ekdp-border); background: var(--ekdp-surface-elevated); box-shadow: var(--ekdp-shadow-md); overflow: hidden; }\n.ekdp-ck-float-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 40px; padding: 6px 8px; background: var(--ekdp-bg-secondary); flex-wrap: nowrap; }\n.ekdp-ck-float-card.is-expanded .ekdp-ck-float-bar { border-bottom: 1px solid var(--ekdp-line); }\n.ekdp-ck-float-left { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; }\n.ekdp-ck-float-body { display: flex; flex-direction: column; gap: 6px; padding: 8px; background: var(--ekdp-surface); max-height: 280px; overflow-y: auto; scroll-behavior: smooth; }\n.ekdp-ck-float-mode-note { font-size: 11px; color: var(--ekdp-text-muted); display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n.ekdp-ck-filter-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-radius: var(--ekdp-radius-sm); border: 1px solid color-mix(in srgb, var(--ekdp-accent) 28%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-accent) 7%, var(--ekdp-surface)); font-size: 12px; color: var(--ekdp-text-secondary); }\n.ekdp-ck-recent-list { display: flex; flex-direction: column; gap: 6px; }\n.ekdp-ck-recent-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 11px; border-radius: var(--ekdp-radius-md); border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); cursor: pointer; text-align: left; width: 100%; font-family: var(--ekdp-font-ui); transition: background-color 0.12s ease, border-color 0.12s ease; }\n.ekdp-ck-recent-row:hover { background: var(--ekdp-hover); border-color: var(--ekdp-border); }\n.ekdp-ck-recent-row:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }\n.ekdp-ck-recent-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }\n.ekdp-ck-recent-title { font-size: 12.5px; font-weight: 600; color: var(--ekdp-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ekdp-ck-recent-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11.5px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; }\n.ekdp-ck-state-actions { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; margin-top: 4px; }\n/* Keep the close target fixed as counters grow. An expanded four-counter\n   row shares its width with two additional toolbar buttons. */\n.ekdp-ck-root.is-expanded .ekdp-ck-hud-bar:has([data-ekdp-hud-filter="suspected"]) { gap: 4px; }\n.ekdp-ck-root.is-expanded .ekdp-ck-hud-pills:has([data-ekdp-hud-filter="suspected"]) { gap: 2px; }\n.ekdp-ck-root.is-expanded .ekdp-ck-hud-pills:has([data-ekdp-hud-filter="suspected"]) .ekdp-ck-hud-pill { padding-inline: 3px; font-size: 10.5px; }\n@container (max-width: 360px) {\n  .ekdp-ck-hud-pill { padding: 0 6px; font-size: 10.5px; }\n}\n@container (max-width: 332px) {\n  .ekdp-ck-hud-bar { padding: 0 8px; gap: 4px; }\n  .ekdp-ck-hud-pills { gap: 3px; }\n  .ekdp-ck-hud-pill { padding: 0 5px; height: 22px; }\n  .ekdp-ck-hud-pills:has([data-ekdp-hud-filter="suspected"]) .ekdp-ck-hud-pill { padding-inline: 4px; }\n  .ekdp-ck-hud-controls { gap: 1px; }\n  .ekdp-ck-hud-open-secondary { display: none; }\n}\n@container (max-width: 440px) {\n  .ekdp-ck-triage { grid-template-columns: repeat(3, minmax(0, 1fr)); }\n  .ekdp-ck-pill-btn { padding: 7px 8px; flex-direction: column; align-items: flex-start; gap: 4px; }\n  .ekdp-ck-card-top { flex-direction: column; gap: 4px; }\n}\n@media (prefers-reduced-motion: reduce) {\n  .ekdp-ck-dot.is-live { animation: none; }\n  .ekdp-ck-hud-body, .ekdp-ck-float-body { scroll-behavior: auto; transition: none; }\n  .ekdp-ck-hud-body.is-entering { opacity: 1; transform: none; }\n  .ekdp-ck-btn, .ekdp-ck-pill-btn, .ekdp-ck-icon-btn, .ekdp-ck-hud-icon-btn, .ekdp-ck-hud-pill { transition: none; }\n}\n\n.ekdp-ck-subtitle { white-space: normal; max-width: 62ch; }\n.ekdp-ck-triage.has-concerns { grid-template-columns: repeat(4, minmax(0, 1fr)); }\n.ekdp-ck-card.is-suspected, .ekdp-ck-hud-item.is-suspected {\n  border-color: color-mix(in srgb, var(--ekdp-warning) 52%, var(--ekdp-line));\n  background: color-mix(in srgb, var(--ekdp-warning) 7%, var(--ekdp-surface));\n}\n.ekdp-ck-hud-item.is-suspected .ekdp-ck-timer { color: var(--ekdp-warning); }\n@container (max-width: 440px) {\n  .ekdp-ck-triage.has-concerns { grid-template-columns: repeat(2, minmax(0, 1fr)); }\n}\n.ekdp-ck-away { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border-radius: var(--ekdp-radius-sm, 6px); border: 1px solid var(--ekdp-line); border-left: 3px solid var(--ekdp-warning); background: color-mix(in srgb, var(--ekdp-warning) 5%, var(--ekdp-bg-secondary)); min-width: 0; }\n.ekdp-ck-away-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }\n.ekdp-ck-away-title { font-size: 11.5px; font-weight: 600; color: var(--ekdp-text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ekdp-ck-away-list { display: flex; flex-direction: column; gap: 2px; max-height: 112px; overflow-y: auto; min-width: 0; }\n.ekdp-ck-away-row { display: flex; align-items: center; gap: 6px; width: 100%; padding: 3px 4px; border: 0; border-radius: 4px; background: transparent; color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: 11.5px; text-align: left; cursor: pointer; min-width: 0; transition: background-color 0.12s ease; }\n.ekdp-ck-away-row:hover:not(:disabled) { background: var(--ekdp-hover); }\n.ekdp-ck-away-row:disabled { opacity: 0.56; cursor: default; }\n.ekdp-ck-away-row:focus-visible, .ekdp-ck-hold-session:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }\n.ekdp-ck-away-row-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ekdp-ck-away-row-title.is-mono, .ekdp-ck-hold-session.is-mono { font-family: var(--ekdp-font-mono); }\n.ekdp-ck-away-note { margin: 0; font-size: 11px; color: var(--ekdp-text-muted); }\n.ekdp-ck-verify { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 6px; padding: 4px 7px; border-radius: var(--ekdp-radius-sm, 6px); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); font-size: 11px; color: var(--ekdp-text-secondary); min-width: 0; }\n.ekdp-ck-verify.is-success { border-color: color-mix(in srgb, var(--ekdp-success) 38%, var(--ekdp-line)); }\n.ekdp-ck-verify.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 40%, var(--ekdp-line)); }\n.ekdp-ck-verify-label { font-family: var(--ekdp-font-mono); color: var(--ekdp-text); min-width: 0; overflow-wrap: anywhere; }\n.ekdp-ck-verify-note { font-size: 10.5px; color: var(--ekdp-text-muted); }\n.ekdp-ck-hold-confirm { display: flex; flex-direction: column; gap: 5px; padding: 6px 8px; border-radius: var(--ekdp-radius-sm, 6px); border: 1px solid color-mix(in srgb, var(--ekdp-warning) 44%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-warning) 6%, var(--ekdp-bg-secondary)); min-width: 0; }\n.ekdp-ck-hold-confirm-text { margin: 0; font-size: 11px; line-height: 1.4; color: var(--ekdp-text-secondary); overflow-wrap: anywhere; }\n.ekdp-ck-holds { border-top: 1px solid var(--ekdp-line); padding-top: 10px; }\n.ekdp-ck-hold-list { display: flex; flex-direction: column; border: 1px solid var(--ekdp-line); border-radius: var(--ekdp-radius-sm, 6px); background: var(--ekdp-surface); overflow: hidden; }\n.ekdp-ck-hold-item { display: flex; flex-direction: column; gap: 5px; padding: 6px 8px; min-width: 0; }\n.ekdp-ck-hold-item + .ekdp-ck-hold-item { border-top: 1px solid var(--ekdp-line); }\n.ekdp-ck-hold-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }\n.ekdp-ck-hold-ident { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1 1 auto; }\n.ekdp-ck-hold-session { border: 0; padding: 0; background: transparent; color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: 12px; font-weight: 500; text-align: left; cursor: pointer; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ekdp-ck-hold-session:hover:not(:disabled) { color: var(--ekdp-accent); text-decoration: underline; }\n.ekdp-ck-hold-session:disabled { opacity: 0.56; cursor: default; }\n.ekdp-ck-hold-meta { font-size: 11px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n@media (prefers-reduced-motion: reduce) {\n  .ekdp-ck-away-row { transition: none; }\n}\n.ekdp-ck-schedule-banner { align-items: flex-start; line-height: 1.4; }\n.ekdp-ck-schedule-counts { font-weight: 600; font-variant-numeric: tabular-nums; }\n\n/* 任务主区和右栏使用设置分组。保留悬浮窗及 HUD 的独立尺寸。 */\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-title-row { flex-wrap: wrap; }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-btn { min-height: 32px; padding: 0 10px; border-radius: var(--radius-button, 10px); border-color: transparent; font-size: var(--ekdp-text-md); font-weight: 500; }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-btn.is-xs { min-height: 26px; height: 26px; padding: 0 10px; border-radius: 8px; font-size: 12px; }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-btn:not(:is(.is-primary,.is-approve,.is-danger,.is-danger-solid,.is-ghost,.is-active)) { background: var(--ekdp-hover); border-color: transparent; color: var(--ekdp-text); }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-btn:not(:is(.is-primary,.is-approve,.is-danger,.is-danger-solid,.is-ghost,.is-active)):hover:not(:disabled) { background: var(--ekdp-active); border-color: transparent; }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-btn:not(:is(.is-primary,.is-approve,.is-danger,.is-danger-solid,.is-ghost,.is-active)):active:not(:disabled) { background: color-mix(in srgb, var(--ekdp-text) 14%, transparent); }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-btn.is-danger { border-color: transparent; background: color-mix(in srgb, var(--ekdp-danger) 12%, transparent); }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-btn.is-danger:hover:not(:disabled) { border-color: transparent; background: color-mix(in srgb, var(--ekdp-danger) 18%, transparent); }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-btn.is-active { border-color: transparent; background: color-mix(in srgb, var(--ekdp-accent) 14%, transparent); }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-icon-btn { border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--ekdp-text-secondary); cursor: pointer; }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-icon-btn:hover:not(:disabled) { background: var(--ekdp-hover); color: var(--ekdp-text); }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-icon-btn:disabled { opacity: 0.52; cursor: not-allowed; }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-triage { margin: 10px 16px 6px; padding: 2px; gap: 2px; border: 1px solid var(--ekdp-line); border-radius: 8px; background: var(--ekdp-bg); }\n.ekdp-ck-root.is-compact:not(.is-hud) .ekdp-ck-triage { margin: 8px 12px 6px; padding: 2px; gap: 2px; }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-pill-btn { min-height: 28px; padding: 4px 12px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--ekdp-text-secondary); font-size: 13px; font-weight: 500; gap: 6px; min-width: 0; }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-pill-btn:hover:not(:disabled) { background: var(--ekdp-hover); color: var(--ekdp-text); }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-pill-btn:disabled { opacity: 0.52; cursor: not-allowed; }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-pill-btn.tone-warning.has-items:not([aria-pressed="true"]):not(:hover),\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-pill-btn.tone-danger.has-items:not([aria-pressed="true"]):not(:hover),\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-pill-btn.tone-accent.has-items:not([aria-pressed="true"]):not(:hover) { border-color: transparent; background: transparent; }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-pill-btn[aria-pressed="true"] { border-color: transparent; background: var(--color-surface-raised, var(--ekdp-active)); box-shadow: var(--ekdp-shadow-sm); color: var(--ekdp-text); font-size: 13px; font-weight: 500; }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-pill-btn[aria-pressed="true"]:hover:not(:disabled) { background: var(--color-surface-raised, var(--ekdp-active)); }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-pill-btn[aria-pressed="true"]:focus-visible { box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-pill-label { font-size: 13px; font-weight: 500; color: inherit; min-width: 0; max-width: 100%; }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-pill-count { font-size: 13px; font-weight: 600; line-height: 1.2; }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-banner { border: 0; border-radius: 10px; }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-filter-bar { border: 0; border-radius: 10px; background: color-mix(in srgb, var(--ekdp-accent) 8%, var(--ekdp-surface)); flex-wrap: wrap; }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-section-count { border: 0; background: var(--ekdp-hover); }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-list,\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-recent-list,\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-hold-list { gap: 0; flex-shrink: 0; border: 0; border-radius: var(--radius-xl, 16px); background: var(--ekdp-surface); overflow: clip; }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-card { padding: 12px 14px; border: 0; border-radius: 0; background: transparent; box-shadow: none; }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-card + .ekdp-ck-card { border-top: 1px solid var(--ekdp-line); }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-card.is-approval { background: color-mix(in srgb, var(--ekdp-warning) 4%, transparent); box-shadow: inset 2px 0 0 var(--ekdp-warning); }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-card.is-stalled { background: color-mix(in srgb, var(--ekdp-danger) 4%, transparent); box-shadow: inset 2px 0 0 var(--ekdp-danger); }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-card.is-suspected { background: color-mix(in srgb, var(--ekdp-warning) 5%, transparent); box-shadow: inset 2px 0 0 var(--ekdp-warning); }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-card.is-running { box-shadow: inset 2px 0 0 var(--ekdp-accent); }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-badge { border-color: transparent; background: var(--ekdp-hover); }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-badge.is-warning { border-color: transparent; background: color-mix(in srgb, var(--ekdp-warning) 12%, transparent); }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-badge.is-danger { border-color: transparent; background: color-mix(in srgb, var(--ekdp-danger) 12%, transparent); }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-badge.is-accent { border-color: transparent; background: color-mix(in srgb, var(--ekdp-accent) 12%, transparent); }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-badge.is-success { border-color: transparent; background: color-mix(in srgb, var(--ekdp-success) 12%, transparent); }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-detail-box { border: 0; border-radius: 10px; padding: 8px 10px; }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-subtasks { gap: 0; padding-top: 0; border-radius: 10px; background: var(--ekdp-bg-secondary); overflow: hidden; }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-subtask-row { border: 0; border-radius: 0; background: transparent; padding: 7px 10px; flex-wrap: wrap; }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-subtask-row + .ekdp-ck-subtask-row { border-top: 1px solid var(--ekdp-line); }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-verify { border: 0; border-radius: 8px; padding: 5px 8px; }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-verify.is-success { background: color-mix(in srgb, var(--ekdp-success) 8%, var(--ekdp-bg-secondary)); }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-verify.is-danger { background: color-mix(in srgb, var(--ekdp-danger) 8%, var(--ekdp-bg-secondary)); }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-hold-confirm { border: 0; border-radius: 10px; padding: 8px 10px; background: color-mix(in srgb, var(--ekdp-warning) 8%, var(--ekdp-bg-secondary)); }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-away { border: 0; border-radius: var(--radius-xl, 16px); padding: 10px 14px; background: var(--ekdp-surface); box-shadow: inset 2px 0 0 var(--ekdp-warning); }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-state { border: 0; border-radius: var(--radius-xl, 16px); background: var(--ekdp-surface); }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-recent-row { border: 0; border-radius: 0; padding: 10px 14px; background: transparent; }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-recent-row + .ekdp-ck-recent-row { border-top: 1px solid var(--ekdp-line); }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-recent-row:hover { background: var(--ekdp-hover); }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-holds { border-top: 0; padding-top: 4px; }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-hold-item { padding: 10px 14px; gap: 6px; }\n.ekdp-ck-root:not(.is-hud) .ekdp-ck-hold-row { flex-wrap: wrap; }\n@container (max-width: 440px) {\n  .ekdp-ck-root:not(.is-hud) .ekdp-ck-triage { grid-template-columns: repeat(3, minmax(0, 1fr)); }\n  .ekdp-ck-root:not(.is-hud) .ekdp-ck-triage.has-concerns { grid-template-columns: repeat(2, minmax(0, 1fr)); }\n  .ekdp-ck-root:not(.is-hud) .ekdp-ck-pill-btn { padding: 5px 8px; flex-direction: column; align-items: flex-start; gap: 2px; }\n  .ekdp-ck-root:not(.is-hud) .ekdp-ck-pill-label { font-size: 12px; gap: 4px; }\n  .ekdp-ck-root:not(.is-hud) .ekdp-ck-pill-count { font-size: 13px; }\n  .ekdp-ck-root:not(.is-hud) .ekdp-ck-card { padding: 10px 12px; }\n  .ekdp-ck-root:not(.is-hud) .ekdp-ck-recent-row { padding: 9px 12px; }\n  .ekdp-ck-root:not(.is-hud) .ekdp-ck-hold-item { padding: 9px 12px; }\n}\n@media (prefers-reduced-motion: reduce) {\n  .ekdp-ck-root:not(.is-hud) .ekdp-ck-recent-row { transition: none; }\n}\n';
 
 // plugins/cockpit-src/src/services/hud-bridge.js
 var HUD_EXPANDED_WIDTH = 376;
@@ -1981,8 +1985,122 @@ function stoppableTasks(item) {
 function stopTaskKey(sessionId, task) {
   return "stop-task:" + taskInstanceKey({ ...task, sessionId, reasonCode: task.reasonCode || "error" });
 }
+var HOLD_SCOPE_ON = "仅暂停本会话的自动保活、自动压缩、限流后自动继续和绑定定时投递，1 小时后自动恢复。不停止已有任务，不拦手动输入或续跑，不影响官方自身、其他插件或新会话。";
+var HOLD_SCOPE_OFF = "仅恢复本会话的自动保活、自动压缩、限流后自动继续和绑定定时投递。";
+function canHoldSession(item) {
+  return Boolean(item && item.sessionId && item.source !== "relay");
+}
+function readActiveSessionId(ctx) {
+  try {
+    const id = typeof ctx?.sessions?.activeId === "function" ? ctx.sessions.activeId() : ctx?.activeSessionId?.();
+    return typeof id === "string" ? id.trim() : "";
+  } catch {
+    return "";
+  }
+}
+function canOpenBeside(ctx, item) {
+  if (typeof ctx?.sessions?.openBeside !== "function") return false;
+  if (!item || item.source === "relay") return false;
+  const targetId = typeof item.sessionId === "string" ? item.sessionId.trim() : "";
+  if (!targetId) return false;
+  const activeId = readActiveSessionId(ctx);
+  return Boolean(activeId && activeId !== targetId);
+}
+function holdBusyKey(sessionId) {
+  return `hold:${sessionId}`;
+}
+function holdConfirmKey(sessionId, held, revision) {
+  return `hold:${encodeURIComponent(String(revision))}:${held ? "1" : "0"}:${encodeURIComponent(String(sessionId))}`;
+}
+function shortSessionId(sessionId) {
+  const s = typeof sessionId === "string" ? sessionId.trim() : "";
+  if (!s) return "";
+  return s.length <= 14 ? s : `${s.slice(0, 8)}…${s.slice(-4)}`;
+}
+function formatHoldUntil(raw) {
+  const ms = parseTimestampMs(raw);
+  if (!(ms > 0)) return "";
+  const now = /* @__PURE__ */ new Date();
+  const target = new Date(ms);
+  const sameDay = now.getFullYear() === target.getFullYear() && now.getMonth() === target.getMonth() && now.getDate() === target.getDate();
+  const pad = (v) => String(v).padStart(2, "0");
+  const hhmm = `${pad(target.getHours())}:${pad(target.getMinutes())}`;
+  return sameDay ? hhmm : `${pad(target.getMonth() + 1)}-${pad(target.getDate())} ${hhmm}`;
+}
+function getSessionHoldState(state, sessionId) {
+  const snapshot = state?.sessionHolds;
+  const available = Boolean(
+    snapshot && typeof snapshot === "object" && typeof snapshot.revision === "string" && Array.isArray(snapshot.items)
+  );
+  const busyKey = holdBusyKey(sessionId);
+  if (!available) {
+    return { available: false, revision: null, held: false, until: "", busyKey };
+  }
+  const entry = snapshot.items.find((item) => item && typeof item.id === "string" && item.id === sessionId) || null;
+  return {
+    available: true,
+    revision: snapshot.revision,
+    held: Boolean(entry),
+    until: entry && typeof entry.until === "string" ? entry.until : "",
+    busyKey
+  };
+}
+function renderHoldConfirmBox(doc, { targetHeld, onConfirm, onCancel, stopPropagation = false }) {
+  return el(doc, "div", {
+    class: "ekdp-ck-hold-confirm",
+    role: "group",
+    "aria-label": targetHeld ? "确认暂停 1 小时" : "确认恢复自动",
+    onKeyDown: (event) => {
+      if (event?.key === "Escape") {
+        event.stopPropagation?.();
+        onCancel();
+      }
+    }
+  }, [
+    el(doc, "p", {
+      class: "ekdp-ck-hold-confirm-text",
+      text: targetHeld ? HOLD_SCOPE_ON : HOLD_SCOPE_OFF
+    }),
+    el(doc, "div", { class: "ekdp-ck-actions" }, [
+      el(doc, "button", {
+        type: "button",
+        class: "ekdp-ck-btn is-primary is-xs",
+        text: targetHeld ? "确认暂停" : "确认恢复",
+        onClick: (event) => {
+          if (stopPropagation) event?.stopPropagation?.();
+          onConfirm();
+        }
+      }),
+      el(doc, "button", {
+        type: "button",
+        class: "ekdp-ck-btn is-ghost is-xs",
+        text: "取消",
+        onClick: (event) => {
+          if (stopPropagation) event?.stopPropagation?.();
+          onCancel();
+        }
+      })
+    ])
+  ]);
+}
+function renderVerificationReceipt(doc, item) {
+  const v = item?.verification;
+  if (!v || typeof v !== "object") return null;
+  const label = typeof v.label === "string" ? v.label.trim() : "";
+  if (!label) return null;
+  const tone = v.tone === "ok" || v.tone === "error" || v.tone === "unknown" ? v.tone : "unknown";
+  const toneClass = tone === "ok" ? "is-success" : tone === "error" ? "is-danger" : "";
+  const badgeText = tone === "ok" ? "验证通过" : tone === "error" ? "验证失败" : "验证待核";
+  const note = tone === "ok" ? "仅最近一次检查" : tone === "error" ? "仅最近一次检查" : "结果未确认";
+  const title = tone === "ok" ? "仅表示最近一次检查通过，不代表整个任务完成。" : tone === "error" ? "最近一次检查失败，请看输出。" : "最近一次检查结果未知，请再核对。";
+  return el(doc, "div", { class: `ekdp-ck-verify ${toneClass}`.trim(), title }, [
+    el(doc, "span", { class: `ekdp-ck-badge ${toneClass}`.trim(), text: badgeText }),
+    el(doc, "span", { class: "ekdp-ck-verify-label", text: label }),
+    el(doc, "span", { class: "ekdp-ck-verify-note", text: note })
+  ]);
+}
 var rowVersions = /* @__PURE__ */ new WeakMap();
-function rowSignature(item, state) {
+function rowSignature(item, state, ctx = null) {
   const { evidence, activeTasks, stalledTasks, elapsedMs, durationMs, waitingMs, ...fields } = item;
   const action = (key2) => [state.confirmKey === key2, state.busyActions.has(key2), state.readback.has(key2)];
   const active = activeTasks && !stalledTasks ? activeTasks.map((task) => [
@@ -1999,6 +2117,20 @@ function rowSignature(item, state) {
     const key2 = stopTaskKey(item.sessionId, task);
     return [key2, task.description, task.kind, task.status, action(key2)];
   });
+  const holdState = canHoldSession(item) ? getSessionHoldState(state, item.sessionId) : null;
+  const holdUntilMs = holdState?.held ? parseTimestampMs(holdState.until) : 0;
+  const holdExpired = holdUntilMs > 0 && holdUntilMs <= Date.now();
+  const holdSig = holdState ? [
+    holdState.available,
+    holdState.revision,
+    holdState.held,
+    holdState.until,
+    holdExpired,
+    holdState.held && holdState.available && state.confirmKey === holdConfirmKey(item.sessionId, false, holdState.revision),
+    state.busyActions.has(holdState.busyKey),
+    state.readback.has(holdState.busyKey)
+  ] : null;
+  const besideEligible = ctx ? canOpenBeside(ctx, item) : false;
   return JSON.stringify([
     fields,
     active,
@@ -2009,17 +2141,20 @@ function rowSignature(item, state) {
     state.cardErrors.get(item.sessionId),
     state.expandedSummaries.has(item.key),
     action("open:" + item.sessionId),
+    action("beside:" + item.sessionId),
     action("approve:" + item.key),
-    action("abort:" + item.sessionId)
+    action("abort:" + item.sessionId),
+    holdSig,
+    besideEligible
   ]);
 }
-function reconcileCardRows(parent, prefix, rows, state, closeMain = false) {
+function reconcileCardRows(parent, prefix, rows, state, closeMain = false, ctx = null) {
   const existing = new Map([...parent.children].map((node) => [node.getAttribute("data-view-key"), node]));
   const versions = [];
   const nodes = rows.map(([item, render]) => {
     const previous = existing.get(item.key);
     const version = rowVersions.get(previous);
-    const signature = rowSignature(item, state);
+    const signature = rowSignature(item, state, ctx);
     versions.push({ signature, evidence: item.evidence, render });
     if (version?.signature === signature && version.render === render && version.evidence === item.evidence) {
       return previous;
@@ -2031,7 +2166,156 @@ function reconcileCardRows(parent, prefix, rows, state, closeMain = false) {
   reconcileViewChildren(parent, [...prefix, ...nodes]);
   versions.forEach((version, i) => rowVersions.set(parent.children[prefix.length + i], version));
 }
-function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender, submitApproval, jumpToSession, stopBackgroundTask, setNotice, abortSession, showHudHint, openRelayRunner, dismissIssue, snoozeIssue }) {
+function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender, submitApproval, jumpToSession, stopBackgroundTask, setNotice, abortSession, showHudHint, openRelayRunner, dismissIssue, snoozeIssue, setSessionHold }) {
+  async function openSessionBeside(sessionId) {
+    const busyKey = `beside:${sessionId}`;
+    if (state.busyActions.has(busyKey)) return;
+    if (typeof ctx?.sessions?.openBeside !== "function") {
+      setNotice?.("当前环境不支持与当前会话并排打开", "warning");
+      return;
+    }
+    state.busyActions.add(busyKey);
+    notifyRender();
+    try {
+      const result = await ctx.sessions.openBeside(sessionId);
+      if (result === false || result && typeof result === "object" && result.ok === false) {
+        const reason = typeof result?.error === "string" ? result.error.trim() : typeof result?.message === "string" ? result.message.trim() : typeof result?.reason === "string" ? result.reason.trim() : "";
+        setNotice?.(reason ? `并排打开失败：${reason}` : "无法与当前会话并排打开", "warning");
+      }
+    } catch (error) {
+      const message = typeof error?.message === "string" ? error.message.trim() : typeof error === "string" ? error.trim() : "";
+      setNotice?.(message ? `并排打开失败：${message}` : "无法与当前会话并排打开", "danger");
+    } finally {
+      state.busyActions.delete(busyKey);
+      notifyRender();
+    }
+  }
+  function buildOpenBesideButton(doc, item, { extraClass = "" } = {}) {
+    if (!canOpenBeside(ctx, item)) return null;
+    const busyKey = `beside:${item.sessionId}`;
+    return el(doc, "button", {
+      type: "button",
+      class: `ekdp-ck-btn ${extraClass}`.trim(),
+      disabled: state.busyActions.has(busyKey),
+      title: "与当前会话并排打开",
+      text: "并排",
+      onClick: (event) => {
+        event?.stopPropagation?.();
+        void openSessionBeside(item.sessionId);
+      },
+      onDblClick: (event) => {
+        event?.stopPropagation?.();
+      }
+    });
+  }
+  function renderHoldBadge(doc, item) {
+    if (!canHoldSession(item)) return null;
+    const holdState = getSessionHoldState(state, item.sessionId);
+    if (!holdState.held) return null;
+    const untilText = formatHoldUntil(holdState.until);
+    const ms = parseTimestampMs(holdState.until);
+    const expired = ms > 0 && ms <= Date.now();
+    const label = untilText ? expired ? `暂停已到 ${untilText}` : `已暂停至 ${untilText}` : "已暂停";
+    const note = expired ? `暂停已到 ${untilText}，可点恢复自动。` : untilText ? `已暂停至 ${untilText}，到期自动恢复，也可提前恢复。` : "已暂停，可随时恢复自动。";
+    return el(doc, "span", {
+      class: "ekdp-ck-badge is-warning",
+      title: `${note}${HOLD_SCOPE_ON}`,
+      text: label
+    });
+  }
+  function buildHoldControls(doc, item, { extraClass = "is-xs" } = {}) {
+    if (!canHoldSession(item)) return { button: null, confirm: null };
+    const id = item.sessionId;
+    const holdState = getSessionHoldState(state, id);
+    const busyKey = holdState.busyKey;
+    const isBusy = state.busyActions.has(busyKey);
+    const isReadback = state.readback.has(busyKey);
+    if (!holdState.available) {
+      return {
+        button: el(doc, "button", {
+          type: "button",
+          class: `ekdp-ck-btn is-ghost ${extraClass}`.trim(),
+          disabled: true,
+          title: "暂停状态未就绪，暂不可操作",
+          text: isReadback ? "更新中…" : isBusy ? "处理中…" : "暂停 1h"
+        }),
+        confirm: null
+      };
+    }
+    const armedRevision = holdState.revision;
+    if (!holdState.held) {
+      const label2 = isReadback ? "更新中…" : isBusy ? "暂停中…" : "暂停 1h";
+      const button2 = el(doc, "button", {
+        type: "button",
+        class: `ekdp-ck-btn is-ghost ${extraClass}`.trim(),
+        disabled: isBusy,
+        title: `点击立即暂停 1 小时。${HOLD_SCOPE_ON}`,
+        text: label2,
+        onClick: () => {
+          const latest = getSessionHoldState(state, id);
+          if (!latest.available || state.busyActions.has(busyKey) || state.readback.has(busyKey)) return;
+          if (latest.revision !== armedRevision || latest.held) {
+            clearConfirm();
+            notifyRender();
+            return;
+          }
+          if (state.confirmKey) clearConfirm();
+          void setSessionHold?.(id, true);
+        }
+      });
+      return { button: button2, confirm: null };
+    }
+    const untilText = formatHoldUntil(holdState.until);
+    const untilMs = parseTimestampMs(holdState.until);
+    const expired = untilMs > 0 && untilMs <= Date.now();
+    const confirmKey = holdConfirmKey(id, false, armedRevision);
+    const isArmed = state.confirmKey === confirmKey && !isBusy && !isReadback;
+    const idleLabel = untilText && !expired ? "提前恢复" : "恢复自动";
+    const label = isReadback ? "更新中…" : isBusy ? "恢复中…" : idleLabel;
+    const heldTitle = expired ? `暂停已到 ${untilText}，点击确认后恢复。${HOLD_SCOPE_OFF}` : untilText ? `已暂停至 ${untilText}，点击确认后提前恢复。${HOLD_SCOPE_OFF}` : `点击确认后恢复自动。${HOLD_SCOPE_OFF}`;
+    const button = el(doc, "button", {
+      type: "button",
+      class: `ekdp-ck-btn is-ghost ${extraClass}${isArmed ? " is-active" : ""}`.trim(),
+      disabled: isBusy,
+      "aria-expanded": isArmed ? "true" : "false",
+      title: heldTitle,
+      text: label,
+      onClick: () => {
+        const latest = getSessionHoldState(state, id);
+        if (!latest.available || state.busyActions.has(busyKey) || state.readback.has(busyKey)) return;
+        if (!latest.held) {
+          clearConfirm();
+          notifyRender();
+          return;
+        }
+        const nextKey = holdConfirmKey(id, false, latest.revision);
+        if (state.confirmKey === nextKey) {
+          clearConfirm();
+          notifyRender();
+          return;
+        }
+        armConfirm(nextKey);
+      }
+    });
+    const confirm = isArmed ? renderHoldConfirmBox(doc, {
+      targetHeld: false,
+      onConfirm: () => {
+        const latest = getSessionHoldState(state, id);
+        if (!latest.available || latest.revision !== armedRevision || !latest.held) {
+          clearConfirm();
+          notifyRender();
+          return;
+        }
+        if (state.confirmKey !== confirmKey || state.busyActions.has(busyKey) || state.readback.has(busyKey)) return;
+        void setSessionHold?.(id, false);
+      },
+      onCancel: () => {
+        clearConfirm();
+        notifyRender();
+      }
+    }) : null;
+    return { button, confirm };
+  }
   function renderConfirmableButton(doc, { confirmKey, busyKey, label, confirmLabel, busyLabel, variantClass = "is-danger", extraClass = "", stopPropagation = false, onConfirm }) {
     const isBusy = state.busyActions.has(busyKey);
     const isArmed = state.confirmKey === confirmKey;
@@ -2062,7 +2346,7 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
       type: "button",
       class: `ekdp-ck-btn ${variantClass} ${extraClass}`.trim(),
       disabled: isBusy,
-      text: state.readback.has(busyKey) ? "回读中…" : isBusy ? busyLabel : label,
+      text: state.readback.has(busyKey) ? "更新中…" : isBusy ? busyLabel : label,
       onClick: (event) => {
         if (stopPropagation) event?.stopPropagation?.();
         armConfirm(confirmKey);
@@ -2146,6 +2430,8 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
           onClick: () => void jumpToSession(item.sessionId, { closeMain })
         })
       );
+      const besideBtn = buildOpenBesideButton(doc, item);
+      if (besideBtn) actionButtons.push(besideBtn);
       if (item.relayTag) {
         actionButtons.push(
           el(doc, "button", {
@@ -2157,6 +2443,8 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
         );
       }
     }
+    const holdParts = isRelayGate ? { button: null, confirm: null } : buildHoldControls(doc, item);
+    if (holdParts.button) actionButtons.push(holdParts.button);
     const detailNodes = [
       el(doc, "div", { class: "ekdp-ck-tool-row" }, [
         el(doc, "span", { class: "ekdp-ck-badge is-warning is-mono", text: item.toolName }),
@@ -2164,6 +2452,7 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
         !isRelayGate && item.relayTag ? el(doc, "span", { class: "ekdp-ck-badge is-accent", text: item.relayTag }) : null,
         item.keepaliveTag ? el(doc, "span", { class: "ekdp-ck-badge is-accent", text: item.keepaliveTag }) : null,
         item.recoveryTag ? el(doc, "span", { class: "ekdp-ck-badge is-warning", text: item.recoveryTag }) : null,
+        renderHoldBadge(doc, item),
         item.kind === "question" ? el(doc, "span", { class: "ekdp-ck-badge", text: "等待回复" }) : null,
         item.model ? el(doc, "span", { class: "ekdp-ck-badge", text: item.model }) : null
       ]),
@@ -2201,8 +2490,11 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
         el(doc, "span", { class: "ekdp-ck-timer", ...liveClock(item.waitingSinceMs, "已等 ") })
       ]),
       el(doc, "div", { class: "ekdp-ck-detail-box" }, detailNodes),
+      item.overlap ? el(doc, "div", { class: "ekdp-ck-meta", text: `另有会话编辑过其中 ${item.overlap} 个文件`, title: "根据各会话最近回合的编辑记录核对，未判断 Git 冲突。" }) : null,
+      renderVerificationReceipt(doc, item),
       cardError ? el(doc, "p", { class: "ekdp-ck-card-error", role: "alert", text: cardError }) : null,
-      el(doc, "div", { class: "ekdp-ck-actions" }, actionButtons)
+      el(doc, "div", { class: "ekdp-ck-actions" }, actionButtons),
+      holdParts.confirm
     ]);
   }
   function renderStalledCard(doc, item, { closeMain }) {
@@ -2232,6 +2524,7 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
       ]);
     })) : null;
     const isRelayFailed = item.source === "relay";
+    const besideBtn = isRelayFailed ? null : buildOpenBesideButton(doc, item);
     const actions = isRelayFailed ? [
       el(doc, "button", {
         type: "button",
@@ -2253,7 +2546,8 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
         disabled: state.busyActions.has(`open:${item.sessionId}`),
         text: progressActionLabel(item),
         onClick: () => void jumpToSession(item.sessionId, { closeMain })
-      })
+      }),
+      ...besideBtn ? [besideBtn] : []
     ];
     if (!isRelayFailed && item.relayTag) {
       actions.push(el(doc, "button", {
@@ -2312,6 +2606,8 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
         }
       }));
     }
+    const holdParts = isRelayFailed ? { button: null, confirm: null } : buildHoldControls(doc, item);
+    if (holdParts.button) actions.push(holdParts.button);
     return el(doc, "article", { class: `ekdp-ck-card ${suspected ? "is-suspected" : "is-stalled"}`, "data-view-key": item.key, "data-ekdp-session-id": item.sessionId }, [
       el(doc, "div", { class: "ekdp-ck-card-top" }, [
         el(doc, "div", { class: "ekdp-ck-card-ident" }, [
@@ -2319,6 +2615,7 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
           !isRelayFailed && item.relayTag ? el(doc, "span", { class: "ekdp-ck-badge is-accent", text: item.relayTag }) : null,
           item.keepaliveTag ? el(doc, "span", { class: "ekdp-ck-badge is-accent", text: item.keepaliveTag }) : null,
           item.recoveryTag ? el(doc, "span", { class: "ekdp-ck-badge is-warning", text: item.recoveryTag }) : null,
+          renderHoldBadge(doc, item),
           el(doc, "button", {
             type: "button",
             class: "ekdp-ck-session-title",
@@ -2339,9 +2636,12 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
       ]),
       el(doc, "p", { class: "ekdp-ck-reason", text: item.reason }),
       issueEvidence(item) ? el(doc, "p", { class: "ekdp-ck-reason", text: issueEvidence(item) }) : null,
+      item.overlap ? el(doc, "div", { class: "ekdp-ck-meta", text: `另有会话编辑过其中 ${item.overlap} 个文件`, title: "根据各会话最近回合的编辑记录核对，未判断 Git 冲突。" }) : null,
+      renderVerificationReceipt(doc, item),
       subtaskList,
       cardError ? el(doc, "p", { class: "ekdp-ck-card-error", role: "alert", text: cardError }) : null,
-      el(doc, "div", { class: "ekdp-ck-actions" }, actions)
+      el(doc, "div", { class: "ekdp-ck-actions" }, actions),
+      holdParts.confirm
     ]);
   }
   function renderRunningCard(doc, item, { closeMain }) {
@@ -2356,6 +2656,10 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
     }
     if (item.recoveryTag) {
       metaBadges.push(el(doc, "span", { class: "ekdp-ck-badge is-warning", text: item.recoveryTag }));
+    }
+    const runningHoldBadge = renderHoldBadge(doc, item);
+    if (runningHoldBadge) {
+      metaBadges.push(runningHoldBadge);
     }
     if (item.model) {
       metaBadges.push(el(doc, "span", { class: "ekdp-ck-badge is-mono", text: item.model }));
@@ -2400,6 +2704,8 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
       ]),
       el(doc, "span", { class: "ekdp-ck-timer", ...liveClock(task.startedAtMs) })
     ]));
+    const holdParts = isRelayOnly ? { button: null, confirm: null } : buildHoldControls(doc, item);
+    const besideBtn = isRelayOnly ? null : buildOpenBesideButton(doc, item, { extraClass: "is-xs" });
     return el(doc, "article", { class: "ekdp-ck-card is-running", "data-ekdp-session-id": item.sessionId }, [
       el(doc, "div", { class: "ekdp-ck-card-top" }, [
         el(doc, "div", { class: "ekdp-ck-card-ident" }, [
@@ -2419,6 +2725,8 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
         el(doc, "span", { class: "ekdp-ck-timer", ...liveClock(item.startedAtMs, "已运行 ") })
       ]),
       metaBadges.length > 0 ? el(doc, "div", { class: "ekdp-ck-meta-strip" }, metaBadges) : null,
+      item.overlap ? el(doc, "div", { class: "ekdp-ck-meta", text: `另有会话编辑过其中 ${item.overlap} 个文件`, title: "根据各会话最近回合的编辑记录核对，未判断 Git 冲突。" }) : null,
+      renderVerificationReceipt(doc, item),
       isRelayOnly && item.relaySummary ? el(doc, "p", { class: "ekdp-ck-reason", text: item.relaySummary }) : null,
       taskRows.length > 0 ? el(doc, "div", { class: "ekdp-ck-subtasks" }, taskRows) : null,
       cardError ? el(doc, "p", { class: "ekdp-ck-card-error", role: "alert", text: cardError }) : null,
@@ -2444,6 +2752,7 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
           text: item.activeTaskCount ? "查看实时进展" : "打开对话",
           onClick: () => void jumpToSession(item.sessionId, { closeMain })
         }),
+        besideBtn,
         item.relayTag ? el(doc, "button", {
           type: "button",
           class: "ekdp-ck-btn is-xs",
@@ -2458,8 +2767,10 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
           busyLabel: "中止中…",
           extraClass: "is-xs",
           onConfirm: () => abortSession(item.sessionId, item.sessionTitle)
-        }) : null
-      ])
+        }) : null,
+        holdParts.button
+      ]),
+      holdParts.confirm
     ]);
   }
   function renderHudApprovalRow(doc, item) {
@@ -2796,7 +3107,9 @@ function createCockpitPanel({
   jumpToSession,
   renderApprovalCard,
   renderStalledCard,
-  renderRunningCard
+  renderRunningCard,
+  setSessionHold,
+  dismissAwaySummary
 }) {
   function renderCockpitSurface(element, { compact, isMainArea }) {
     const doc = element.ownerDocument || document;
@@ -2813,6 +3126,10 @@ function createCockpitPanel({
     const inner = el(doc, "div", { class: "ekdp-ck-inner" });
     const bodyEl = el(doc, "div", { class: "ekdp-ck-body" });
     const sections = /* @__PURE__ */ new Map();
+    const holdRowVersions = /* @__PURE__ */ new WeakMap();
+    const awayRowVersions = /* @__PURE__ */ new WeakMap();
+    let awayParts = null;
+    let holdsParts = null;
     function cardSection(group, label, heading, items, render) {
       let parts = sections.get(group);
       if (!parts) {
@@ -2821,7 +3138,7 @@ function createCockpitPanel({
         sections.set(group, parts = { section, list });
       }
       parts.section.setAttribute("aria-label", label);
-      reconcileCardRows(parts.list, [], items.map((item) => [item, render]), state, isMainArea);
+      reconcileCardRows(parts.list, [], items.map((item) => [item, render]), state, isMainArea, ctx);
       reconcileViewChildren(parts.section, [heading, parts.list]);
       return parts.section;
     }
@@ -2977,8 +3294,88 @@ function createCockpitPanel({
           })
         ]));
       }
+      const scheduleFailures = state.error || state.disconnected ? null : state.scheduleFailures;
+      const scheduleFailed = typeof scheduleFailures?.failed === "number" && Number.isInteger(scheduleFailures.failed) && scheduleFailures.failed > 0 ? scheduleFailures.failed : 0;
+      const scheduleSkipped = typeof scheduleFailures?.skipped === "number" && Number.isInteger(scheduleFailures.skipped) && scheduleFailures.skipped > 0 ? scheduleFailures.skipped : 0;
+      if (scheduleFailed > 0 || scheduleSkipped > 0) {
+        const parts = [];
+        if (scheduleFailed > 0) parts.push(`失败 ${scheduleFailed} 条`);
+        if (scheduleSkipped > 0) parts.push(`跳过 ${scheduleSkipped} 条`);
+        bannerNodes.push(el(doc, "div", {
+          class: `ekdp-ck-banner ekdp-ck-schedule-banner ${scheduleFailed > 0 ? "is-danger" : "is-warning"}`,
+          role: "status",
+          "data-view-key": "banner:schedule-failures"
+        }, [
+          el(doc, "span", { class: "ekdp-ck-banner-text" }, [
+            el(doc, "span", { class: "ekdp-ck-schedule-counts", text: `定时任务未读：${parts.join("，")}` }),
+            "（无关联会话），请前往定时任务的运行记录查看。"
+          ])
+        ]));
+      }
       const banners = el(doc, "div", { class: "ekdp-ck-banners" }, bannerNodes);
       const bodyChildren = [];
+      const away = state.awaySummary;
+      const awayItems = Array.isArray(away?.items) ? away.items : [];
+      const awayTotal = Number.isFinite(away?.total) ? away.total : awayItems.length;
+      if (away && (awayTotal > 0 || awayItems.length > 0)) {
+        if (!awayParts) {
+          awayParts = {
+            section: el(doc, "section", { class: "ekdp-ck-away", "aria-label": "离开期间摘要", "data-view-key": "section:away" }),
+            list: el(doc, "div", { class: "ekdp-ck-away-list" })
+          };
+        }
+        const kindMeta = {
+          approval: { label: "待确认", tone: "is-warning" },
+          error: { label: "异常", tone: "is-danger" },
+          suspected: { label: "疑似无进展", tone: "is-warning" }
+        };
+        const existingAway = new Map([...awayParts.list.children].map((node) => [node.getAttribute("data-view-key"), node]));
+        const nextAwayVersions = [];
+        const awayNodes = awayItems.map((item, idx) => {
+          const rowKey = "away:" + (item?.key || `${item?.kind || "item"}:${item?.sessionId || idx}`);
+          const sessionId = typeof item?.sessionId === "string" ? item.sessionId : "";
+          const rawTitle = typeof item?.title === "string" ? item.title.trim() : "";
+          const displayTitle = rawTitle || shortSessionId(sessionId);
+          const meta = kindMeta[item?.kind] || { label: "变动", tone: "" };
+          const disabled = !sessionId || state.busyActions.has(`open:${sessionId}`);
+          const sig = JSON.stringify([rowKey, sessionId, displayTitle, meta.label, meta.tone, disabled]);
+          nextAwayVersions.push(sig);
+          const prev = existingAway.get(rowKey);
+          if (prev && awayRowVersions.get(prev) === sig) return prev;
+          return el(doc, "button", {
+            type: "button",
+            class: "ekdp-ck-away-row",
+            disabled,
+            title: sessionId ? `打开会话：${rawTitle || sessionId}` : displayTitle,
+            "data-view-key": rowKey,
+            onClick: () => {
+              if (sessionId) void jumpToSession(sessionId, { closeMain: isMainArea });
+            }
+          }, [
+            el(doc, "span", { class: `ekdp-ck-badge ${meta.tone}`.trim(), text: meta.label }),
+            el(doc, "span", { class: `ekdp-ck-away-row-title${rawTitle ? "" : " is-mono"}`, text: displayTitle })
+          ]);
+        });
+        reconcileViewChildren(awayParts.list, awayNodes);
+        nextAwayVersions.forEach((sig, i) => awayRowVersions.set(awayParts.list.children[i], sig));
+        const awayHead = el(doc, "div", { class: "ekdp-ck-away-head" }, [
+          el(doc, "span", { class: "ekdp-ck-away-title", text: `离开期间有 ${awayTotal} 项变动` }),
+          el(doc, "button", {
+            type: "button",
+            class: "ekdp-ck-icon-btn",
+            "aria-label": "关闭离开期间摘要",
+            title: "关闭摘要",
+            onClick: () => dismissAwaySummary?.()
+          }, [svgIcon(doc, CLOSE_ICON_PATH, 12)])
+        ]);
+        const extraCount = Math.max(0, awayTotal - awayItems.length);
+        reconcileViewChildren(awayParts.section, [
+          awayHead,
+          awayItems.length > 0 ? awayParts.list : null,
+          extraCount > 0 ? el(doc, "p", { class: "ekdp-ck-away-note", text: `其余 ${extraCount} 项请在下方分组查看` }) : null
+        ].filter(Boolean));
+        bodyChildren.push(awayParts.section);
+      }
       if (state.loading && !state.lastUpdatedMs && !state.guardAlerts.length && !state.relayRun) {
         bodyChildren.push(el(doc, "div", { class: "ekdp-ck-state" }, [
           el(doc, "p", { class: "ekdp-ck-state-title", text: "正在读取所有对话状态…" }),
@@ -3180,6 +3577,129 @@ function createCockpitPanel({
             state.showRecentInActive ? renderRecentList(state.recentIdle.slice(0, 5)) : null
           ]));
         }
+      }
+      const holdsSnapshot = state.sessionHolds;
+      const validHolds = Boolean(
+        holdsSnapshot && typeof holdsSnapshot === "object" && typeof holdsSnapshot.revision === "string" && Array.isArray(holdsSnapshot.items)
+      );
+      const heldItems = [];
+      if (validHolds) {
+        const seenIds = /* @__PURE__ */ new Set();
+        for (const entry of holdsSnapshot.items) {
+          if (!entry || typeof entry.id !== "string" || !entry.id || seenIds.has(entry.id)) continue;
+          seenIds.add(entry.id);
+          heldItems.push({ id: entry.id, until: typeof entry.until === "string" ? entry.until : "" });
+        }
+      }
+      if (heldItems.length > 0) {
+        const titleById = /* @__PURE__ */ new Map();
+        const collectTitle = (id, title) => {
+          if (!id || titleById.has(id)) return;
+          const trimmed = typeof title === "string" ? title.trim() : "";
+          if (trimmed) titleById.set(id, trimmed);
+        };
+        for (const list of [state.approvals, state.stalledOrError, state.suspected, state.running, state.recentIdle]) {
+          if (!Array.isArray(list)) continue;
+          for (const item of list) {
+            if (!item || item.source === "relay") continue;
+            collectTitle(item.sessionId, item.sessionTitle);
+          }
+        }
+        if (Array.isArray(away?.items)) {
+          for (const item of away.items) collectTitle(item?.sessionId, item?.title);
+        }
+        if (!holdsParts) {
+          holdsParts = {
+            section: el(doc, "section", { class: "ekdp-ck-section ekdp-ck-holds", "aria-label": "已接管会话", "data-view-key": "section:holds" }),
+            list: el(doc, "div", { class: "ekdp-ck-hold-list" })
+          };
+        }
+        const existingHolds = new Map([...holdsParts.list.children].map((node) => [node.getAttribute("data-view-key"), node]));
+        const nextHoldVersions = [];
+        const holdNodes = heldItems.map((entry) => {
+          const rowKey = "hold-row:" + entry.id;
+          const realTitle = titleById.get(entry.id) || "";
+          const displayLabel = realTitle || shortSessionId(entry.id);
+          const holdState = getSessionHoldState(state, entry.id);
+          const busyKey = holdState.busyKey;
+          const isBusy = state.busyActions.has(busyKey);
+          const isReadback = state.readback.has(busyKey);
+          const armedRevision = holdState.revision;
+          const confirmKey = holdState.available ? holdConfirmKey(entry.id, false, armedRevision) : "";
+          const isArmed = Boolean(confirmKey && state.confirmKey === confirmKey && !isBusy);
+          const openDisabled = state.busyActions.has(`open:${entry.id}`);
+          const untilText = formatHoldUntil(entry.until);
+          const untilMs = parseTimestampMs(entry.until);
+          const expired = untilMs > 0 && untilMs <= Date.now();
+          const sig = JSON.stringify([entry.id, entry.until, realTitle, holdState.available, armedRevision, isArmed, isBusy, isReadback, openDisabled]);
+          nextHoldVersions.push(sig);
+          const prev = existingHolds.get(rowKey);
+          if (prev && holdRowVersions.get(prev) === sig) return prev;
+          return el(doc, "div", { class: "ekdp-ck-hold-item", "data-view-key": rowKey }, [
+            el(doc, "div", { class: "ekdp-ck-hold-row" }, [
+              el(doc, "div", { class: "ekdp-ck-hold-ident" }, [
+                el(doc, "button", {
+                  type: "button",
+                  class: `ekdp-ck-hold-session${realTitle ? "" : " is-mono"}`,
+                  disabled: openDisabled,
+                  title: realTitle ? `${realTitle}（${entry.id}）` : entry.id,
+                  text: displayLabel,
+                  onClick: () => void jumpToSession(entry.id, { closeMain: isMainArea })
+                }),
+                el(doc, "span", {
+                  class: "ekdp-ck-hold-meta",
+                  title: entry.until || "",
+                  text: untilText ? expired ? `已到 ${untilText}` : `暂停至 ${untilText}` : "已暂停自动化"
+                })
+              ]),
+              el(doc, "button", {
+                type: "button",
+                class: `ekdp-ck-btn is-xs${isArmed ? " is-active" : ""}`,
+                disabled: !holdState.available || isBusy,
+                "aria-expanded": isArmed ? "true" : "false",
+                title: HOLD_SCOPE_OFF,
+                text: isReadback ? "更新中…" : isBusy ? "恢复中…" : untilText && !expired ? "提前恢复" : "恢复自动",
+                onClick: () => {
+                  const latest = getSessionHoldState(state, entry.id);
+                  if (!latest.available || !latest.held || state.busyActions.has(busyKey) || state.readback.has(busyKey)) return;
+                  const nextKey = holdConfirmKey(entry.id, false, latest.revision);
+                  state.confirmKey = state.confirmKey === nextKey ? "" : nextKey;
+                  notifyRender();
+                }
+              })
+            ]),
+            isArmed ? renderHoldConfirmBox(doc, {
+              targetHeld: false,
+              onConfirm: () => {
+                const latest = getSessionHoldState(state, entry.id);
+                if (!latest.available || latest.revision !== armedRevision || !latest.held) {
+                  state.confirmKey = "";
+                  notifyRender();
+                  return;
+                }
+                if (state.confirmKey !== confirmKey || state.busyActions.has(busyKey) || state.readback.has(busyKey)) return;
+                void setSessionHold?.(entry.id, false);
+              },
+              onCancel: () => {
+                state.confirmKey = "";
+                notifyRender();
+              }
+            }) : null
+          ]);
+        });
+        reconcileViewChildren(holdsParts.list, holdNodes);
+        nextHoldVersions.forEach((sig, i) => holdRowVersions.set(holdsParts.list.children[i], sig));
+        reconcileViewChildren(holdsParts.section, [
+          el(doc, "div", { class: "ekdp-ck-section-head" }, [
+            el(doc, "h3", { class: "ekdp-ck-section-title", title: HOLD_SCOPE_ON }, [
+              el(doc, "span", { class: "ekdp-ck-dot is-warning", "aria-hidden": "true" }),
+              "已接管会话",
+              el(doc, "span", { class: "ekdp-ck-section-count", text: String(heldItems.length) })
+            ])
+          ]),
+          holdsParts.list
+        ]);
+        bodyChildren.push(holdsParts.section);
       }
       const footer = el(doc, "footer", { class: "ekdp-ck-foot" }, [
         el(doc, "span", {
@@ -4862,7 +5382,8 @@ function createSessionRefresh({
   updateSessionClassification,
   maybeAutoShowHud,
   notifyRender,
-  setNotice
+  setNotice,
+  onSnapshotReady
 }) {
   function shouldInspectSession(session, nowMs) {
     if (session.phase && session.phase !== "idle") return true;
@@ -4923,197 +5444,2703 @@ function createSessionRefresh({
       state.error = "";
       notifyRender();
     }
-    void loadSettings(manual);
-    void Promise.resolve().then(() => readHudSnapshot?.()).then((changed) => {
-      if (changed) publishReady();
-    }).catch(() => {
-    });
-    const revisions = new Map([...activityById].map(([id, hint]) => [id, hint.viewRevision || 0]));
-    let listResp;
     try {
-      listResp = await ctx.core.request("sessions.list", {});
-      if (isPaused()) return;
-      state.disconnected = false;
-      state.error = "";
-    } catch (cause) {
-      if (isPaused()) return;
-      state.loading = false;
-      state.refreshing = false;
-      state.disconnected = isCoreDisconnectedError(cause);
-      state.error = errorText(cause);
-      notifyRender();
-      return;
-    }
-    const rawSessions = normalizeListResponse(listResp);
-    setSessions(rawSessions);
-    refreshAuxiliaryStatus?.();
-    const nowMs = Date.now();
-    const normalized = rawSessions.map(normalizeSessionItem).filter(Boolean);
-    const liveIds = new Set(normalized.map((s) => s.id));
-    for (const session of normalized) {
-      const cached = viewCache.get(session.id);
-      if (!cached) continue;
-      cached.displayCurrent = cached.displayCurrent && !cached.error && nowMs - cached.fetchedAt < IDLE_VIEW_CACHE_TTL_MS && cached.listTitle === session.title && cached.listModel === session.model && cached.listCwd === session.cwd && cached.updatedAtMs === session.updatedAtMs;
-      cached.approvalCurrent = Boolean(cached.approvalCurrent && session.pendingInteractionId && cached.listIdentity === approvalListIdentity(session) && !cached.error);
-    }
-    for (const cachedId of viewCache.keys()) {
-      if (!liveIds.has(cachedId)) {
-        viewCache.delete(cachedId);
-        tasksCache.delete(cachedId);
-      }
-    }
-    updateSessionClassification(liveIds);
-    state.loading = false;
-    state.lastUpdatedMs = nowMs;
-    notifyRender();
-    const candidates = normalized.filter((s) => shouldInspectSession(s, nowMs)).sort((a, b) => {
-      const pDiff = sessionInspectPriority(a) - sessionInspectPriority(b);
-      return pDiff !== 0 ? pDiff : b.updatedAtMs - a.updatedAtMs;
-    }).slice(0, MAX_INSPECTED_SESSIONS);
-    const candidateIds = new Set(candidates.map((s) => s.id));
-    for (const s of normalized) {
-      if (candidateIds.has(s.id)) continue;
-      const cached = viewCache.get(s.id);
-      if (cached?.view && viewHasActiveApprovals(cached.view) && !s.hasPendingInteraction && !WAITING_APPROVAL_STATES.has(s.status)) {
-        viewCache.delete(s.id);
-      }
-    }
-    const partialErrorIds = /* @__PURE__ */ new Set();
-    await runWithConcurrency(candidates, MAX_CONCURRENT_VIEWS, async (session) => {
-      if (isPaused()) return;
-      const cached = viewCache.get(session.id);
-      const priority = sessionInspectPriority(session);
-      const activityHint = activityById.get(session.id);
-      const viewRevision = revisions.get(session.id) || 0;
-      const isCurrent = () => !isPaused() && viewRevision === (activityById.get(session.id)?.viewRevision || 0);
-      if (!isCurrent()) return;
-      const hasFreshActivity = Boolean(activityHint && cached && activityHint.lastActivityMs > cached.fetchedAt);
-      const cachedHadApprovals = Boolean(cached?.view && viewHasActiveApprovals(cached.view));
-      const canReuse = Boolean(
-        !forceViews && !manual && cached && !cachedHadApprovals && priority === 3 && !hasFreshActivity && cached.displayCurrent && cached.updatedAtMs === session.updatedAtMs && cached.pendingInteraction === session.pendingInteraction && cached.status === session.status && nowMs - cached.fetchedAt < IDLE_VIEW_CACHE_TTL_MS
-      );
-      if (canReuse) return;
-      let view = null;
-      let viewFailed = false;
-      const viewFetchStartedAt = Date.now();
       try {
-        view = await ctx.core.request("sessions.view", { id: session.id });
-        if (!isCurrent()) return;
-        if (activityHint?.optimisticApprovals.size && viewHasExplicitApprovalSchema(view)) {
-          const pendingIds = collectLiveViewInteractionIds(view);
-          for (const [id, resolvedAt] of activityHint.optimisticApprovals) {
-            if (viewFetchStartedAt >= resolvedAt && !pendingIds.has(id)) activityHint.optimisticApprovals.delete(id);
-            else view = stripApprovalsFromView(view, id);
-          }
-        }
-        viewCache.set(session.id, {
-          view,
-          displayCurrent: true,
-          listTitle: session.title,
-          listCwd: session.cwd,
-          listModel: session.model,
-          approvalCurrent: true,
-          viewRevision,
-          listIdentity: approvalListIdentity(session),
-          fetchedAt: Date.now(),
-          fetchStartedAt: viewFetchStartedAt,
-          updatedAtMs: session.updatedAtMs,
-          pendingInteraction: session.pendingInteraction,
-          status: session.status,
-          error: ""
+        Promise.resolve(loadSettings?.(manual)).catch(() => {
         });
-        if (activityHint?.pending && activityHint.pending.size > 0 && viewHasExplicitApprovalSchema(view)) {
-          const liveIdsInView = collectLiveViewInteractionIds(view);
-          for (const [interactionId, info] of [...activityHint.pending.entries()]) {
-            const viewServerAt = parseTimestampMs(view?.session?.updated_at ?? view?.session?.updatedAt);
-            const wasBeforeView = info.publishedMs && viewServerAt ? info.publishedMs <= viewServerAt : info.receivedMs <= viewFetchStartedAt;
-            if (!liveIdsInView.has(interactionId) && wasBeforeView) activityHint.pending.delete(interactionId);
-          }
-        }
+      } catch {
+      }
+      void Promise.resolve().then(() => readHudSnapshot?.()).then((changed) => {
+        if (changed && !isPaused() && !state.disconnected) publishReady();
+      }).catch(() => {
+      });
+      const revisions = new Map([...activityById].map(([id, hint]) => [id, hint.viewRevision || 0]));
+      const wasDisconnected = Boolean(state.disconnected);
+      const listStartedAt = Date.now();
+      let listResp;
+      try {
+        listResp = await ctx.core.request("sessions.list", {});
+        if (isPaused()) return;
+        state.disconnected = false;
+        state.error = "";
       } catch (cause) {
+        if (isPaused()) return;
+        cancelPublication();
+        state.loading = false;
+        state.refreshing = false;
+        state.disconnected = isCoreDisconnectedError(cause);
+        state.error = errorText(cause);
+        notifyRender();
+        return;
+      }
+      const rawSessions = normalizeListResponse(listResp);
+      setSessions(rawSessions);
+      refreshAuxiliaryStatus?.();
+      const nowMs = Date.now();
+      const mustForceViews = Boolean(forceViews || wasDisconnected);
+      const normalized = rawSessions.map(normalizeSessionItem).filter(Boolean);
+      const liveIds = new Set(normalized.map((s) => s.id));
+      for (const session of normalized) {
+        const cached = viewCache.get(session.id);
+        if (!cached) continue;
+        const hint = activityById.get(session.id);
+        const currentRev = hint?.viewRevision || 0;
+        const revMatches = (cached.viewRevision || 0) === currentRev;
+        const sameTurn = revMatches || Boolean(cached.view) && !(hint?.turnStartedMs > 0 && cached.fetchStartedAt > 0 && hint.turnStartedMs > cached.fetchStartedAt) && approvalTurnMatches(session, cached.view, hint);
+        cached.displayCurrent = Boolean(cached.displayCurrent && !wasDisconnected && sameTurn && !cached.error && nowMs - cached.fetchedAt < IDLE_VIEW_CACHE_TTL_MS && cached.listTitle === session.title && cached.listModel === session.model && cached.listCwd === session.cwd && cached.updatedAtMs === session.updatedAtMs);
+        cached.approvalCurrent = Boolean(cached.approvalCurrent && !wasDisconnected && sameTurn && session.pendingInteractionId && cached.listIdentity === approvalListIdentity(session) && !cached.error);
+      }
+      for (const cachedId of viewCache.keys()) {
+        if (!liveIds.has(cachedId)) {
+          viewCache.delete(cachedId);
+          tasksCache.delete(cachedId);
+        }
+      }
+      updateSessionClassification(liveIds);
+      state.loading = false;
+      state.lastUpdatedMs = nowMs;
+      notifyRender();
+      const candidates = normalized.filter((s) => shouldInspectSession(s, nowMs)).sort((a, b) => {
+        const pDiff = sessionInspectPriority(a) - sessionInspectPriority(b);
+        return pDiff !== 0 ? pDiff : b.updatedAtMs - a.updatedAtMs;
+      }).slice(0, MAX_INSPECTED_SESSIONS);
+      const candidateIds = new Set(candidates.map((s) => s.id));
+      for (const s of normalized) {
+        if (candidateIds.has(s.id)) continue;
+        const cached = viewCache.get(s.id);
+        if (cached?.view && viewHasActiveApprovals(cached.view) && !s.hasPendingInteraction && !WAITING_APPROVAL_STATES.has(s.status) && !WAITING_APPROVAL_STATES.has(s.activity)) {
+          viewCache.delete(s.id);
+        }
+      }
+      const partialErrorIds = /* @__PURE__ */ new Set();
+      let sawDisconnect = false;
+      let sawStaleRevision = false;
+      let disconnectError = "";
+      await runWithConcurrency(candidates, MAX_CONCURRENT_VIEWS, async (session) => {
+        if (isPaused() || sawDisconnect) return;
+        const cached = viewCache.get(session.id);
+        const priority = sessionInspectPriority(session);
+        const activityHint = activityById.get(session.id);
+        const viewRevision = revisions.get(session.id) || 0;
+        const isCurrent = () => {
+          if (isPaused()) return false;
+          const liveRev = activityById.get(session.id)?.viewRevision || 0;
+          if (viewRevision !== liveRev) {
+            sawStaleRevision = true;
+            return false;
+          }
+          return true;
+        };
         if (!isCurrent()) return;
-        viewFailed = true;
-        partialErrorIds.add(session.id);
-        const latestCached = viewCache.get(session.id);
-        let fallbackView = latestCached?.view ? { ...latestCached.view, tasks: void 0 } : null;
-        const cachedFetchStart = latestCached?.fetchStartedAt || 0;
-        if (fallbackView && viewHasActiveApprovals(fallbackView)) {
-          const listCleared = parsePendingInteraction(session.raw?.pending_interaction, session.raw?.pendingInteraction).explicitNone || !session.hasPendingInteraction && !WAITING_APPROVAL_STATES.has(session.status) && !WAITING_APPROVAL_STATES.has(session.activity);
-          const allEnded = Boolean(activityHint?.allEndedReceivedMs > 0 && activityHint.allEndedReceivedMs >= cachedFetchStart);
-          if (listCleared || allEnded) {
-            fallbackView = stripApprovalsFromView(fallbackView, null);
-          } else if (activityHint?.endedIds && activityHint.endedIds.size > 0) {
-            for (const [endedId, entry] of activityHint.endedIds.entries()) {
-              const recvMs = typeof entry === "number" ? entry : Number(entry?.receivedAtMs) || 0;
-              if (recvMs >= cachedFetchStart) {
-                fallbackView = stripApprovalsFromView(fallbackView, endedId);
+        const hasFreshActivity = Boolean(activityHint && cached && activityHint.lastActivityMs > cached.fetchedAt);
+        const cachedHadApprovals = Boolean(cached?.view && viewHasActiveApprovals(cached.view));
+        const canReuse = Boolean(
+          !mustForceViews && !manual && cached && !cachedHadApprovals && priority === 3 && !hasFreshActivity && cached.displayCurrent && (cached.viewRevision || 0) === viewRevision && cached.updatedAtMs === session.updatedAtMs && cached.pendingInteraction === session.pendingInteraction && cached.status === session.status && nowMs - cached.fetchedAt < IDLE_VIEW_CACHE_TTL_MS
+        );
+        if (canReuse) return;
+        let view = null;
+        let viewFailed = false;
+        const viewFetchStartedAt = Date.now();
+        try {
+          view = await ctx.core.request("sessions.view", { id: session.id });
+          if (!isCurrent()) return;
+          const returnedId = view?.session?.id ?? view?.session?.session_id ?? view?.session?.sessionId;
+          if (view && typeof view === "object" && returnedId && returnedId !== session.id) {
+            throw new Error("会话详情响应与当前会话不匹配");
+          }
+          if (activityHint?.optimisticApprovals?.size && viewHasExplicitApprovalSchema(view)) {
+            const pendingIds = collectLiveViewInteractionIds(view);
+            for (const [id, resolvedAt] of activityHint.optimisticApprovals) {
+              if (viewFetchStartedAt >= resolvedAt && !pendingIds.has(id)) activityHint.optimisticApprovals.delete(id);
+              else view = stripApprovalsFromView(view, id);
+            }
+          }
+          viewCache.set(session.id, {
+            view,
+            displayCurrent: true,
+            listTitle: session.title,
+            listCwd: session.cwd,
+            listModel: session.model,
+            approvalCurrent: true,
+            viewRevision,
+            listIdentity: approvalListIdentity(session),
+            fetchedAt: viewFetchStartedAt,
+            fetchStartedAt: viewFetchStartedAt,
+            updatedAtMs: session.updatedAtMs,
+            pendingInteraction: session.pendingInteraction,
+            status: session.status,
+            error: ""
+          });
+          if (activityHint?.pending && activityHint.pending.size > 0 && viewHasExplicitApprovalSchema(view)) {
+            const liveIdsInView = collectLiveViewInteractionIds(view);
+            for (const [interactionId, info] of [...activityHint.pending.entries()]) {
+              const viewServerAt = parseTimestampMs(view?.session?.updated_at ?? view?.session?.updatedAt);
+              const wasBeforeView = info.publishedMs && viewServerAt ? info.publishedMs <= viewServerAt : info.receivedMs <= viewFetchStartedAt;
+              if (!liveIdsInView.has(interactionId) && wasBeforeView) activityHint.pending.delete(interactionId);
+            }
+          }
+        } catch (cause) {
+          if (!isCurrent()) return;
+          viewFailed = true;
+          partialErrorIds.add(session.id);
+          if (isCoreDisconnectedError(cause)) {
+            sawDisconnect = true;
+            disconnectError ||= errorText(cause);
+          }
+          const latestCached = viewCache.get(session.id);
+          const sameTurnCache = !(latestCached?.viewRevision !== void 0 && latestCached.viewRevision !== viewRevision);
+          let fallbackView = sameTurnCache && latestCached?.view ? { ...latestCached.view, tasks: void 0 } : null;
+          const cachedFetchStart = sameTurnCache ? latestCached?.fetchStartedAt || 0 : 0;
+          if (fallbackView && viewHasActiveApprovals(fallbackView)) {
+            const listCleared = parsePendingInteraction(session.raw?.pending_interaction, session.raw?.pendingInteraction).explicitNone || !session.hasPendingInteraction && !WAITING_APPROVAL_STATES.has(session.status) && !WAITING_APPROVAL_STATES.has(session.activity);
+            const allEnded = Boolean(activityHint?.allEndedReceivedMs > 0 && activityHint.allEndedReceivedMs >= cachedFetchStart);
+            if (listCleared || allEnded) {
+              fallbackView = stripApprovalsFromView(fallbackView, null);
+            } else {
+              if (activityHint?.endedIds && activityHint.endedIds.size > 0) {
+                for (const [endedId, entry] of activityHint.endedIds.entries()) {
+                  const recvMs = typeof entry === "number" ? entry : Number(entry?.receivedAtMs) || 0;
+                  if (recvMs >= cachedFetchStart) {
+                    fallbackView = stripApprovalsFromView(fallbackView, endedId);
+                  }
+                }
+              }
+              if (activityHint?.optimisticApprovals?.size && viewHasExplicitApprovalSchema(fallbackView) && viewHasActiveApprovals(fallbackView)) {
+                for (const id of activityHint.optimisticApprovals.keys()) {
+                  fallbackView = stripApprovalsFromView(fallbackView, id);
+                }
               }
             }
           }
+          view = fallbackView;
+          viewCache.set(session.id, {
+            view: fallbackView,
+            displayCurrent: false,
+            approvalCurrent: false,
+            viewRevision: fallbackView ? latestCached?.viewRevision ?? viewRevision : viewRevision,
+            fetchedAt: fallbackView ? latestCached?.fetchedAt || 0 : 0,
+            fetchStartedAt: fallbackView ? cachedFetchStart : 0,
+            updatedAtMs: fallbackView ? latestCached?.updatedAtMs || 0 : session.updatedAtMs,
+            pendingInteraction: fallbackView ? latestCached?.pendingInteraction || "" : session.pendingInteraction,
+            status: fallbackView ? latestCached?.status || "" : session.status,
+            error: errorText(cause)
+          });
         }
-        view = fallbackView;
-        viewCache.set(session.id, {
-          view: fallbackView,
-          fetchedAt: Date.now(),
-          fetchStartedAt: cachedFetchStart,
-          updatedAtMs: session.updatedAtMs,
-          pendingInteraction: session.pendingInteraction,
-          status: session.status,
-          error: errorText(cause)
-        });
+        if (!sawDisconnect) {
+          publishReady(cachedHadApprovals || viewHasActiveApprovals(view) || session.phase === "awaiting_approval" || session.hasPendingInteraction || state.approvals.some((item) => item.sessionId === session.id));
+        }
+        if (sawDisconnect) return;
+        const sessionListIdle = !session.busy && !session.mainTurnActive && (session.status === "idle" || session.activity === "idle");
+        const sessionConfirmedIdle = session.phase === "idle" || !session.phase && sessionListIdle;
+        const latestHint = activityById.get(session.id);
+        const queue = latestHint?.taskEvents;
+        if (sessionConfirmedIdle) {
+          tasksCache.delete(session.id);
+          return;
+        }
+        const cachedTasks = tasksCache.get(session.id);
+        const hasCachedActiveTasks = cachedTasks?.some(
+          (t) => t && t.detached !== false && !(t.ended_at || t.endedAt) && ACTIVE_TASK_STATES.has(String(t.status || "").toLowerCase())
+        );
+        const viewTasks = Array.isArray(view?.tasks) ? view.tasks : [];
+        if (priority > 2 && !viewTasks.length && !queue?.map.size && !hasCachedActiveTasks) return;
+        const queueAtTasksStart = activityById.get(session.id)?.taskEvents?.snapshot() || 0;
+        try {
+          const taskResp = await ctx.core.request("tasks.list", { id: session.id });
+          if (!isCurrent()) return;
+          const records = normalizeTaskListResponse(taskResp);
+          const liveQueue = activityById.get(session.id)?.taskEvents;
+          tasksCache.set(session.id, liveQueue ? liveQueue.mergeSnapshot(records, liveQueue.snapshot(), queueAtTasksStart, viewTasks) : records);
+        } catch (cause) {
+          if (!isCurrent()) return;
+          partialErrorIds.add(session.id);
+          if (isCoreDisconnectedError(cause)) {
+            sawDisconnect = true;
+            disconnectError ||= errorText(cause);
+          }
+          const fallback = viewFailed ? [] : queue?.reconcileMembership(viewTasks, 0) ?? viewTasks;
+          tasksCache.set(session.id, fallback.map((task) => ({ ...task, observationCoverage: "limited" })));
+        }
+        if (!sawDisconnect) publishReady();
+      });
+      if (isPaused()) return;
+      cancelPublication();
+      for (const sid of activityById.keys()) {
+        const hint = activityById.get(sid);
+        if (!liveIds.has(sid) && !(hint?.lastActivityMs > listStartedAt)) activityById.delete(sid);
       }
-      publishReady(cachedHadApprovals || viewHasActiveApprovals(view) || session.phase === "awaiting_approval" || session.hasPendingInteraction || state.approvals.some((item) => item.sessionId === session.id));
-      const sessionListIdle = !session.busy && !session.mainTurnActive && (session.status === "idle" || session.activity === "idle");
-      const sessionConfirmedIdle = session.phase === "idle" || !session.phase && sessionListIdle;
-      const latestHint = activityById.get(session.id);
-      const queue = latestHint?.taskEvents;
-      if (sessionConfirmedIdle) {
-        tasksCache.delete(session.id);
-        return;
+      for (const sid of runningSinceMap.keys()) {
+        if (!liveIds.has(sid)) runningSinceMap.delete(sid);
       }
-      const cachedTasks = tasksCache.get(session.id);
-      const hasCachedActiveTasks = cachedTasks?.some(
-        (t) => t && t.detached !== false && !(t.ended_at || t.endedAt) && ACTIVE_TASK_STATES.has(String(t.status || "").toLowerCase())
-      );
-      const viewTasks = Array.isArray(view?.tasks) ? view.tasks : [];
-      if (priority > 2 && !viewTasks.length && !queue?.map.size && !hasCachedActiveTasks) return;
-      const queueAtTasksStart = activityById.get(session.id)?.taskEvents?.snapshot() || 0;
-      try {
-        const taskResp = await ctx.core.request("tasks.list", { id: session.id });
-        if (!isCurrent()) return;
-        const records = normalizeTaskListResponse(taskResp);
-        const liveQueue = activityById.get(session.id)?.taskEvents;
-        tasksCache.set(session.id, liveQueue ? liveQueue.mergeSnapshot(records, liveQueue.snapshot(), queueAtTasksStart, viewTasks) : records);
-      } catch {
-        if (!isCurrent()) return;
-        partialErrorIds.add(session.id);
-        const fallback = viewFailed ? [] : queue?.reconcileMembership(viewTasks, 0) ?? viewTasks;
-        tasksCache.set(session.id, fallback.map((task) => ({ ...task, observationCoverage: "limited" })));
+      updateSessionClassification(liveIds);
+      state.partialErrorCount = partialErrorIds.size;
+      if (sawDisconnect) {
+        state.disconnected = true;
+        state.error = disconnectError;
+      } else {
+        state.error = "";
+        state.lastUpdatedMs = Date.now();
       }
-      publishReady();
-    });
-    if (isPaused()) return;
-    cancelPublication();
-    for (const sid of activityById.keys()) {
-      if (!liveIds.has(sid)) activityById.delete(sid);
-    }
-    for (const sid of runningSinceMap.keys()) {
-      if (!liveIds.has(sid)) runningSinceMap.delete(sid);
-    }
-    updateSessionClassification(liveIds);
-    state.partialErrorCount = partialErrorIds.size;
-    state.error = "";
-    state.loading = false;
-    state.refreshing = false;
-    state.lastUpdatedMs = Date.now();
-    maybeAutoShowHud();
-    notifyRender();
-    if (manual && partialErrorIds.size === 0) {
-      setNotice("已刷新", "success");
+      state.loading = false;
+      state.refreshing = false;
+      if (!sawDisconnect) maybeAutoShowHud();
+      notifyRender();
+      if (!sawDisconnect && !state.disconnected && partialErrorIds.size === 0) {
+        if (!sawStaleRevision) onSnapshotReady?.();
+        if (manual) {
+          setNotice("已刷新", "success");
+        }
+      }
+    } finally {
+      if (manual) state.refreshing = false;
     }
   }
   refreshSnapshot.cancelPublication = cancelPublication;
   return refreshSnapshot;
+}
+
+// plugins/cockpit-src/src/model/away-summary.js
+var MAX_DISPLAY_ITEMS = 5;
+var MAX_BASELINE_KEYS = 2e3;
+var MAX_TRACKED_ITEMS = 500;
+var MAX_TITLE_LEN = 80;
+var MAX_KEY_LEN = 160;
+var BUCKETS = [
+  ["approval", "approvals"],
+  ["error", "stalledOrError"],
+  ["suspected", "suspected"]
+];
+function textOf(value) {
+  return typeof value === "string" ? value.trim() : "";
+}
+function hashToken(text2) {
+  let h1 = 2166136261;
+  let h2 = 16777619;
+  for (let i = 0; i < text2.length; i += 1) {
+    const code = text2.charCodeAt(i);
+    h1 ^= code;
+    h1 = Math.imul(h1, 16777619);
+    h2 ^= code;
+    h2 = Math.imul(h2, 2246822507);
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`;
+}
+function isSnapshotTrusted(snapshot) {
+  if (!snapshot || typeof snapshot !== "object") return false;
+  if (snapshot.disconnected) return false;
+  if (snapshot.complete === false) return false;
+  if (snapshot.loading) return false;
+  if (snapshot.refreshing) return false;
+  if (snapshot.error) return false;
+  if (Number(snapshot.partialErrorCount) > 0) return false;
+  return true;
+}
+function isValidCard(item, bucket) {
+  if (!item || typeof item !== "object") return false;
+  if (item.archived || item.hidden || item.ignored || item.dismissed || item.expired) return false;
+  if (bucket === "approval") {
+    if (item.resolved || item.answered || item.active === false) return false;
+    return true;
+  }
+  if (item.kind === "CACHE_MISS_SPIKE" || item.level === "long_running" || item.resolved) return false;
+  return true;
+}
+function containsSensitiveField(rawKey, item) {
+  const fields = [item.command, item.reason, item.summary, item.description];
+  for (const field of fields) {
+    if (typeof field === "string" && field.length >= 4 && rawKey.includes(field)) {
+      return true;
+    }
+  }
+  return false;
+}
+function safeDisplayKey(rawKey, item, fallback) {
+  if (!rawKey) return fallback;
+  if (rawKey.startsWith("task:")) {
+    try {
+      const parsed = JSON.parse(rawKey.slice(5));
+      if (Array.isArray(parsed) && parsed.length >= 11 && typeof parsed[10] === "string" && parsed[10]) {
+        const redacted = parsed.slice();
+        redacted[10] = `h:${hashToken(parsed[10])}`;
+        const next = `task:${JSON.stringify(redacted)}`;
+        return next.length > MAX_KEY_LEN ? `task:h:${hashToken(rawKey)}` : next;
+      }
+    } catch {
+      return `task:h:${hashToken(rawKey)}`;
+    }
+  }
+  if (rawKey.length > MAX_KEY_LEN || /\s/.test(rawKey) || containsSensitiveField(rawKey, item)) {
+    return `k:${hashToken(rawKey)}`;
+  }
+  return rawKey;
+}
+function sanitizeTitle(item, sessionId) {
+  const raw = textOf(item?.sessionTitle) || textOf(item?.title) || (sessionId ? `会话 ${sessionId.slice(0, 8)}` : "未命名会话");
+  const collapsed = raw.replace(/\s+/g, " ").trim();
+  return collapsed.length > MAX_TITLE_LEN ? `${collapsed.slice(0, MAX_TITLE_LEN - 1)}…` : collapsed;
+}
+function projectCard(item, bucket, orderIndex) {
+  if (!isValidCard(item, bucket)) return null;
+  const sessionId = textOf(item.sessionId) || textOf(item.session_id);
+  const rawKey = textOf(item.key);
+  const interactionId = textOf(item.interactionId) || textOf(item.interaction_id);
+  const taskId = textOf(item.taskId) || textOf(item.task_id);
+  const agentId = textOf(item.agentId) || textOf(item.agent_id) || "main";
+  const runId = textOf(item.runId) || textOf(item.run_id);
+  const turnId = textOf(item.turnId) || textOf(item.turn_id);
+  const toolName = textOf(item.toolName);
+  const fallbackId = bucket === "approval" ? interactionId ? `${sessionId}:${interactionId}` : toolName ? `${sessionId}:${toolName}` : "" : taskId ? `task:${sessionId}:${agentId}:${taskId}:${runId || Number(item.startedAtMs) || turnId || bucket}` : sessionId ? `${bucket === "error" ? "stalled" : "suspected"}:${sessionId}` : "";
+  if (!rawKey && !fallbackId) return null;
+  const identitySource = bucket === "approval" && interactionId ? `approval-id:${sessionId}:${interactionId}` : rawKey || fallbackId;
+  const identityHash = hashToken(identitySource);
+  const dedupeHash = rawKey ? hashToken(rawKey) : identityHash;
+  const baselineKey = `${bucket}:${identityHash}`;
+  const safeFallback = fallbackId ? safeDisplayKey(fallbackId, item, `k:${identityHash}`) : `k:${identityHash}`;
+  const key2 = safeDisplayKey(rawKey, item, safeFallback);
+  const title = sanitizeTitle(item, sessionId);
+  const turnHash = bucket === "error" && !taskId && turnId ? hashToken(turnId) : "";
+  const rank = bucket === "approval" ? 0 : bucket === "error" ? 1 : 2;
+  const subRank = bucket === "error" ? item.kind === "error" ? 0 : item.kind === "recovering" ? 1 : 2 : 0;
+  return { identityHash, dedupeHash, baselineKey, turnHash, key: key2, sessionId, title, kind: bucket, rank, subRank, orderIndex };
+}
+function compareEntries(a, b) {
+  return a.rank - b.rank || a.subRank - b.subRank || a.orderIndex - b.orderIndex;
+}
+function formatSummary(summary) {
+  if (!summary || summary.tracked.length === 0) return null;
+  const items = summary.tracked.slice(0, MAX_DISPLAY_ITEMS).map((entry) => ({
+    key: entry.key,
+    sessionId: entry.sessionId,
+    title: entry.title,
+    kind: entry.kind
+  }));
+  return { items, total: summary.total };
+}
+function createAwaySummary() {
+  let baseline = null;
+  let baselineTruncated = false;
+  let summary = null;
+  function read() {
+    return formatSummary(summary);
+  }
+  function leave(snapshot) {
+    if (baseline !== null) return read();
+    if (!isSnapshotTrusted(snapshot)) return read();
+    const nextBaseline = /* @__PURE__ */ new Map();
+    let truncated = false;
+    outer: for (const [bucket, listKey] of BUCKETS) {
+      const list = Array.isArray(snapshot[listKey]) ? snapshot[listKey] : [];
+      for (let i = 0; i < list.length; i += 1) {
+        const entry = projectCard(list[i], bucket, i);
+        if (!entry) continue;
+        if (!nextBaseline.has(entry.baselineKey)) {
+          if (nextBaseline.size >= MAX_BASELINE_KEYS) {
+            truncated = true;
+            break outer;
+          }
+          nextBaseline.set(entry.baselineKey, entry.turnHash);
+        } else if (!nextBaseline.get(entry.baselineKey) && entry.turnHash) {
+          nextBaseline.set(entry.baselineKey, entry.turnHash);
+        }
+      }
+    }
+    baseline = truncated ? /* @__PURE__ */ new Map() : nextBaseline;
+    baselineTruncated = truncated;
+    summary = null;
+    return read();
+  }
+  function returnTo(snapshot) {
+    if (baseline === null) return read();
+    if (!isSnapshotTrusted(snapshot)) return read();
+    const currentBaseline = baseline;
+    const wasTruncated = baselineTruncated;
+    baseline = null;
+    baselineTruncated = false;
+    if (wasTruncated) {
+      summary = null;
+      return null;
+    }
+    const candidates = [];
+    const seen = /* @__PURE__ */ new Set();
+    let total = 0;
+    for (const [bucket, listKey] of BUCKETS) {
+      const list = Array.isArray(snapshot[listKey]) ? snapshot[listKey] : [];
+      for (let i = 0; i < list.length; i += 1) {
+        const entry = projectCard(list[i], bucket, i);
+        if (!entry) continue;
+        if (seen.has(entry.dedupeHash) || seen.has(entry.identityHash)) continue;
+        seen.add(entry.dedupeHash);
+        seen.add(entry.identityHash);
+        if (currentBaseline.has(entry.baselineKey)) {
+          const baseTurn = currentBaseline.get(entry.baselineKey);
+          if (!baseTurn || !entry.turnHash || baseTurn === entry.turnHash) {
+            continue;
+          }
+        }
+        total += 1;
+        candidates.push({
+          baselineKey: entry.baselineKey,
+          turnHash: entry.turnHash,
+          key: entry.key,
+          sessionId: entry.sessionId,
+          title: entry.title,
+          kind: entry.kind,
+          rank: entry.rank,
+          subRank: entry.subRank,
+          orderIndex: entry.orderIndex
+        });
+        if (candidates.length >= MAX_TRACKED_ITEMS * 2) {
+          candidates.sort(compareEntries);
+          candidates.length = MAX_TRACKED_ITEMS;
+        }
+      }
+    }
+    if (candidates.length === 0) {
+      summary = null;
+      return null;
+    }
+    candidates.sort(compareEntries);
+    if (candidates.length > MAX_TRACKED_ITEMS) {
+      candidates.length = MAX_TRACKED_ITEMS;
+    }
+    summary = { tracked: candidates, total };
+    return read();
+  }
+  function update(snapshot) {
+    if (!summary) return null;
+    if (!isSnapshotTrusted(snapshot)) return read();
+    const byBaselineKey = /* @__PURE__ */ new Map();
+    for (const entry of summary.tracked) {
+      byBaselineKey.set(entry.baselineKey, entry);
+    }
+    const stillPresent = /* @__PURE__ */ new Set();
+    for (const [bucket, listKey] of BUCKETS) {
+      const list = Array.isArray(snapshot[listKey]) ? snapshot[listKey] : [];
+      for (let i = 0; i < list.length; i += 1) {
+        const entry = projectCard(list[i], bucket, i);
+        if (!entry) continue;
+        const tracked = byBaselineKey.get(entry.baselineKey);
+        if (!tracked) continue;
+        if (tracked.turnHash && entry.turnHash && tracked.turnHash !== entry.turnHash) continue;
+        stillPresent.add(entry.baselineKey);
+      }
+    }
+    summary.tracked = summary.tracked.filter((entry) => stillPresent.has(entry.baselineKey));
+    summary.total = summary.tracked.length;
+    if (summary.tracked.length === 0) {
+      summary = null;
+    }
+    return read();
+  }
+  function dismiss() {
+    summary = null;
+    return null;
+  }
+  function reset() {
+    baseline = null;
+    baselineTruncated = false;
+    summary = null;
+    return null;
+  }
+  return { leave, returnTo, update, dismiss, reset, read };
+}
+
+// plugins/cockpit-src/src/model/parallel-edits.js
+var MAX_SESSIONS = 128;
+var MAX_MESSAGES = 128;
+var MAX_CALLS = 32;
+var EDIT_TOOLS = /* @__PURE__ */ new Set([
+  "edit",
+  "editfile",
+  "edit_file",
+  "multiedit",
+  "multi_edit",
+  "write",
+  "writefile",
+  "write_file",
+  "createfile",
+  "create_file",
+  "strreplace",
+  "str_replace",
+  "strreplacefile",
+  "str_replace_file",
+  "replaceinfile",
+  "replace_in_file",
+  "replacefilecontent",
+  "replace_file_content"
+]);
+var SUCCESS_STATUSES = /* @__PURE__ */ new Set(["completed", "complete", "succeeded", "success", "done", "ok"]);
+var isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+var nonEmpty = (v) => typeof v === "string" && v.trim().length > 0;
+var outputFailed = (o) => isObj(o) && (o.isError === true || o.is_error === true || o.ok === false || o.success === false || o.error != null && o.error !== false && o.error !== "");
+function cleanParts(str) {
+  const parts = [];
+  for (const seg of str.split("/")) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") return null;
+    parts.push(seg);
+  }
+  return parts;
+}
+function normAbs(raw) {
+  if (!nonEmpty(raw) || raw !== raw.trim() || raw.includes("\0")) return null;
+  const s = raw.replace(/\\/g, "/");
+  let root, rest;
+  if (/^[A-Za-z]:(\/|$)/.test(s)) {
+    root = s[0].toLowerCase() + ":/";
+    rest = s.slice(2);
+  } else if (s.startsWith("/") && !s.startsWith("//")) {
+    root = "/";
+    rest = s.slice(1);
+  } else return null;
+  const parts = cleanParts(rest);
+  return parts ? { root, parts, key: root + parts.join("/") } : null;
+}
+function normFile(cwdAbs, raw) {
+  if (!nonEmpty(raw) || raw !== raw.trim() || raw.includes("\0")) return null;
+  if (cwdAbs.root === "/" && raw.includes("\\")) return null;
+  const s = raw.replace(/\\/g, "/");
+  if (!s.startsWith("/") && !/^[A-Za-z]:/.test(s)) {
+    const parts = cleanParts(s);
+    return parts && parts.length ? parts.join("/") : null;
+  }
+  const abs = normAbs(s);
+  if (!abs || abs.root !== cwdAbs.root || abs.parts.length <= cwdAbs.parts.length) return null;
+  return cwdAbs.parts.every((p, i) => abs.parts[i] === p) ? abs.parts.slice(cwdAbs.parts.length).join("/") : null;
+}
+function nonMain(obj) {
+  const agent = isObj(obj.agent) ? obj.agent.id ?? obj.agent.name : obj.agent;
+  return [obj.agentId, obj.agent_id, agent].some((v) => v != null && v !== "" && v !== "main");
+}
+function currentTurnId(turns) {
+  if (!Array.isArray(turns) || !turns.length || turns.length > 4096) return null;
+  const ids = /* @__PURE__ */ new Set(), ordinals = /* @__PURE__ */ new Set();
+  let bestId = null, bestOrd = -Infinity;
+  for (const t of turns) {
+    if (!isObj(t) || nonMain(t) || !Number.isSafeInteger(t.ordinal) || t.ordinal < 0) return null;
+    const rawIds = [t.turn_id, t.id, t.turnId].filter((v) => v !== void 0 && v !== null);
+    if (!rawIds.length || !nonEmpty(rawIds[0]) || !rawIds.every((v) => v === rawIds[0])) return null;
+    if (ids.has(rawIds[0]) || ordinals.has(t.ordinal)) return null;
+    ids.add(rawIds[0]);
+    ordinals.add(t.ordinal);
+    if (t.ordinal > bestOrd) {
+      bestOrd = t.ordinal;
+      bestId = rawIds[0];
+    }
+  }
+  return bestId;
+}
+function collectFiles(view, cwdAbs) {
+  const files = /* @__PURE__ */ new Set();
+  const turnId = currentTurnId(view.turns);
+  if (!turnId || !Array.isArray(view.messages)) return files;
+  const calls = /* @__PURE__ */ new Map();
+  for (const msg of view.messages.slice(-MAX_MESSAGES)) {
+    if (!isObj(msg) || msg.turnId !== turnId || msg.role !== "assistant") continue;
+    if (nonMain(msg) || msg.turn_id && msg.turn_id !== turnId) continue;
+    if (!Array.isArray(msg.toolCalls)) continue;
+    for (const call of msg.toolCalls.slice(-MAX_CALLS)) {
+      if (!isObj(call) || !nonEmpty(call.id)) continue;
+      calls.set(call.id, calls.has(call.id) ? null : call);
+    }
+  }
+  for (const call of calls.values()) {
+    if (!call || typeof call.name !== "string" || typeof call.status !== "string") continue;
+    if (!EDIT_TOOLS.has(call.name.toLowerCase()) || !SUCCESS_STATUSES.has(call.status.toLowerCase())) continue;
+    if (nonMain(call) || call.taskId || call.task_id || [call.exitCode, call.output?.exitCode, call.output?.exit_code].some((n) => n != null && n !== 0) || outputFailed(call) || outputFailed(call.output) || !isObj(call.input)) continue;
+    if ([call.state, call.output?.status].some((v) => v && !SUCCESS_STATUSES.has(String(v).toLowerCase()))) continue;
+    const paths = [call.input.path, call.input.file_path].filter((v) => v !== void 0 && v !== null);
+    if (!paths.length || !nonEmpty(paths[0]) || paths[0].length > 4096 || !paths.every((v) => v === paths[0])) continue;
+    const rel = normFile(cwdAbs, paths[0]);
+    if (rel) files.add(rel);
+  }
+  return files;
+}
+function parallelEdits(rows) {
+  const result = /* @__PURE__ */ new Map();
+  if (!Array.isArray(rows) || !rows.length) return result;
+  const bySession = /* @__PURE__ */ new Map();
+  for (const row of rows.slice(-MAX_SESSIONS)) {
+    if (!isObj(row) || !nonEmpty(row.sessionId)) continue;
+    bySession.delete(row.sessionId);
+    const cwdAbs = normAbs(row.cwd), view = row.view;
+    if (!cwdAbs || !isObj(view) || !isObj(view.session) || view.session.id !== row.sessionId) continue;
+    const files = collectFiles(view, cwdAbs);
+    if (view.session.cwd && view.session.cwd !== row.cwd) continue;
+    if (files.size) bySession.set(row.sessionId, { cwdKey: cwdAbs.key, files });
+  }
+  const byCwd = /* @__PURE__ */ new Map();
+  for (const [sessionId, entry] of bySession) {
+    let group = byCwd.get(entry.cwdKey);
+    if (!group) byCwd.set(entry.cwdKey, group = { sessions: [], counts: /* @__PURE__ */ new Map() });
+    group.sessions.push([sessionId, entry.files]);
+    for (const f of entry.files) group.counts.set(f, (group.counts.get(f) ?? 0) + 1);
+  }
+  for (const group of byCwd.values()) {
+    for (const [sessionId, files] of group.sessions) {
+      let overlap = 0;
+      for (const f of files) if (group.counts.get(f) > 1) overlap++;
+      if (overlap > 0) result.set(sessionId, overlap);
+    }
+  }
+  return result;
+}
+
+// plugins/build/shared/metrics.js
+function parseTimestampMs2(value) {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    return value < 1e12 ? value * 1e3 : value;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return 0;
+    if (/^\d+(\.\d+)?$/.test(trimmed)) {
+      const n = Number(trimmed);
+      if (Number.isFinite(n) && n > 0) return n < 1e12 ? n * 1e3 : n;
+    }
+    const ms = Date.parse(trimmed);
+    return Number.isFinite(ms) && ms > 0 ? ms : 0;
+  }
+  return 0;
+}
+function normalizedStatus(value) {
+  return typeof value === "string" ? value.trim().toLowerCase() : "";
+}
+
+// plugins/ledger-src/src/model/format.js
+function finiteInt(...candidates) {
+  for (const raw of candidates) {
+    if (typeof raw === "number" && Number.isFinite(raw) && Math.trunc(raw) === raw) {
+      return raw;
+    }
+    if (typeof raw === "string") {
+      const trimmed = raw.trim();
+      if (/^-?\d+$/.test(trimmed)) {
+        const parsed = Number.parseInt(trimmed, 10);
+        if (Number.isFinite(parsed)) return parsed;
+      }
+    }
+  }
+  return null;
+}
+function finiteNumber(...candidates) {
+  for (const raw of candidates) {
+    if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+    if (typeof raw === "string" && raw.trim() !== "") {
+      const parsed = Number(raw.trim());
+      if (Number.isFinite(parsed)) return parsed;
+    }
+  }
+  return null;
+}
+function truncateOutput(text2, limit = 4e3) {
+  const raw = String(text2 ?? "");
+  if (raw.length <= limit) return { text: raw, truncated: false, totalChars: raw.length };
+  const headSize = Math.floor(limit * 0.45);
+  const tailSize = limit - headSize;
+  const omitted = raw.length - headSize - tailSize;
+  return {
+    text: `${raw.slice(0, headSize)}
+
+…（中间省略 ${omitted} 字符）…
+
+${raw.slice(raw.length - tailSize)}`,
+    truncated: true,
+    totalChars: raw.length
+  };
+}
+function parseJsonObjectSafe(value) {
+  if (value && typeof value === "object" && !Array.isArray(value)) return value;
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed[0] !== "{" && trimmed[0] !== "[") return null;
+  try {
+    const parsed = JSON.parse(trimmed);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+// plugins/ledger-src/src/model/verdict.js
+var FAILED_STATUSES = /* @__PURE__ */ new Set([
+  "failed",
+  "error",
+  "errored",
+  "timeout",
+  "timed_out",
+  "denied",
+  "rejected",
+  "crashed",
+  "exception",
+  "cancelled",
+  "canceled",
+  "aborted"
+]);
+var SUCCESS_STATUSES2 = /* @__PURE__ */ new Set([
+  "completed",
+  "succeeded",
+  "success",
+  "ok",
+  "done",
+  "passed"
+]);
+var INFLIGHT_STATUSES = /* @__PURE__ */ new Set([
+  "running",
+  "pending",
+  "in_progress",
+  "waiting",
+  "awaiting_approval",
+  "started",
+  "queued",
+  "streaming"
+]);
+var STRONG_OUTPUT_FAILURE_RE = /(?:(?:^|\n)\s*(?:---\s*FAIL:|FAIL\t|FAIL\s+\S|npm ERR!|ERR_PNPM_|Command failed|Build failed|Tests? failed|panic:|Traceback \(most recent call last\):|AssertionError:|SyntaxError:|ReferenceError:|TypeError:|fatal:|ERROR:\s|error\[E\d+\]:)|\berror\s+TS\d+:)/m;
+var EXIT_CODE_PATTERNS = [
+  /(?:process|command)?\s*exited\s+with\s+(?:exit\s+)?(?:code|status)\s*[:=]?\s*(-?\d+)/gi,
+  /(?:exit|return)\s*[_ -]?\s*(?:code|status)\s*[:=]\s*(-?\d+)/gi,
+  /\b(?:exit|return)[_\s-]+(?:code|status)\s+(-?\d+)\b/gi,
+  /(?:退出码|返回码)\s*[:：=]\s*(-?\d+)/gi,
+  /\brc\s*=\s*(-?\d+)\b/gi
+];
+var HOST_FAILURE_TAIL_RE = /command failed with exit code:\s*(-?\d+)\.?\s*$/i;
+function extractHostFailureExitCode(text2) {
+  if (typeof text2 !== "string" || !text2.trim()) return null;
+  const lines = text2.split(/\r?\n/);
+  const tailLines = lines.slice(Math.max(0, lines.length - 3));
+  for (const line of tailLines) {
+    const match = HOST_FAILURE_TAIL_RE.exec(line.trim());
+    if (match) {
+      const parsed = Number.parseInt(match[1], 10);
+      if (Number.isFinite(parsed) && parsed !== 0 && parsed >= -255 && parsed <= 65535) {
+        return parsed;
+      }
+    }
+  }
+  return null;
+}
+function extractExitCodeFromText(text2) {
+  if (typeof text2 !== "string" || !text2.trim()) return null;
+  const lines = text2.split(/\r?\n/);
+  const tailWindow = lines.slice(Math.max(0, lines.length - 30)).join("\n");
+  const headWindow = lines.slice(0, Math.min(lines.length, 10)).join("\n");
+  for (const scope of [tailWindow, headWindow, text2]) {
+    let found = null;
+    for (const pattern of EXIT_CODE_PATTERNS) {
+      pattern.lastIndex = 0;
+      let match;
+      while ((match = pattern.exec(scope)) !== null) {
+        const parsed = Number.parseInt(match[1], 10);
+        if (Number.isFinite(parsed) && parsed >= -255 && parsed <= 65535) {
+          found = parsed;
+        }
+      }
+      if (found !== null) return found;
+    }
+  }
+  return null;
+}
+function extractExplicitExitCode(obj) {
+  if (!obj || typeof obj !== "object") return null;
+  const direct = finiteInt(
+    obj.exitCode,
+    obj.exit_code,
+    obj.returnCode,
+    obj.return_code,
+    obj.returncode,
+    obj.statusCode,
+    obj.exitStatus,
+    obj.exit_status
+  );
+  if (direct !== null) return direct;
+  const nestedKeys = ["output", "result", "metadata", "meta", "details", "error"];
+  for (const key2 of nestedKeys) {
+    const child = obj[key2];
+    if (child && typeof child === "object" && !Array.isArray(child)) {
+      const nested = finiteInt(
+        child.exitCode,
+        child.exit_code,
+        child.returnCode,
+        child.return_code,
+        child.returncode,
+        child.exitStatus,
+        child.exit_status
+      );
+      if (nested !== null) return nested;
+    }
+  }
+  return null;
+}
+var BACKGROUND_START_RE = /(?:^|\n)task_id:\s*\S+[\s\S]{0,600}?(?:^|\n)status:\s*(?:running|pending|queued|starting)\b/i;
+var BACKGROUND_HINT_RE = /(?:automatic_notification:\s*true|human_shell_hint:|runs in the background|moved this task to the background|started in background|running in background|completion arrives automatically)/i;
+function isBackgroundLaunchReceipt(callRecord, outputText) {
+  const rawInput = callRecord?.input && typeof callRecord.input === "object" ? callRecord.input : callRecord?.arguments && typeof callRecord.arguments === "object" ? callRecord.arguments : null;
+  const inputBg = Boolean(
+    callRecord?.run_in_background === true || callRecord?.runInBackground === true || callRecord?.background === true || rawInput?.run_in_background === true || rawInput?.runInBackground === true || rawInput?.background === true
+  );
+  const text2 = String(outputText ?? "");
+  const explicitObjCode = extractExplicitExitCode(callRecord);
+  if (explicitObjCode !== null) return false;
+  if (BACKGROUND_START_RE.test(text2)) return true;
+  if (inputBg && (BACKGROUND_HINT_RE.test(text2) || /^task_id:\s*\S+/im.test(text2) || !text2.trim())) {
+    return true;
+  }
+  if (/^task_id:\s*\S+/im.test(text2) && BACKGROUND_HINT_RE.test(text2) && !/^exit_code:\s*-?\d+/im.test(text2)) {
+    return true;
+  }
+  return false;
+}
+function noExecutedTests(output) {
+  if (/^\s*(?:no tests (?:to run|ran|collected|found)|0 tests? (?:run|executed))(?:[.!… ]|$)/im.test(output)) return true;
+  const goPackages = output.match(/^ok[ \t]+[^\r\n]+/gm) || [];
+  return goPackages.length > 0 && goPackages.every((line) => line.includes("[no tests to run]"));
+}
+function evaluateCommandVerdict(callRecord, outputText) {
+  const status = normalizedStatus(callRecord.status || callRecord.outcome || callRecord.state);
+  const explicitObjCode = extractExplicitExitCode(callRecord);
+  const hasErrorFlag = callRecord.isError === true || callRecord.is_error === true || callRecord.failed === true || callRecord.ok === false || callRecord.success === false || callRecord.output && typeof callRecord.output === "object" && (callRecord.output.isError === true || callRecord.output.is_error === true || callRecord.output.failed === true || callRecord.output.ok === false || callRecord.output.success === false);
+  const hasErrorField = callRecord.error !== void 0 && callRecord.error !== null && callRecord.error !== false && callRecord.error !== "" || typeof callRecord.errorCode === "string" && callRecord.errorCode.trim() !== "" || typeof callRecord.error_code === "string" && callRecord.error_code.trim() !== "" || /^错误[:：]/.test(String(outputText ?? "").trim());
+  const output = String(outputText ?? "");
+  const outputLooksFailed = STRONG_OUTPUT_FAILURE_RE.test(output);
+  const hostTailCode = extractHostFailureExitCode(output);
+  const inflight = INFLIGHT_STATUSES.has(status) || isBackgroundLaunchReceipt(callRecord, output);
+  if (inflight) {
+    return { verdict: "running", exitCode: null, exitSource: INFLIGHT_STATUSES.has(status) ? "status" : "background", inferred: false };
+  }
+  if (explicitObjCode !== null) {
+    return {
+      verdict: explicitObjCode === 0 ? "passed" : "failed",
+      exitCode: explicitObjCode,
+      exitSource: "field",
+      inferred: false,
+      outputWarning: explicitObjCode === 0 && /\b(?:errors?|fail(?:ed|ure|ures)?)\b|错误|失败/i.test(output),
+      noTestsRan: explicitObjCode === 0 && noExecutedTests(output)
+    };
+  }
+  if (hasErrorFlag || hasErrorField || FAILED_STATUSES.has(status)) {
+    return { verdict: "failed", exitCode: hostTailCode, exitSource: hostTailCode !== null || /^错误[:：]/.test(output.trim()) ? "output" : "status", inferred: hostTailCode !== null || /^错误[:：]/.test(output.trim()) };
+  }
+  if (hostTailCode !== null) {
+    return {
+      verdict: "failed",
+      exitCode: hostTailCode,
+      exitSource: "output",
+      inferred: true
+    };
+  }
+  const inferredTextCode = extractExitCodeFromText(outputText);
+  if (inferredTextCode !== null && inferredTextCode !== 0) {
+    return {
+      verdict: "failed",
+      exitCode: inferredTextCode,
+      exitSource: "output",
+      inferred: true
+    };
+  }
+  if (outputLooksFailed) {
+    return {
+      verdict: "failed",
+      exitCode: null,
+      exitSource: "output",
+      inferred: true
+    };
+  }
+  const hasExplicitOk = (callRecord.isError === false || callRecord.is_error === false || callRecord.ok === true || callRecord.success === true || SUCCESS_STATUSES2.has(status)) && !outputLooksFailed;
+  const inflightPlaceholderOnly = /^\s*[（(]\s*(?:running|pending|input|started|waiting|awaiting_approval)\s*[）)]\s*$/i.test(String(outputText ?? ""));
+  if (hasExplicitOk && !inflightPlaceholderOnly) {
+    return {
+      verdict: "passed",
+      exitCode: null,
+      exitSource: "status",
+      inferred: true
+    };
+  }
+  return {
+    verdict: "unknown",
+    exitCode: null,
+    exitSource: "unknown",
+    inferred: false
+  };
+}
+
+// plugins/ledger-src/src/services/history.js
+var COMMAND_TOOL_NAMES = /* @__PURE__ */ new Set([
+  "bash",
+  "shell",
+  "sh",
+  "zsh",
+  "cmd",
+  "powershell",
+  "pwsh",
+  "terminal",
+  "exec",
+  "execute",
+  "command",
+  "runcommand",
+  "run_command",
+  "exec_command",
+  "execute_command",
+  "run_shell",
+  "run_shell_command",
+  "shell_command",
+  "run_in_terminal",
+  "local_shell",
+  "container_exec",
+  "container.exec",
+  "bash_tool",
+  "shell_tool"
+]);
+var NON_COMMAND_TOOL_HINT = /(read_?file|write_?file|edit_?file|multi_?edit|grep|glob|find_?by|search_?web|fetch_?url|list_?dir|todo|notify|ask_?question|browser|screenshot|image)/i;
+function extractCommandStringFromRawText(raw) {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const keyMatch = /"(?:command|commandLine|CommandLine|command_line|cmd|script|shell_command)"\s*:\s*"((?:\\.|[^"\\])*)"/.exec(trimmed);
+  if (keyMatch) {
+    try {
+      return JSON.parse(`"${keyMatch[1]}"`).trim();
+    } catch {
+      return keyMatch[1].replace(/\\n/g, "\n").replace(/\\"/g, '"').trim();
+    }
+  }
+  if (trimmed[0] !== "{" && trimmed[0] !== "[") {
+    return trimmed;
+  }
+  return "";
+}
+function extractCommandAndCwd(rawInput) {
+  if (rawInput == null) return { command: "", cwd: "" };
+  if (typeof rawInput === "string") {
+    const parsed = parseJsonObjectSafe(rawInput);
+    if (parsed && !Array.isArray(parsed)) {
+      return extractCommandAndCwd(parsed);
+    }
+    return { command: extractCommandStringFromRawText(rawInput), cwd: "" };
+  }
+  if (typeof rawInput !== "object") return { command: "", cwd: "" };
+  const obj = rawInput;
+  const cwd = String(
+    obj.cwd || obj.workdir || obj.workingDirectory || obj.working_directory || obj.dir || ""
+  ).trim();
+  const directKeys = ["command", "commandLine", "CommandLine", "command_line", "cmd", "script", "shell_command", "shellCommand", "code"];
+  for (const key2 of directKeys) {
+    const candidate = obj[key2];
+    if (typeof candidate === "string" && candidate.trim()) {
+      return { command: candidate.trim(), cwd };
+    }
+    if (Array.isArray(candidate) && candidate.length > 0 && candidate.every((v) => typeof v === "string")) {
+      return { command: candidate.join(" ").trim(), cwd };
+    }
+  }
+  if (Array.isArray(obj.argv) && obj.argv.length > 0) {
+    return { command: obj.argv.map((v) => String(v ?? "")).join(" ").trim(), cwd };
+  }
+  const nestedKeys = ["input", "arguments", "args", "params", "payload"];
+  for (const key2 of nestedKeys) {
+    if (obj[key2] !== void 0 && obj[key2] !== obj) {
+      const nested = extractCommandAndCwd(obj[key2]);
+      if (nested.command) {
+        return { command: nested.command, cwd: nested.cwd || cwd };
+      }
+    }
+  }
+  return { command: "", cwd };
+}
+function normalizeToolName(raw) {
+  return String(raw ?? "").trim();
+}
+function isCommandTool(toolName, rawInput) {
+  const clean = normalizeToolName(toolName);
+  const lower = clean.toLowerCase();
+  if (lower) {
+    if (COMMAND_TOOL_NAMES.has(lower)) return true;
+    const tail = lower.split(/[.:/]/).pop() || lower;
+    if (COMMAND_TOOL_NAMES.has(tail)) return true;
+    const stripped = tail.replace(/^mcp_[a-z0-9_-]+_/, "");
+    if (COMMAND_TOOL_NAMES.has(stripped)) return true;
+    if (NON_COMMAND_TOOL_HINT.test(lower)) return false;
+  }
+  const { command } = extractCommandAndCwd(rawInput);
+  if (command && (!lower || /(?:bash|shell|exec|cmd|term|run|script)/i.test(lower))) {
+    return true;
+  }
+  return Boolean(
+    command && rawInput && typeof rawInput === "object" && (typeof rawInput.command === "string" || typeof rawInput.CommandLine === "string" || typeof rawInput.cmd === "string")
+  );
+}
+function stringifyOutputValue(value) {
+  if (value == null) return "";
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) {
+    const parts = [];
+    for (const item of value) {
+      if (typeof item === "string") {
+        parts.push(item);
+      } else if (item && typeof item === "object") {
+        if (typeof item.text === "string") parts.push(item.text);
+        else if (typeof item.content === "string") parts.push(item.content);
+        else {
+          try {
+            parts.push(JSON.stringify(item));
+          } catch {
+          }
+        }
+      }
+    }
+    return parts.join("\n");
+  }
+  if (typeof value === "object") {
+    const segments = [];
+    if (typeof value.stdout === "string" && value.stdout) segments.push(value.stdout);
+    if (typeof value.stderr === "string" && value.stderr) segments.push(value.stderr);
+    if (typeof value.output === "string" && value.output) segments.push(value.output);
+    if (typeof value.text === "string" && value.text) segments.push(value.text);
+    if (typeof value.content === "string" && value.content) segments.push(value.content);
+    if (typeof value.message === "string" && value.message && segments.length === 0) segments.push(value.message);
+    if (typeof value.error === "string" && value.error) segments.push(value.error);
+    if (segments.length > 0) return segments.join("\n");
+    try {
+      return JSON.stringify(value, null, 2);
+    } catch {
+      return String(value);
+    }
+  }
+  return String(value);
+}
+function collectOrderedMessages(view, historyPages) {
+  const turnOrdinalMap = /* @__PURE__ */ new Map();
+  const turnTimeMap = /* @__PURE__ */ new Map();
+  const registerTurnMeta = (turn) => {
+    if (!turn || typeof turn !== "object") return;
+    const tid = String(turn.turn_id || turn.turnId || "").trim();
+    if (!tid) return;
+    const ord = finiteInt(turn.ordinal);
+    if (ord !== null) turnOrdinalMap.set(tid, ord);
+    const ts = parseTimestampMs2(turn.started_at || turn.startedAt || turn.created_at || turn.ended_at);
+    if (ts > 0 && !turnTimeMap.has(tid)) turnTimeMap.set(tid, ts);
+  };
+  if (Array.isArray(view?.turns)) {
+    for (const turn of view.turns) registerTurnMeta(turn);
+  }
+  for (const page of historyPages) {
+    if (Array.isArray(page?.turns)) {
+      for (const turn of page.turns) registerTurnMeta(turn);
+    }
+  }
+  function reorderPageTurnBlocks(messages) {
+    if (messages.length <= 1) return messages;
+    const blocks = [];
+    const blockByTurn = /* @__PURE__ */ new Map();
+    for (let idx = 0; idx < messages.length; idx += 1) {
+      const msg = messages[idx];
+      const tid = String(msg.turnId || "").trim();
+      const key2 = tid || `__noturn_${blocks.length}`;
+      if (tid && blockByTurn.has(tid)) {
+        blockByTurn.get(tid).items.push(msg);
+      } else {
+        const block = {
+          key: key2,
+          turnId: tid,
+          ordinal: tid && turnOrdinalMap.has(tid) ? turnOrdinalMap.get(tid) : null,
+          firstTs: parseTimestampMs2(msg.at || msg.created_at) || (tid ? turnTimeMap.get(tid) || 0 : 0),
+          pagePos: blocks.length,
+          items: [msg]
+        };
+        blocks.push(block);
+        if (tid) blockByTurn.set(tid, block);
+      }
+    }
+    const withOrdinal = blocks.filter((b) => b.ordinal !== null);
+    if (withOrdinal.length >= 2) {
+      const firstOrd = withOrdinal[0].ordinal;
+      const lastOrd = withOrdinal[withOrdinal.length - 1].ordinal;
+      if (firstOrd > lastOrd) {
+        blocks.reverse();
+      }
+    } else {
+      const withTs = blocks.filter((b) => b.firstTs > 0);
+      if (withTs.length >= 2 && withTs[0].firstTs > withTs[withTs.length - 1].firstTs) {
+        blocks.reverse();
+      }
+    }
+    const flattened = [];
+    for (const block of blocks) {
+      for (const item of block.items) flattened.push(item);
+    }
+    return flattened;
+  }
+  const merged = [];
+  const seen = /* @__PURE__ */ new Map();
+  for (const source of [...historyPages].reverse().concat(view)) {
+    if (!Array.isArray(source?.messages)) continue;
+    for (const msg of reorderPageTurnBlocks(source.messages.filter(Boolean))) {
+      const key2 = msg.id && JSON.stringify([msg.id, msg.role, msg.tool]);
+      const previous = key2 ? seen.get(key2) : void 0;
+      if (previous === void 0) {
+        if (key2) seen.set(key2, merged.length);
+        merged.push(msg);
+      } else {
+        const old = merged[previous];
+        const richness = (item) => (item.text || "").length + (item.toolCalls?.length || 0) * 50;
+        if (richness(msg) >= richness(old)) merged[previous] = msg;
+      }
+    }
+  }
+  return { messages: merged, turnOrdinalMap, turnTimeMap };
+}
+function extractHistoryRecords({ messages, turnOrdinalMap, turnTimeMap }) {
+  const commands = [];
+  const assistantMessages = [];
+  const editSeqs = [];
+  const seenCmdKey = /* @__PURE__ */ new Set();
+  let seq = 0;
+  const EDIT_TOOL_NAMES2 = /* @__PURE__ */ new Set([
+    "edit",
+    "write",
+    "edit_file",
+    "write_file",
+    "multiedit",
+    "multi_edit",
+    "notebookedit",
+    "notebook_edit",
+    "apply_patch",
+    "str_replace_editor",
+    "patch"
+  ]);
+  function recordCommandCall(rawCall, parentMsg) {
+    if (!rawCall || typeof rawCall !== "object") return;
+    const callId = String(rawCall.id || parentMsg.id || "").trim();
+    const toolName = normalizeToolName(rawCall.name || parentMsg.tool);
+    if (EDIT_TOOL_NAMES2.has(toolName.toLowerCase())) {
+      seq += 1;
+      editSeqs.push(seq);
+      return;
+    }
+    const rawInput = rawCall.input ?? rawCall.arguments ?? parentMsg.input;
+    if (!isCommandTool(toolName, rawInput)) return;
+    const { command, cwd } = extractCommandAndCwd(rawInput);
+    if (!command) return;
+    const fallbackToolText = normalizedStatus(parentMsg?.role) === "tool" && typeof parentMsg?.text === "string" ? /^\s*[（(]\s*(?:ended|completed|output|)\s*[）)]\s*$/i.test(parentMsg.text) ? "" : parentMsg.text : "";
+    const outputText = stringifyOutputValue(
+      rawCall.output !== void 0 && rawCall.output !== null && rawCall.output !== "" ? rawCall.output : rawCall.error !== void 0 && rawCall.error !== null ? rawCall.error : fallbackToolText
+    );
+    const dedupeKey = callId ? `call:${callId}:${command}` : "";
+    if (dedupeKey && seenCmdKey.has(dedupeKey)) return;
+    if (dedupeKey) seenCmdKey.add(dedupeKey);
+    const turnId = String(rawCall.turnId || rawCall.turn_id || parentMsg?.turnId || parentMsg?.turn_id || "").trim();
+    const verdictInfo = evaluateCommandVerdict(rawCall, outputText);
+    const startedAt = rawCall.startedAt || rawCall.started_at || parentMsg?.at || "";
+    const endedAt = rawCall.endedAt || rawCall.ended_at || "";
+    const at = endedAt || startedAt || (turnId ? turnTimeMap.get(turnId) || "" : "");
+    let durationMs = finiteNumber(rawCall.duration, rawCall.duration_ms, rawCall.durationMs);
+    if (durationMs === null && startedAt && endedAt) {
+      const sMs = parseTimestampMs2(startedAt);
+      const eMs = parseTimestampMs2(endedAt);
+      if (sMs > 0 && eMs >= sMs) durationMs = eMs - sMs;
+    }
+    const preview = truncateOutput(outputText);
+    seq += 1;
+    commands.push({
+      id: callId || `cmd-${seq}`,
+      seq,
+      turnId,
+      turnOrdinal: turnId && turnOrdinalMap.has(turnId) ? turnOrdinalMap.get(turnId) : null,
+      toolName: toolName || "Shell",
+      command,
+      cwd,
+      verdict: verdictInfo.verdict,
+      exitCode: verdictInfo.exitCode,
+      exitSource: verdictInfo.exitSource,
+      inferred: verdictInfo.inferred,
+      outputWarning: verdictInfo.outputWarning ?? false,
+      noTestsRan: verdictInfo.noTestsRan ?? false,
+      durationMs,
+      at,
+      outputPreview: preview.text,
+      outputTruncated: preview.truncated,
+      outputTotalChars: preview.totalChars
+    });
+  }
+  for (let i = 0; i < messages.length; i += 1) {
+    const msg = messages[i];
+    if (!msg || typeof msg !== "object") continue;
+    const role = normalizedStatus(msg.role);
+    const turnId = String(msg.turnId || "").trim();
+    for (const toolCall of msg.toolCalls || []) recordCommandCall(toolCall, msg);
+    if (role === "assistant") {
+      const text2 = typeof msg.text === "string" ? msg.text : "";
+      if (text2.trim()) {
+        seq += 1;
+        assistantMessages.push({
+          id: String(msg.id || `asst-${seq}`),
+          seq,
+          turnId,
+          at: msg.at || msg.created_at || (turnId ? turnTimeMap.get(turnId) || "" : ""),
+          text: text2
+        });
+      }
+    }
+  }
+  return { commands, assistantMessages, editSeqs };
+}
+
+// plugins/ledger-src/src/model/shell-parser.js
+var CONTROL_WORDS = /* @__PURE__ */ new Set(["if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac", "select", "function", "time", "coproc", "trap", "source", ".", "alias", "enable"]);
+var CONTROL_PREFIXES = /* @__PURE__ */ new Set(["if", "elif", "then", "else", "while", "until", "do", "time", "coproc"]);
+var SHELLS = /* @__PURE__ */ new Set(["sh", "bash", "dash", "zsh", "ksh", "fish", "powershell", "pwsh", "cmd"]);
+var WINDOWS_HOST_TOOLS = /* @__PURE__ */ new Set(["cmd", "powershell", "pwsh"]);
+var ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+function commandName(word) {
+  return String(word ?? "").split(/[\\/]/).at(-1).toLowerCase().replace(/\.(?:exe|cmd|bat|com|ps1)$/, "");
+}
+function isWindowsAbsolutePath(value) {
+  const text2 = String(value ?? "").trim();
+  return /^[A-Za-z]:[\\/]/.test(text2) || /^\\\\[^\\/\s]+[\\/]/.test(text2);
+}
+function isWindowsPathSyntax(value) {
+  const text2 = String(value ?? "").trim();
+  return isWindowsAbsolutePath(text2) || /^\.{1,2}\\/.test(text2);
+}
+function looksLikeWindowsShell(source) {
+  const text2 = String(source ?? "");
+  return /(?:^|[;&|]\s*)(?:cmd|powershell|pwsh)(?:\.exe)?(?=$|[\s;&|()])/i.test(text2) || /(?:^|[;&|]\s*)(?:cd|pushd)(?:\.exe|\.cmd|\.bat)?\s+\/d(?:\s|$)/i.test(text2);
+}
+function tokenTailAfterSlash(source, slashIndex) {
+  return source.slice(slashIndex + 1).split(/[\s;&|()<>"'`]+/, 1)[0] || "";
+}
+function startsWindowsBackslashToken(source, slashIndex, word, quote) {
+  if (quote === "'") return false;
+  if (/^[A-Za-z]:\\/.test(word) || /^\\\\/.test(word)) return true;
+  if (/^[A-Za-z]:$/.test(word)) return true;
+  const tail = tokenTailAfterSlash(source, slashIndex);
+  if (!tail) return false;
+  const remaining = source.slice(slashIndex + 1);
+  if ((!word || /=$/.test(word)) && /^\\[^\\/\s"'`;&|()<>]+\\/.test(remaining)) return true;
+  if ((word === "." || word === "..") && tail) return true;
+  if ((word || tail.includes("\\")) && /\.(?:exe|cmd|bat|com|ps1)$/i.test(tail)) return true;
+  return false;
+}
+function lexShell(source, { windows = false } = {}) {
+  const tokens = [];
+  let word = "";
+  let start = -1;
+  let quote = "";
+  let quoted = false;
+  let dynamic = false;
+  let unsupported = false;
+  let windowsPath = false;
+  const flush = () => {
+    if (start < 0) return;
+    tokens.push({ kind: "word", value: word, quoted, dynamic });
+    word = "";
+    start = -1;
+    quoted = false;
+    dynamic = false;
+    windowsPath = false;
+  };
+  for (let i = 0; i < source.length; i += 1) {
+    const ch = source[i];
+    const next = source[i + 1];
+    if (ch === "\\" && quote !== "'") {
+      if (!windows && !windowsPath && startsWindowsBackslashToken(source, i, word, quote)) windowsPath = true;
+      if (windows || windowsPath) {
+        if (start < 0) start = i;
+        word += ch;
+        continue;
+      }
+      if (next === "\n" || next === "\r" && source[i + 2] === "\n") {
+        i += next === "\r" ? 2 : 1;
+        continue;
+      }
+      if (next && (!quote || /[$`"\\]/.test(next))) {
+        if (start < 0) start = i;
+        word += next;
+        quoted = true;
+        i += 1;
+        continue;
+      }
+      if (!next) unsupported = true;
+    }
+    if (quote) {
+      if (ch === quote) quote = "";
+      else {
+        if (quote === '"' && (ch === "$" || ch === "`")) dynamic = true;
+        word += ch;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      if (start < 0) start = i;
+      quote = ch;
+      quoted = true;
+      continue;
+    }
+    if (ch === "#" && start < 0) {
+      while (i + 1 < source.length && source[i + 1] !== "\n") i += 1;
+      continue;
+    }
+    if (ch === "`" || ch === "$" && /[(\[{]/.test(next || "") || (ch === "<" || ch === ">") && next === "(") {
+      unsupported = true;
+      dynamic = true;
+    }
+    const redirect = /[&<>0-9]/.test(ch) ? /^(?:\d+)?(?:<<<|<<-|<<|>>|<>|>&|<&|>\||>|<)|^&>>?/.exec(source.slice(i))?.[0] : void 0;
+    const brace = (ch === "{" || ch === "}") && start < 0 && (!next || /[\s;&|()<>]/.test(next));
+    const op = redirect || (/[;&|()\r\n]/.test(ch) || brace ? /^(?:&&|\|\||\|&|\r\n)/.exec(source.slice(i))?.[0] || ch : void 0);
+    if (op) {
+      const withDescriptor = redirect && /^\d/.test(op);
+      if (withDescriptor && start >= 0) {
+        word += ch;
+        continue;
+      }
+      flush();
+      const value = /^[\r\n]/.test(op) ? "\n" : op;
+      tokens.push({ kind: redirect ? "redirect" : "operator", value });
+      i += op.length - 1;
+      if (/^\d*<<-?$/.test(op)) return { tokens, unsupported: true };
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      flush();
+      continue;
+    }
+    if (start < 0) start = i;
+    word += ch;
+    if (ch === "$" || ch === "~" && word.length === 1) dynamic = true;
+  }
+  flush();
+  return { tokens, unsupported: unsupported || Boolean(quote) };
+}
+function parseShell(source, { windows = false } = {}) {
+  const { tokens, unsupported } = lexShell(String(source ?? ""), { windows });
+  let invalid = unsupported;
+  let cursor = 0;
+  const peek = () => tokens[cursor]?.kind === "operator" ? tokens[cursor].value : "";
+  function skipLines() {
+    while (peek() === "\n") cursor += 1;
+  }
+  function parseCommand(depth) {
+    const next = peek();
+    if (depth >= 32) {
+      invalid = true;
+      cursor = tokens.length;
+      return { kind: "simple", words: [] };
+    }
+    if (next === "(" || next === "{") {
+      cursor += 1;
+      const close = next === "(" ? ")" : "}";
+      const body = parseList(close, depth + 1);
+      if (peek() === close) cursor += 1;
+      else invalid = true;
+      while (tokens[cursor]?.kind === "redirect") consumeRedirect();
+      return { kind: next === "(" ? "subshell" : "group", body };
+    }
+    const words = [];
+    while (cursor < tokens.length && !peek()) {
+      if (tokens[cursor].kind === "redirect") consumeRedirect();
+      else words.push(tokens[cursor++]);
+    }
+    const first = words.find((token2) => !ASSIGNMENT.test(token2.value));
+    if (first && !first.quoted && (CONTROL_WORDS.has(first.value) || first.value === "export" && words.some((token2) => /^(?:GOFLAGS|MAKEFLAGS|MFLAGS|BASH_ENV|ENV|SHELLOPTS|CDPATH|PATH)=/.test(token2.value)))) invalid = true;
+    if (first && !first.quoted && CONTROL_PREFIXES.has(first.value)) return { kind: "simple", words: words.slice(words.indexOf(first) + 1) };
+    return { kind: "simple", words };
+  }
+  function consumeRedirect() {
+    cursor += 1;
+    if (tokens[cursor]?.kind === "word") cursor += 1;
+    else invalid = true;
+  }
+  function parseList(close, depth) {
+    const clauses2 = [];
+    skipLines();
+    while (cursor < tokens.length && (!close || peek() !== close)) {
+      const pipelines = [];
+      let logic = "";
+      do {
+        const commands = [];
+        let negated = false;
+        if (tokens[cursor]?.value === "!" && !tokens[cursor].quoted) {
+          negated = true;
+          cursor += 1;
+        }
+        do {
+          const before = cursor;
+          commands.push(parseCommand(depth));
+          if (cursor === before) invalid = true;
+          const pipe = peek();
+          if (pipe !== "|" && pipe !== "|&") break;
+          cursor += 1;
+          skipLines();
+        } while (true);
+        pipelines.push({ commands, negated, logic });
+        logic = peek();
+        if (logic !== "&&" && logic !== "||") break;
+        cursor += 1;
+        skipLines();
+      } while (true);
+      const separator = peek();
+      clauses2.push({ pipelines, background: separator === "&" });
+      if (close && separator === close || cursor >= tokens.length) break;
+      if ([";", "\n", "&"].includes(separator)) cursor += 1;
+      else {
+        invalid = true;
+        if (separator) cursor += 1;
+      }
+      skipLines();
+    }
+    return clauses2;
+  }
+  const clauses = parseList("", 0);
+  return { clauses, unsupported: invalid };
+}
+function resolveInvocation(words) {
+  const argv = words.map((word) => word.value);
+  let index = 0;
+  let uncertain = false;
+  while (index < argv.length) {
+    const token2 = argv[index];
+    const name = commandName(token2);
+    if (ASSIGNMENT.test(token2)) {
+      if (/^(?:GOFLAGS|MAKEFLAGS|MFLAGS|BASH_ENV|ENV|SHELLOPTS|CDPATH|PATH)=/.test(token2)) uncertain = true;
+      index += 1;
+    } else if (["which", "type", "whereis", "hash"].includes(name)) {
+      return { argv: [], uncertain: true };
+    } else if (name === "command" || name === "exec") {
+      index += 1;
+      if (name === "exec") uncertain = true;
+      while (/^-[p]+$/.test(argv[index] || "") && name === "command") index += 1;
+      if (argv[index] === "--") index += 1;
+      if (argv[index]?.startsWith("-")) return { argv: [], uncertain: true };
+    } else if (name === "env" || name === "nohup" || name === "sudo" || name === "nice" || name === "timeout") {
+      index += 1;
+      const optionsWithValue = {
+        env: /* @__PURE__ */ new Set(["-u", "--unset", "-C", "--chdir", "-S", "--split-string"]),
+        sudo: /* @__PURE__ */ new Set(["-u", "-g", "-C", "-D", "-h", "-p", "-R", "-T", "-r", "-t", "--user", "--group", "--chdir"]),
+        nice: /* @__PURE__ */ new Set(["-n", "--adjustment"]),
+        timeout: /* @__PURE__ */ new Set(["-s", "-k", "--signal", "--kill-after"])
+      }[name];
+      if (name !== "env") uncertain = true;
+      while (argv[index]?.startsWith("-")) {
+        const option = argv[index++];
+        if (option === "--") break;
+        if (name === "env" && !/^(?:-i|--ignore-environment)$/.test(option)) uncertain = true;
+        if (optionsWithValue?.has(option)) index += 1;
+      }
+      if (name === "timeout") index += 1;
+    } else {
+      break;
+    }
+  }
+  return { argv: argv.slice(index), words: words.slice(index), uncertain };
+}
+function normalizeCwd(raw) {
+  let path = String(raw ?? "").trim().replace(/^file:\/\//, "");
+  if (/^[a-z][\w+.-]*:\/\//i.test(path)) return "";
+  const windows = /^[a-z]:[\\/]|^\\\\/i.test(path);
+  if (windows) path = path.replace(/\\/g, "/").toLowerCase();
+  const root = /^[a-z]:\/|^\/\/(?=[^/])|^\//i.exec(path)?.[0] || "";
+  const parts = [];
+  for (const part of path.slice(root.length).split("/")) {
+    if (!part || part === ".") continue;
+    if (part === ".." && parts.length > 0 && parts.at(-1) !== "..") parts.pop();
+    else if (part !== ".." || !root) parts.push(part);
+  }
+  return root + parts.join("/");
+}
+function resolveCwd(base, target) {
+  const dir = String(target ?? "");
+  if (!dir || dir === "-" || /[$`*?\[\]]|^~/.test(dir)) return "";
+  if (/^(?:[a-z]:[\\/]|\/|\\\\)/i.test(dir)) return normalizeCwd(dir);
+  return base ? normalizeCwd(`${base.replace(/\/$/, "")}/${dir}`) : "";
+}
+function downgrade(leaves, attribution, reason) {
+  return leaves.map((leaf) => leaf.exitAttribution === "direct" ? { ...leaf, exitAttribution: attribution, exitReason: reason, failureAttributable: false } : leaf);
+}
+function analyzeShellExitAttribution(command, { cwd = "", parsed = null } = {}) {
+  const source = String(command ?? "");
+  const windowsContext = isWindowsPathSyntax(cwd) || looksLikeWindowsShell(source);
+  const tree = parsed || parseShell(source, { windows: windowsContext });
+  function inspectList(tree2, base, initialPipefail, depth) {
+    let current = base;
+    let pipefail = initialPipefail;
+    const leaves = [];
+    for (const [clauseIndex, clause] of tree2.clauses.entries()) {
+      const hasFallback = clause.pipelines.some((pipeline) => pipeline.logic === "||");
+      const joins = clause.pipelines.length > 1;
+      let clauseLeaves = [];
+      let nextDir = current;
+      let nextPipefail = pipefail;
+      for (const pipeline of clause.pipelines) {
+        const hasPipe = pipeline.commands.length > 1;
+        for (const [index, node] of pipeline.commands.entries()) {
+          const result = inspectCommand(node, nextDir, nextPipefail, depth);
+          const last = index === pipeline.commands.length - 1;
+          let segmentLeaves = result.leaves;
+          if (pipeline.negated) segmentLeaves = downgrade(segmentLeaves, "masked", "命令前的 ! 反转了退出结果");
+          else if (hasPipe && !last && !nextPipefail) segmentLeaves = downgrade(segmentLeaves, "masked", "管道只返回末尾命令的退出码");
+          if (joins || hasPipe && nextPipefail) {
+            segmentLeaves = segmentLeaves.map((leaf) => ({ ...leaf, failureAttributable: false }));
+          }
+          clauseLeaves.push(...segmentLeaves);
+          if (!hasPipe && !pipeline.negated) {
+            nextDir = result.cwd;
+            nextPipefail = result.pipefail;
+          }
+        }
+      }
+      if (clause.background) clauseLeaves = downgrade(clauseLeaves, "uncertain", "命令通过 & 在后台运行，外层退出码只表示已启动");
+      else if (hasFallback) clauseLeaves = downgrade(clauseLeaves, "masked", "|| 后的备用命令可能盖掉实际结果");
+      else if (clauseIndex < tree2.clauses.length - 1) clauseLeaves = downgrade(clauseLeaves, "masked", "退出码由后续命令决定");
+      if (!clause.background) {
+        const ambiguous = hasFallback || joins && clauseIndex < tree2.clauses.length - 1;
+        current = (ambiguous || clauseIndex < tree2.clauses.length - 1) && current !== nextDir ? "" : nextDir;
+        pipefail = ambiguous ? pipefail && nextPipefail : nextPipefail;
+      }
+      leaves.push(...clauseLeaves);
+    }
+    return {
+      leaves: tree2.unsupported ? downgrade(leaves, "uncertain", "命令包含无法静态核对的 shell 语法") : leaves,
+      cwd: current,
+      pipefail
+    };
+  }
+  function inspectCommand(node, base, pipefail, depth) {
+    if (node.kind !== "simple") {
+      const nested = inspectList({ clauses: node.body }, base, pipefail, depth);
+      return node.kind === "group" ? nested : { leaves: nested.leaves, cwd: base, pipefail };
+    }
+    const { argv, words, uncertain: uncertain2 } = resolveInvocation(node.words);
+    const name = commandName(argv[0]);
+    if (!name) return { leaves: [], cwd: base, pipefail };
+    if (name === "set") {
+      let nextPipefail = pipefail;
+      let touched = false;
+      for (let i = 1; i < argv.length; i += 1) {
+        const arg = argv[i];
+        if (arg === "--" || arg === "-" || !/^[-+][a-zA-Z]+$/.test(arg)) break;
+        if (/^[-+][a-zA-Z]*o$/.test(arg) && i + 1 < argv.length) {
+          const opt = argv[++i];
+          if (opt === "pipefail") {
+            nextPipefail = arg[0] === "-";
+            touched = true;
+          }
+        }
+      }
+      if (touched) return { leaves: [], cwd: base, pipefail: nextPipefail };
+    }
+    if (name === "cd" || name === "pushd" || name === "popd") {
+      let start = 1;
+      if (start < argv.length && /^\/d$/i.test(argv[start]) && start + 1 < argv.length) start += 1;
+      const target = argv.slice(start).find((arg) => arg === "-" || !arg.startsWith("-"));
+      return { leaves: [], cwd: name === "popd" ? "" : resolveCwd(base, target), pipefail };
+    }
+    let leaves = [{ argv, cwd: base, exitAttribution: "direct", exitReason: "", failureAttributable: true }];
+    if (SHELLS.has(name) || name === "eval") {
+      let cIndex = -1;
+      const isCmd = name === "cmd";
+      if (name !== "eval") {
+        for (let i = 1; i < argv.length; i += 1) {
+          const arg = argv[i];
+          if (arg === "--" || arg === "-") break;
+          if (isCmd ? /^\/[ck]$/i.test(arg) : /^-[a-z]*c[a-z]*$/i.test(arg) || arg === "-Command") {
+            cIndex = i;
+            break;
+          }
+          if (!isCmd && /^[-+][a-zA-Z]*o$/.test(arg)) {
+            i += 1;
+            continue;
+          }
+          if (isCmd ? !arg.startsWith("/") : !arg.startsWith("-") && !arg.startsWith("+")) break;
+        }
+      }
+      const body = name === "eval" ? argv.slice(1).join(" ") : cIndex > 0 ? WINDOWS_HOST_TOOLS.has(name) ? argv.slice(cIndex + 1).join(" ") : argv[cIndex + 1] || "" : "";
+      if (body && depth < 8) {
+        const nestedWindows = WINDOWS_HOST_TOOLS.has(name) || looksLikeWindowsShell(body);
+        const nested = inspectList(parseShell(body, { windows: nestedWindows }), base, false, depth + 1);
+        leaves = nested.leaves.length ? nested.leaves : leaves;
+      }
+      const reason = name === "eval" || cIndex > 0 ? "嵌套 shell 或 eval 的外层退出码无法直接核对" : "执行外部脚本文件，内部具体命令的退出码无法静态核对";
+      leaves = downgrade(leaves, "uncertain", reason);
+    } else if (uncertain2 || words.some((word) => word.dynamic)) {
+      leaves = downgrade(leaves, "uncertain", "包装器或动态参数可能改变执行结果");
+    }
+    return { leaves, cwd: base, pipefail };
+  }
+  const segments = inspectList(tree, normalizeCwd(cwd), false, 0).leaves;
+  const uncertain = segments.find((segment) => segment.exitAttribution !== "direct");
+  return {
+    exitAttribution: uncertain?.exitAttribution || (segments.length ? "direct" : "uncertain"),
+    reason: uncertain?.exitReason || (segments.length ? "" : "未找到可归属退出码的命令"),
+    segments
+  };
+}
+
+// plugins/ledger-src/src/model/command-classify.js
+var COMMAND_CATEGORIES = Object.freeze([
+  { id: "build", label: "构建" },
+  { id: "test", label: "测试" },
+  { id: "lint", label: "类型/检查" },
+  { id: "verify", label: "打包/验收" },
+  { id: "other", label: "其他命令" }
+]);
+var CATEGORY_LABEL_MAP = Object.freeze({
+  build: "构建",
+  test: "测试",
+  lint: "类型/检查",
+  verify: "打包/验收",
+  other: "其他命令"
+});
+var VERIFICATION_CATEGORIES = /* @__PURE__ */ new Set(["build", "test", "lint", "verify"]);
+var CATEGORY_RULES = [
+  {
+    id: "verify",
+    patterns: [
+      /^(?:.*\/)?(?:acceptance|acceptance_m5)\.py\b/i,
+      /^(?:.*\/)?scripts\/(?:package|verify|release|sync_cnb_release|notices)[\w.-]*\b/i,
+      /^\bplugin-release\s+(?:package|verify)\b/i,
+      /^\b(?:npm|pnpm|yarn)\s+pack\b/i,
+      /^\b(?:cargo|helm|mvn|gradle)\s+package\b/i,
+      /^python\d*(?:\.\d+)?\s+-m\s+build\b/i,
+      /^\btwine\s+check\b/i,
+      /^\bdocker\s+build\b/i,
+      /^(?:.*\/)?verify[-_][\w.-]+\.(?:m?js|cjs|py|sh)\b/i,
+      /^\b(?:playwright|cypress)\s+(?:test|run)\b/i,
+      /^(?:\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?)?(?:e2e|smoke[-_]?test)\b/i,
+      /^\bgh\s+release\b/i
+    ]
+  },
+  {
+    id: "test",
+    patterns: [
+      /^\bgo\s+test\b/i,
+      /^\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|test:[\w:-]+|vitest|jest)\b/i,
+      /^\b(?:vitest|jest|mocha|ava|tap|pytest|py\.test|rspec|phpunit|ctest)\b/i,
+      /^python\d*(?:\.\d+)?\s+-m\s+(?:pytest|unittest)\b/i,
+      /^\bnode\s+--test\b/i,
+      /^\b(?:cargo|dotnet|flutter|swift|mix|zig)\s+test\b/i,
+      /^\b(?:mvn|mvnw|gradle|gradlew)\s+(?:[\w:-]+\s+)*test\b/i,
+      /^(?:.*\/)?test_[\w.-]+\.(?:py|m?js|ts|sh|cmd|bat|ps1)\b/i,
+      /^(?:.*\/)?(?:test|tests|pytest|run[-_]?tests?)(?:[-_.][\w.-]+)?\.(?:cmd|bat|ps1)\b/i
+    ]
+  },
+  {
+    id: "lint",
+    patterns: [
+      /^\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:typecheck|type-check|check|lint|lint:[\w:-]+|fmt:check|format:check)\b/i,
+      /^\btsc\b(?:\s|$)/i,
+      /^\bgo\s+vet\b/i,
+      /^\b(?:golangci-lint|staticcheck|revive|eslint|tslint|stylelint|biome|oxlint|ruff|flake8|mypy|pyright|pylint|shellcheck|yamllint|hadolint)\b/i,
+      /^\bprettier\s+[^\n;|&]*--check\b/i,
+      /^\bcargo\s+(?:clippy|check)\b/i,
+      /^\bnode\s+--check\b/i,
+      /^python\d*(?:\.\d+)?\s+-m\s+(?:json\.tool|py_compile|compileall)\b/i,
+      /^\b(?:gofmt|rustfmt)\s+[^\n;|&]*(?:-l|--check)\b/i,
+      /^(?:.*\/)?(?:lint|check|typecheck|type-check)(?:[-_][\w.-]+)?\.(?:cmd|bat|ps1)\b/i
+    ]
+  },
+  {
+    id: "build",
+    patterns: [
+      /^\bgo\s+build\b/i,
+      /^\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:build|build:[\w:-]+|compile|bundle)\b/i,
+      /^\b(?:vite|webpack|esbuild|rollup|parcel|tsup|next|nuxt|astro)\s+build\b/i,
+      /^\b(?:cargo|dotnet|swift|flutter|zig|bazel)\s+build\b/i,
+      /^\b(?:mvn|mvnw|gradle|gradlew)\s+(?:[\w:-]+\s+)*(?:compile|build|assemble)\b/i,
+      /^\b(?:cmake\s+--build|xcodebuild|msbuild|ninja)\b/i,
+      /^(?:.*\/)?scripts\/(?:build|crossbuild|embed_webassets)[\w.-]*\b/i,
+      /^(?:.*\/)?(?:build|compile|bundle)(?:[-_][\w.-]+)?\.(?:cmd|bat|ps1)\b/i
+    ]
+  }
+];
+var MAKE_TARGETS = [
+  ["test", /^(?:tests?|e2e|(?:unit|integration|e2e|check)[-_:]?tests?|tests?[-_:](?:unit|integration|e2e|all|fast|full|smoke|ci))$/i],
+  ["lint", /^(?:lint|vet|check|fmt[-_:]?check|format[-_:]?check|type[-_:]?check)$/i],
+  ["build", /^(?:build|compile|dist|all|binary|bundle)$/i]
+];
+var MAKE_VALUE_OPTIONS = /* @__PURE__ */ new Set(["directory", "file", "makefile", "include-dir", "old-file", "assume-old", "what-if", "new-file", "assume-new", "eval"]);
+var MAKE_OPTIONAL_NUMBERS = /* @__PURE__ */ new Set(["jobs", "load-average", "max-load"]);
+var MAKE_PREVIEW_OPTIONS = /^(?:just-print|dry-run|recon|question|touch|ignore-errors|help|version|eval)$/;
+function parseMakeArguments(args) {
+  const targets = [];
+  const directories = [];
+  let customFile = "";
+  let uncertain = false;
+  let positional = false;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (!positional && arg === "--") {
+      positional = true;
+    } else if (!positional && arg.startsWith("--")) {
+      const [name, attached] = arg.slice(2).split(/=(.*)/s);
+      if (MAKE_PREVIEW_OPTIONS.test(name)) uncertain = true;
+      if (MAKE_VALUE_OPTIONS.has(name)) {
+        const value = attached ?? args[++i];
+        if (name === "directory" && value) directories.push(value);
+        if (name === "file" || name === "makefile") customFile = value || "";
+      } else if (MAKE_OPTIONAL_NUMBERS.has(name) && attached === void 0 && /^\d+(?:\.\d+)?$/.test(args[i + 1] || "")) {
+        i += 1;
+      }
+    } else if (!positional && /^-[^-]/.test(arg)) {
+      for (let j = 1; j < arg.length; j += 1) {
+        const option = arg[j];
+        if (/[niqthvE]/.test(option)) uncertain = true;
+        if (/[CfIoWE]/.test(option)) {
+          const value = arg.slice(j + 1) || args[++i];
+          if (option === "C" && value) directories.push(value);
+          if (option === "f") customFile = value || "";
+          break;
+        }
+        if (/[jl]/.test(option)) {
+          if (/^\d+(?:\.\d+)?$/.test(arg.slice(j + 1))) break;
+          if (j === arg.length - 1 && /^\d+(?:\.\d+)?$/.test(args[i + 1] || "")) i += 1;
+        }
+      }
+    } else if (!/^[^=\s]+(?:[:+?!])?=/.test(arg)) {
+      targets.push(arg);
+    } else if (/^(?:MAKEFLAGS|MFLAGS|SHELL|\.SHELLFLAGS)\s*[+:?]?=/.test(arg)) {
+      uncertain = true;
+    }
+  }
+  return { targets, directories, customFile, uncertain };
+}
+var TOOL_PATTERNS = [
+  ["go-test", /^go test(?: |$)/i],
+  ["go-vet", /^go vet(?: |$)/i],
+  ["typecheck", /^(?:(?:npm|pnpm|yarn|bun) (?:run )?)?(?:typecheck|type-check|tsc)(?: |$)/i],
+  ["eslint", /^eslint(?: |$)/i],
+  ["pytest", /^(?:py\.test|(?:python\d*(?:\.\d+)? -m )?pytest)(?: |$)/i],
+  ["vitest", /^vitest(?: |$)/i],
+  ["jest", /^jest(?: |$)/i],
+  ["cargo-test", /^cargo test(?: |$)/i],
+  ["acceptance", /^(?:python\d*(?:\.\d+)? )?(?:\S*\/)?acceptance(?:_m5)?\.py(?: |$)/i],
+  ["npm-build", /^npm run build(?: |$)/i],
+  ["npm-test", /^npm (?:run )?test(?: |$)/i]
+];
+var SCRIPT_LAUNCHERS = /* @__PURE__ */ new Set(["python", "python2", "python3", "node", "sh", "bash", "zsh"]);
+var PACKAGE_MANAGERS = /* @__PURE__ */ new Set(["npm", "pnpm", "yarn", "bun"]);
+var TOOL_LAUNCHERS = /* @__PURE__ */ new Set(["npx", "bunx"]);
+var NON_EXECUTION_FLAGS = /^(?:--help|--version|--dry-run|--listTests|--list-tests|--collect-only|--list-only|--no-run|--passWithNoTests|--showConfig|--help-config)(?:=|$)/;
+var FILTER_FLAGS = /^(?:--?(?:run|skip|short|k|grep|t|test-name-pattern|testNamePattern|filter|testPathPattern|testPathPatterns|tests|test|package|manifest-path|rootdir|workspace|directory|cwd|workdir|prefix|markexpr|ignore|ignore-glob|deselect|exclude|testPathIgnorePatterns|test-path-ignore-patterns)|-[wF])(?:=|$)/;
+var EXCLUDE_FILTER_FLAGS = /^(?:--?(?:skip|ignore|ignore-glob|deselect|exclude|testPathIgnorePatterns|test-path-ignore-patterns))$/;
+var NO_FILTER_VALUE = /^(?:-short|--short|--all-targets|--lib|--doc|--bins|--benches|--examples|--tests|--passWithNoTests)$/;
+var POSITIONAL_OPTIONS_WITH_VALUE = /^(?:-c|-o|-p|-n|-j|-r|-C|--config|--project|--target|--features|--profile|--maxWorkers|--reporter|--pool|--color|--timeout|--jobs|--log-cli-level|--cov-report|-count|--count|-timeout|-tags|--tags|-parallel|--parallel|-cpu|--cpu|-coverprofile|--coverprofile|-covermode|--covermode|-coverpkg|--coverpkg|-vet|--vet|-gcflags|--gcflags|-ldflags|--ldflags|-asmflags|--asmflags|-exec|--exec|-benchtime|--benchtime|-fuzztime|--fuzztime|-blockprofile|--blockprofile|-cpuprofile|--cpuprofile|-memprofile|--memprofile|-mutexprofile|--mutexprofile|-trace|--trace|-outputdir|--outputdir)$/;
+function executableArgv(argv) {
+  if (TOOL_LAUNCHERS.has(commandName(argv[0]))) {
+    const start = argv.findIndex((arg, i) => i > 0 && !arg.startsWith("-"));
+    return start < 0 ? [] : argv.slice(start);
+  }
+  if (commandName(argv[0]) === "pnpm" && argv[1] === "exec") return argv.slice(2);
+  return argv;
+}
+function scopeWords(text2) {
+  const words = String(text2 ?? "").toLowerCase().match(/[a-z0-9_./:@-]+/g) || [];
+  return [...new Set(words.map((word) => word.replace(/^\.\//, "").replace(/[.:]+$/, "")).filter(Boolean))];
+}
+function stripPackageManagerOptions(args) {
+  const valueFlags = /* @__PURE__ */ new Set(["-w", "--workspace", "--prefix", "-C", "--cwd", "--dir", "--filter", "-F"]);
+  let i = 0;
+  while (i < args.length) {
+    const arg = args[i];
+    if (arg === "--" || !arg.startsWith("-")) break;
+    const [flag, attached] = arg.split(/=(.*)/s);
+    if (valueFlags.has(flag) && attached === void 0) i += 2;
+    else i += 1;
+  }
+  return args.slice(i);
+}
+function normalizeMatchPath(value) {
+  return String(value ?? "").replace(/\\/g, "/");
+}
+function detectScope(name, args, categories, make, effectiveCwd, repoRoot) {
+  const targets = [];
+  const excluded = /* @__PURE__ */ new Set();
+  const argsAfter = (names) => args.slice(args.findIndex((arg) => names.includes(arg)) + 1);
+  const isTest = categories.includes("test") || categories.includes("verify") && ["playwright", "cypress"].includes(name);
+  if (make) {
+    targets.push(...make.directories);
+    if (make.customFile) targets.push(make.customFile);
+    if (make.targets.some((target) => /(?:unit|integration|e2e|fast|smoke)/i.test(target))) targets.push(...make.targets);
+  } else if (isTest) {
+    let operands = args;
+    const effectiveTool = /^python\d*(?:\.\d+)?$/.test(name) && args[0] === "-m" ? String(args[1] || "").toLowerCase() : PACKAGE_MANAGERS.has(name) && args.includes("vitest") ? "vitest" : name;
+    if (name === "go" || name === "cargo" || ["dotnet", "flutter", "swift", "playwright", "cypress"].includes(name)) operands = argsAfter(["test", "run"]);
+    else if (name === "vitest") operands = args[0] === "run" || args[0] === "watch" ? args.slice(1) : args;
+    else if (name === "node") operands = args.filter((arg) => arg !== "--test");
+    else if (/^python\d*(?:\.\d+)?$/.test(name)) operands = args[0] === "-m" ? args.slice(2) : args;
+    else if (PACKAGE_MANAGERS.has(name)) {
+      const pmRest = stripPackageManagerOptions(args);
+      const subIdx = pmRest.findIndex((arg) => arg === "test" || arg === "vitest" || arg === "jest" || /^test:/.test(arg));
+      operands = subIdx >= 0 ? pmRest.slice(subIdx + 1) : [];
+    } else if (["mvn", "mvnw", "gradle", "gradlew", "mix", "zig"].includes(name)) operands = argsAfter(["test"]);
+    let broadGo = false;
+    for (let i = 0; i < operands.length; i += 1) {
+      const arg = operands[i];
+      if (arg === "--") continue;
+      const [flag, value] = arg.split(/=(.*)/s);
+      const isVitestFullRun = effectiveTool === "vitest" && flag === "--run" && value === void 0;
+      const isCargoFullWorkspace = name === "cargo" && flag === "--workspace" && value === void 0;
+      const isNpmAllWorkspaces = PACKAGE_MANAGERS.has(name) && flag === "--workspaces" && value === void 0;
+      const isPytestMarker = (effectiveTool === "pytest" || effectiveTool === "py.test") && flag === "-m";
+      const isCargoPackage = name === "cargo" && flag === "-p";
+      if (isVitestFullRun || isCargoFullWorkspace || isNpmAllWorkspaces) {
+        continue;
+      }
+      if ((FILTER_FLAGS.test(flag) || isPytestMarker || isCargoPackage) && (flag !== "--test" || name === "cargo")) {
+        const target = value ?? (!NO_FILTER_VALUE.test(flag) && operands[i + 1] && !operands[i + 1].startsWith("-") ? operands[++i] : flag);
+        targets.push(target);
+        if (EXCLUDE_FILTER_FLAGS.test(flag) || /\bnot\b/i.test(target)) excluded.add(target);
+      } else if (NO_FILTER_VALUE.test(flag) || flag === "-Dtest") {
+        targets.push(value ?? flag);
+      } else if (POSITIONAL_OPTIONS_WITH_VALUE.test(flag) || flag === "-m" || flag === "--test-threads" && name === "cargo") {
+        if (value === void 0) i += 1;
+      } else if (arg === "./..." || arg === "...") {
+        broadGo = true;
+      } else if (!arg.startsWith("-") && arg !== "." && arg !== "./") {
+        targets.push(arg);
+      }
+    }
+    if (name === "go" && !broadGo && !targets.length) targets.push("当前 Go 包");
+    if (PACKAGE_MANAGERS.has(name)) {
+      for (let i = 0; i < args.length; i += 1) {
+        const arg = args[i];
+        if (arg === "--") break;
+        if (/^test:/.test(arg)) targets.push(arg);
+        if (/^(?:--workspace|-w|--filter|-F|--prefix|-C|--cwd|--dir)(?:=|$)/.test(arg)) {
+          const target = arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : args[++i];
+          if (target && target !== "." && target !== "./") targets.push(target);
+        }
+      }
+    }
+  } else if (name === "go" && ["build", "vet"].includes(args[0])) {
+    const packages = args.slice(1).filter((arg) => !arg.startsWith("-"));
+    if (!packages.includes("./...") && !packages.includes("...")) targets.push(...packages.length ? packages : ["当前 Go 包"]);
+  }
+  if (repoRoot && effectiveCwd && effectiveCwd !== repoRoot) targets.push(effectiveCwd);
+  const scopeTargets = [...new Set(targets.filter(Boolean))];
+  return { scope: scopeTargets.length ? "targeted" : "full", scopeTargets, scopeKeys: scopeTargets.filter((target) => !excluded.has(target)).flatMap((target) => {
+    const words = scopeWords(target);
+    const basename = target.split(/[\\/]/).at(-1);
+    return [.../* @__PURE__ */ new Set([...words, ...scopeWords(basename)])];
+  }) };
+}
+function classifySegment(segment, repoRoot) {
+  const argv = executableArgv(segment.argv);
+  const name = commandName(argv[0]);
+  const args = argv.slice(1);
+  const make = name === "make" || name === "gmake" ? parseMakeArguments(args) : null;
+  let categories = [];
+  if (make) {
+    categories = make.targets.length ? MAKE_TARGETS.filter(([, pattern]) => make.targets.some((target) => pattern.test(target))).map(([id]) => id) : ["build"];
+  } else if (name) {
+    const invocation = [name, ...PACKAGE_MANAGERS.has(name) ? stripPackageManagerOptions(args) : args].map(normalizeMatchPath).join(" ");
+    const leading = PACKAGE_MANAGERS.has(name) || SCRIPT_LAUNCHERS.has(name) || /^python\d*(?:\.\d+)?$/.test(name) || ["go", "cargo", "mvn", "mvnw", "gradle", "gradlew", "docker", "gh", "helm", "cmake", "bazel", "dotnet", "flutter", "swift", "mix", "zig", "twine", "plugin-release", "playwright", "cypress"].includes(name);
+    const direct = normalizeMatchPath(argv[0]).replace(/^\.\//, "");
+    categories = CATEGORY_RULES.filter((rule) => rule.patterns.some((pattern) => pattern.test(leading ? invocation : direct))).map((rule) => rule.id);
+    if (/^(?:python\d*(?:\.\d+)?|sh|bash|zsh|node)$/.test(name) && args[0] && !args[0].startsWith("-")) {
+      const scriptPath = normalizeMatchPath(args[0]);
+      for (const rule of CATEGORY_RULES) {
+        if (!categories.includes(rule.id) && rule.patterns.some((pattern) => pattern.test(scriptPath))) categories.push(rule.id);
+      }
+      if (["sh", "bash", "zsh"].includes(name) && /(?:^|\/)build[\w.-]*\.sh$/i.test(scriptPath) && !categories.includes("build")) categories.push("build");
+    }
+  }
+  const normalized = [name, ...args].map(normalizeMatchPath).join(" ");
+  const toolIds = TOOL_PATTERNS.filter(([, re]) => re.test(normalized) || re.test(argv.map(normalizeMatchPath).join(" "))).map(([id]) => id);
+  const scope = detectScope(name, args, categories, make, segment.cwd, repoRoot);
+  const makeCwd = make?.directories.reduce(resolveCwd, segment.cwd) ?? segment.cwd;
+  const outsideRepo = Boolean(repoRoot && (!makeCwd || makeCwd !== repoRoot && !makeCwd.startsWith(repoRoot.endsWith("/") ? repoRoot : `${repoRoot}/`)));
+  const skipsExecution = argv.some((arg, i) => i > 0 && (NON_EXECUTION_FLAGS.test(arg) || name === "go" && args[0] === "test" && /^(?:-c|-list|-test\.list)(?:=|$)/.test(arg) || /^-run=\^\$$/.test(arg) || arg === "-run" && argv[i + 1] === "^$" || toolIds.includes("pytest") && /^(?:--setup-plan|--setup-only|--fixtures|--markers)(?:=|$)/.test(arg)));
+  const uncertain = make?.uncertain || skipsExecution;
+  const attribution = uncertain && segment.exitAttribution === "direct" ? { exitAttribution: "uncertain", exitReason: "命令选项可能只预览、列出或跳过实际验证", failureAttributable: false } : {};
+  const independentTargets = make?.targets.filter((target) => MAKE_TARGETS.some(([, pattern]) => pattern.test(target))) || [];
+  return {
+    ...segment,
+    ...attribution,
+    ...scope,
+    cwd: makeCwd,
+    outsideRepo,
+    categories,
+    toolIds,
+    failureAttributable: Object.hasOwn(attribution, "failureAttributable") ? false : segment.failureAttributable && independentTargets.length <= 1,
+    targets: make?.targets || []
+  };
+}
+function classifyCommand(command, { cwd = "", repoRoot = "" } = {}) {
+  repoRoot = normalizeCwd(repoRoot);
+  const attribution = analyzeShellExitAttribution(command, { cwd: cwd || repoRoot });
+  const segments = attribution.segments.map((segment) => classifySegment(segment, repoRoot));
+  const verification = segments.filter((segment) => segment.categories.length);
+  const categories = ["verify", "test", "build", "lint"].filter((category) => verification.some((segment) => segment.categories.includes(category)));
+  const targets = [...new Set(verification.flatMap((segment) => segment.targets))];
+  const scopeTargets = [...new Set(verification.flatMap((segment) => segment.scopeTargets))];
+  const uncertain = (verification.length ? verification : segments).find((segment) => segment.exitAttribution !== "direct");
+  return {
+    primary: categories[0] || "other",
+    categories: categories.length ? categories : ["other"],
+    targets,
+    scope: scopeTargets.length ? "targeted" : "full",
+    scopeTargets,
+    segments: verification,
+    exitAttribution: uncertain?.exitAttribution || (verification.some((segment) => segment.exitAttribution === "direct") ? "direct" : attribution.exitAttribution),
+    exitReason: uncertain?.exitReason || ""
+  };
+}
+function prepareCommand(command, repoRoot = "", analysis = classifyCommand(command.command, { cwd: command.cwd, repoRoot })) {
+  const verification = analysis.categories.some((category) => VERIFICATION_CATEGORIES.has(category));
+  const verdict = command.receiptVerdict ?? command.verdict ?? (Number.isInteger(command.exitCode) ? command.exitCode === 0 ? "passed" : "failed" : "unknown");
+  const hasAttributedResult = analysis.segments.some((segment) => segment.exitAttribution === "direct" && (verdict !== "failed" || segment.failureAttributable || command.exitCode == null));
+  const verificationPassed = verdict === "passed" && command.exitCode === 0 && command.exitSource === "field";
+  const noTestsRan = verification && Boolean(command.noTestsRan);
+  const displayVerdict = verification && verdict !== "running" && (!hasAttributedResult || verdict === "passed" && (!verificationPassed || noTestsRan || analysis.exitAttribution !== "direct")) ? "unknown" : verdict;
+  return {
+    ...command,
+    category: analysis.primary,
+    categories: analysis.categories,
+    isVerification: verification,
+    verdict: displayVerdict,
+    receiptVerdict: verdict,
+    targets: analysis.targets,
+    scope: analysis.scope,
+    scopeTargets: analysis.scopeTargets,
+    exitAttribution: analysis.exitAttribution,
+    noTestsRan,
+    exitReason: (noTestsRan ? "输出显示没有执行任何测试" : analysis.exitReason) || (verification && displayVerdict === "unknown" && verdict === "failed" ? "外层退出失败，无法判断哪条命令先失败" : ""),
+    segments: analysis.segments
+  };
+}
+
+// plugins/cockpit-src/src/model/verification.js
+var MAX_TURNS = 256;
+var MAX_MESSAGES2 = 256;
+var MAX_TOOL_CALLS_PER_MESSAGE = 64;
+var MAX_COMMANDS_TO_INSPECT = 64;
+var MAX_COMMAND_CHARS = 4096;
+var MAX_OUTPUT_CHARS = 16384;
+var MAX_OUTPUT_BLOCKS = 32;
+var LABELS = Object.freeze({
+  test: Object.freeze({
+    ok: "最近测试 · 退出码 0",
+    error: "最近测试 · 失败",
+    timeout: "最近测试 · 超时",
+    unknown: "测试结果待核对",
+    stale: "测试后待复测"
+  }),
+  build: Object.freeze({
+    ok: "最近构建 · 退出码 0",
+    error: "最近构建 · 失败",
+    timeout: "最近构建 · 超时",
+    unknown: "构建结果待核对",
+    stale: "构建后待复测"
+  }),
+  lint: Object.freeze({
+    ok: "最近校验 · 退出码 0",
+    error: "最近校验 · 失败",
+    timeout: "最近校验 · 超时",
+    unknown: "校验结果待核对",
+    stale: "校验后待复测"
+  }),
+  verify: Object.freeze({
+    ok: "最近验收 · 退出码 0",
+    error: "最近验收 · 失败",
+    timeout: "最近验收 · 超时",
+    unknown: "验收结果待核对",
+    stale: "验收后待复测"
+  })
+});
+var MAIN_AGENT_ID = "main";
+var FOREIGN_ROLE_RE = /(?:subagent|sidechain|delegate|worker|peer|other[_-]?agent|foreign)/i;
+var SUBAGENT_TOOL_RE = /^(?:subagent|agent|task|delegate|spawn_?agent|invoke_?subagent|dispatch_?agent|worker|swarm|send_?message|run_?subagent|call_?agent)$/i;
+var FOREIGN_ID_KEYS = [
+  "subagentId",
+  "subagent_id",
+  "subagentName",
+  "subagent_name",
+  "parentToolUseId",
+  "parent_tool_use_id",
+  "parentCallId",
+  "parent_call_id",
+  "parentSessionId",
+  "parent_session_id",
+  "childSessionId",
+  "child_session_id",
+  "delegatedFrom",
+  "delegated_from",
+  "delegatedTo",
+  "delegated_to",
+  "workerId",
+  "worker_id",
+  "peerId",
+  "peer_id"
+];
+var EDIT_TOOL_NAMES = /* @__PURE__ */ new Set([
+  "edit",
+  "write",
+  "edit_file",
+  "write_file",
+  "multiedit",
+  "multi_edit",
+  "notebookedit",
+  "notebook_edit",
+  "apply_patch",
+  "str_replace_editor",
+  "patch",
+  "apply_edits",
+  "write_to_file",
+  "replace_file_content",
+  "multi_replace_file_content",
+  "create_file",
+  "update_file",
+  "modify_file",
+  "delete_file",
+  "remove_file",
+  "save_file",
+  "file_edit",
+  "file_write",
+  "fs_write",
+  "editfile",
+  "writefile",
+  "createfile",
+  "replacefile",
+  "applypatch",
+  "applyedits"
+]);
+var TIMEOUT_STATUSES = /* @__PURE__ */ new Set(["timeout", "timed_out"]);
+var FAILED_STATUS_SET = /* @__PURE__ */ new Set([
+  "failed",
+  "error",
+  "errored",
+  "timeout",
+  "timed_out",
+  "denied",
+  "rejected",
+  "crashed",
+  "exception",
+  "cancelled",
+  "canceled",
+  "aborted",
+  "killed"
+]);
+var INFLIGHT_STATUS_SET = /* @__PURE__ */ new Set([
+  "running",
+  "pending",
+  "in_progress",
+  "waiting",
+  "awaiting_approval",
+  "started",
+  "queued",
+  "streaming",
+  "executing",
+  "active"
+]);
+var OUTPUT_TIMEOUT_RE = /(?:^|\n)\s*(?:(?:command|process|execution|operation|task)\s+timed\s+out\b|timed\s+out\s+after\b|error:\s*ETIMEDOUT\b|(?:命令|执行|进程)超时)/i;
+var ERROR_TIMEOUT_RE = /\b(?:timed?\s*out|ETIMEDOUT|timeout)\b|超时/i;
+var BACKGROUND_START_RE2 = /(?:^|\n)task_id:\s*\S+[\s\S]{0,600}?(?:^|\n)status:\s*(?:running|pending|queued|starting)\b/i;
+var BACKGROUND_HINT_RE2 = /(?:automatic_notification:\s*true|human_shell_hint:|runs in the background|moved this task to the background|started in background|running in background|completion arrives automatically)/i;
+function nonEmptyString(value) {
+  return typeof value === "string" ? value.trim() : "";
+}
+function objectOf(value) {
+  return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+}
+function hasStatus(obj, statuses) {
+  return !!obj && [obj.status, obj.outcome, obj.state].some((value) => statuses.has(normalizedStatus(value)));
+}
+var EXIT_FIELDS = ["exitCode", "exit_code", "returnCode", "return_code", "returncode", "exitStatus", "exit_status"];
+function hasConflictingExit(call) {
+  return [call, call.output, call.result, call.metadata, call.meta, call.details, call.error].some((obj) => objectOf(obj) && EXIT_FIELDS.some((key2) => obj[key2] != null && finiteInt(obj[key2]) !== 0));
+}
+function turnIdOf2(item) {
+  return nonEmptyString(item?.turnId || item?.turn_id);
+}
+function sessionIdOf(item) {
+  return nonEmptyString(item?.sessionId || item?.session_id);
+}
+function hasForeignAgent(item, expected) {
+  const nested = objectOf(item.agent);
+  const ids = [item.agentId, item.agent_id, nested ? nested.id || nested.name : item.agent];
+  if (!ids.some(nonEmptyString)) ids.push(item.agentName, item.agent_name);
+  return ids.some((id) => nonEmptyString(id) && id.trim().toLowerCase() !== expected);
+}
+var MCP_EDIT_SUFFIX_RE = /(?:^|_)(?:edit_?file|write_?file|multi_?edit|notebook_?edit|apply_?patch|apply_?edits|str_replace_editor|write_to_file|replace_file_content|multi_replace_file_content|create_file|update_file|modify_file|delete_file|remove_file|save_file|file_edit|file_write|fs_write)$/;
+function normalizeToolTail(rawName) {
+  const lower = nonEmptyString(rawName).toLowerCase();
+  if (!lower) return "";
+  return lower.split(/[.:/]/).pop() || lower;
+}
+function stripMcpSinglePrefix(tail) {
+  return tail.startsWith("mcp_") ? tail.replace(/^mcp_[^_]+_/, "") : tail;
+}
+function isSubagentToolName(rawName) {
+  const lower = nonEmptyString(rawName).toLowerCase();
+  if (!lower) return false;
+  const tail = normalizeToolTail(lower);
+  const stripped = stripMcpSinglePrefix(tail);
+  return SUBAGENT_TOOL_RE.test(tail) || SUBAGENT_TOOL_RE.test(stripped) || /(?:subagent|spawn_?agent|invoke_?subagent|dispatch_?agent)/i.test(lower);
+}
+function isEditToolName(rawName) {
+  const tail = normalizeToolTail(rawName);
+  if (!tail) return false;
+  if (EDIT_TOOL_NAMES.has(tail)) return true;
+  if (tail.startsWith("mcp_")) {
+    return EDIT_TOOL_NAMES.has(stripMcpSinglePrefix(tail)) || MCP_EDIT_SUFFIX_RE.test(tail);
+  }
+  return false;
+}
+function isDeniedCall(call) {
+  const st = normalizedStatus(call?.status || call?.outcome || call?.state);
+  return st === "denied" || st === "rejected";
+}
+function isForeignRecord(item, ctx) {
+  if (!item || typeof item !== "object") return false;
+  if (item.isSubagent === true || item.is_subagent === true || item.subagent === true || item.fromSubagent === true || item.from_subagent === true || item.isSidechain === true || item.is_sidechain === true || item.sidechain === true || item.delegated === true || item.isDelegated === true || item.is_delegated === true || item.external === true || item.foreign === true) {
+    return true;
+  }
+  if (typeof item.subagent === "string" && item.subagent.trim()) return true;
+  for (const key2 of FOREIGN_ID_KEYS) {
+    if (nonEmptyString(item[key2])) return true;
+  }
+  for (const key2 of ["role", "source", "origin", "actor", "sender"]) {
+    const val = nonEmptyString(item[key2]);
+    if (val && FOREIGN_ROLE_RE.test(val)) return true;
+  }
+  const sid = sessionIdOf(item);
+  if (ctx.sessionId && sid && sid !== ctx.sessionId) return true;
+  return hasForeignAgent(item, ctx.agentId);
+}
+function boundText(text2, limit = MAX_OUTPUT_CHARS) {
+  if (typeof text2 !== "string" || text2.length <= limit) return { text: text2, truncated: false };
+  const head = Math.floor(limit / 2);
+  const tail = limit - head;
+  return { text: `${text2.slice(0, head)}
+...
+${text2.slice(text2.length - tail)}`, truncated: true };
+}
+function boundOutputValue(value) {
+  if (typeof value === "string") {
+    const res = boundText(value, MAX_OUTPUT_CHARS);
+    return { value: res.text, truncated: res.truncated };
+  }
+  if (Array.isArray(value)) {
+    let truncated = value.length > MAX_OUTPUT_BLOCKS;
+    const half = Math.floor(MAX_OUTPUT_BLOCKS / 2);
+    const slice = truncated ? value.slice(0, half).concat(value.slice(-(MAX_OUTPUT_BLOCKS - half))) : value;
+    const itemLimit = Math.floor(MAX_OUTPUT_CHARS / 4);
+    const bounded = slice.map((item) => {
+      if (typeof item === "string") {
+        const res = boundText(item, itemLimit);
+        if (res.truncated) truncated = true;
+        return res.text;
+      }
+      if (!item || typeof item !== "object") return item;
+      const next = { ...item };
+      if (typeof next.text === "string") {
+        const res = boundText(next.text, itemLimit);
+        if (res.truncated) truncated = true;
+        next.text = res.text;
+      }
+      if (typeof next.content === "string") {
+        const res = boundText(next.content, itemLimit);
+        if (res.truncated) truncated = true;
+        next.content = res.text;
+      }
+      return next;
+    });
+    return { value: bounded, truncated };
+  }
+  const obj = objectOf(value);
+  if (obj) {
+    let truncated = false;
+    const next = { ...obj };
+    for (const key2 of ["stdout", "stderr", "output", "text", "content", "message", "error"]) {
+      if (typeof next[key2] === "string") {
+        const res = boundText(next[key2], MAX_OUTPUT_CHARS);
+        if (res.truncated) truncated = true;
+        next[key2] = res.text;
+      }
+    }
+    return { value: next, truncated };
+  }
+  return { value, truncated: false };
+}
+function turnTimestamp(turn) {
+  return parseTimestampMs2(
+    turn?.ended_at || turn?.endedAt || turn?.started_at || turn?.startedAt || turn?.created_at || turn?.createdAt
+  );
+}
+function peekEdgeObjects(list) {
+  let first = null;
+  const headEnd = Math.min(list.length, 16);
+  for (let i = 0; i < headEnd; i += 1) {
+    if (list[i] && typeof list[i] === "object") {
+      first = list[i];
+      break;
+    }
+  }
+  let last = null;
+  const tailStart = Math.max(0, list.length - 16);
+  for (let i = list.length - 1; i >= tailStart; i -= 1) {
+    if (list[i] && typeof list[i] === "object") {
+      last = list[i];
+      break;
+    }
+  }
+  return { first, last };
+}
+function turnOrderDirection(turns) {
+  if (turns.length < 2) return 0;
+  const { first, last } = peekEdgeObjects(turns);
+  if (!first || !last || first === last) return 0;
+  const firstOrd = finiteInt(first.ordinal);
+  const lastOrd = finiteInt(last.ordinal);
+  if (firstOrd !== null && lastOrd !== null && firstOrd !== lastOrd) return firstOrd > lastOrd ? -1 : 1;
+  const firstTs = turnTimestamp(first);
+  const lastTs = turnTimestamp(last);
+  if (firstTs > 0 && lastTs > 0 && firstTs !== lastTs) return firstTs > lastTs ? -1 : 1;
+  return 0;
+}
+function sliceBoundedTurns(rawTurns) {
+  if (!Array.isArray(rawTurns) || rawTurns.length === 0) return [];
+  if (rawTurns.length <= MAX_TURNS) return rawTurns;
+  const dir = turnOrderDirection(rawTurns);
+  if (dir === 0) return null;
+  return dir < 0 ? rawTurns.slice(0, MAX_TURNS) : rawTurns.slice(-MAX_TURNS);
+}
+function sliceBoundedMessages(rawMessages, turnOrdMap, turnTsMap) {
+  if (!Array.isArray(rawMessages) || rawMessages.length === 0) return [];
+  if (rawMessages.length <= MAX_MESSAGES2) return rawMessages;
+  const { first, last } = peekEdgeObjects(rawMessages);
+  if (first && last && first !== last) {
+    const fTid = turnIdOf2(first);
+    const lTid = turnIdOf2(last);
+    const fOrd = fTid && turnOrdMap.has(fTid) ? turnOrdMap.get(fTid) : null;
+    const lOrd = lTid && turnOrdMap.has(lTid) ? turnOrdMap.get(lTid) : null;
+    if (fOrd !== null && lOrd !== null && fOrd !== lOrd) {
+      return fOrd > lOrd ? rawMessages.slice(0, MAX_MESSAGES2) : rawMessages.slice(-MAX_MESSAGES2);
+    }
+    const fTs = parseTimestampMs2(first.at || first.created_at) || (fTid ? turnTsMap.get(fTid) || 0 : 0);
+    const lTs = parseTimestampMs2(last.at || last.created_at) || (lTid ? turnTsMap.get(lTid) || 0 : 0);
+    if (fTs > 0 && lTs > 0 && fTs !== lTs) {
+      return fTs > lTs ? rawMessages.slice(0, MAX_MESSAGES2) : rawMessages.slice(-MAX_MESSAGES2);
+    }
+  }
+  return null;
+}
+function hasTruncatedFlag(obj) {
+  if (!obj || typeof obj !== "object") return false;
+  return Boolean(
+    obj.truncated === true || obj.isTruncated === true || obj.is_truncated === true || obj.outputTruncated === true || obj.output_truncated === true || obj.commandTruncated === true || obj.command_truncated === true || obj.inputTruncated === true || obj.input_truncated === true || obj.toolCallsTruncated === true || obj.tool_calls_truncated === true || obj.partial === true || obj.incomplete === true
+  );
+}
+function sanitizeMessages(rawMessages, ctx, foreignTurnIds) {
+  const sanitized = [];
+  for (const msg of rawMessages) {
+    if (!msg || typeof msg !== "object") continue;
+    if (isForeignRecord(msg, ctx)) continue;
+    const tid = turnIdOf2(msg);
+    if (tid && foreignTurnIds.has(tid)) continue;
+    const role = normalizedStatus(msg.role);
+    const isTool = role === "tool";
+    const isAssistant = role === "assistant";
+    if (!isTool && !isAssistant) {
+      if (role === "user") {
+        sanitized.push({
+          id: msg.id,
+          role: msg.role,
+          turnId: tid,
+          at: msg.at,
+          created_at: msg.created_at,
+          text: ""
+        });
+      }
+      continue;
+    }
+    const msgTruncated = hasTruncatedFlag(msg);
+    let toolCalls;
+    if (Array.isArray(msg.toolCalls) && msg.toolCalls.length > 0) {
+      const boundedCalls = msg.toolCalls.length > MAX_TOOL_CALLS_PER_MESSAGE ? msg.toolCalls.slice(-MAX_TOOL_CALLS_PER_MESSAGE) : msg.toolCalls;
+      toolCalls = [];
+      for (const call of boundedCalls) {
+        if (!call || typeof call !== "object") continue;
+        if (isForeignRecord(call, ctx)) continue;
+        const callTid = turnIdOf2(call);
+        if (callTid && foreignTurnIds.has(callTid)) continue;
+        const callName = nonEmptyString(isTool ? call.name || msg.tool : call.name);
+        if (isSubagentToolName(callName)) continue;
+        if (isEditToolName(callName)) {
+          if (!isDeniedCall(call)) {
+            toolCalls.push({
+              id: call.id,
+              name: "edit_file",
+              turnId: callTid || tid
+            });
+          }
+          continue;
+        }
+        const nextCall = { ...call };
+        if (callTid && !nextCall.turnId) nextCall.turnId = callTid;
+        let outputTruncated = false;
+        if (nextCall.output !== void 0) {
+          const bounded = boundOutputValue(nextCall.output);
+          nextCall.output = bounded.value;
+          if (bounded.truncated) outputTruncated = true;
+        }
+        if (typeof nextCall.error === "string") {
+          const bounded = boundText(nextCall.error, MAX_OUTPUT_CHARS);
+          nextCall.error = bounded.text;
+          if (bounded.truncated) outputTruncated = true;
+        }
+        if (outputTruncated) nextCall._outputBounded = true;
+        toolCalls.push(nextCall);
+      }
+    } else if (isTool && isEditToolName(msg.tool) && !isDeniedCall(msg)) {
+      toolCalls = [{ id: msg.id, name: "edit_file", turnId: tid }];
+    }
+    const nextMsg = {
+      id: msg.id,
+      role: msg.role,
+      turnId: tid,
+      at: msg.at,
+      created_at: msg.created_at,
+      text: ""
+    };
+    if (isTool) {
+      if (msg.tool !== void 0) nextMsg.tool = msg.tool;
+      if (msg.input !== void 0) nextMsg.input = msg.input;
+      if (typeof msg.text === "string") {
+        const bounded = boundText(msg.text, MAX_OUTPUT_CHARS);
+        nextMsg.text = bounded.text;
+        if (bounded.truncated) nextMsg._textBounded = true;
+      }
+    }
+    if (msgTruncated) nextMsg._msgTruncated = true;
+    if (toolCalls !== void 0) nextMsg.toolCalls = toolCalls;
+    sanitized.push(nextMsg);
+  }
+  return sanitized;
+}
+function uniqueMaxBy(ids, scoreOf) {
+  let bestScore = -Infinity;
+  let winners = [];
+  for (const id of ids) {
+    const score = scoreOf(id);
+    if (score > bestScore) {
+      bestScore = score;
+      winners = [id];
+    } else if (score === bestScore) {
+      winners.push(id);
+    }
+  }
+  return winners;
+}
+function selectCurrentTurn(sanitizedTurns, orderedMessages, turnOrdinalMap, turnTimeMap) {
+  const effectiveTimeMap = new Map(turnTimeMap);
+  const turnIds = [];
+  const turnIdSet = /* @__PURE__ */ new Set();
+  const addTurnId = (tid) => {
+    if (!tid || turnIdSet.has(tid)) return;
+    turnIdSet.add(tid);
+    turnIds.push(tid);
+  };
+  for (const turn of sanitizedTurns) addTurnId(turnIdOf2(turn));
+  for (const msg of orderedMessages) {
+    const tid = turnIdOf2(msg);
+    addTurnId(tid);
+    if (tid) {
+      const msgTs = parseTimestampMs2(msg.at || msg.created_at);
+      if (msgTs > (effectiveTimeMap.get(tid) || 0)) effectiveTimeMap.set(tid, msgTs);
+    }
+  }
+  if (turnIds.length === 0) {
+    let lastUserIdx = -1;
+    for (let i = orderedMessages.length - 1; i >= 0; i -= 1) {
+      if (normalizedStatus(orderedMessages[i]?.role) === "user") {
+        lastUserIdx = i;
+        break;
+      }
+    }
+    if (lastUserIdx < 0) return { turnId: "", messages: [] };
+    return { turnId: "", messages: orderedMessages.slice(lastUserIdx) };
+  }
+  let latestTurnId = "";
+  if (turnIds.length === 1) {
+    latestTurnId = turnIds[0];
+  } else {
+    const allHaveOrd = turnIds.every((tid) => turnOrdinalMap.has(tid));
+    const allHaveTs = turnIds.every((tid) => (effectiveTimeMap.get(tid) || 0) > 0);
+    if (allHaveOrd) {
+      const ordWinners = uniqueMaxBy(turnIds, (tid) => turnOrdinalMap.get(tid));
+      if (ordWinners.length === 1) {
+        latestTurnId = ordWinners[0];
+      } else if (ordWinners.every((tid) => (effectiveTimeMap.get(tid) || 0) > 0)) {
+        const tsWinners = uniqueMaxBy(ordWinners, (tid) => effectiveTimeMap.get(tid));
+        if (tsWinners.length === 1) latestTurnId = tsWinners[0];
+      }
+    } else if (allHaveTs) {
+      const tsWinners = uniqueMaxBy(turnIds, (tid) => effectiveTimeMap.get(tid));
+      if (tsWinners.length === 1) {
+        const candidate = tsWinners[0];
+        let maxKnownOrd = -Infinity;
+        for (const tid of turnIds) {
+          if (turnOrdinalMap.has(tid)) maxKnownOrd = Math.max(maxKnownOrd, turnOrdinalMap.get(tid));
+        }
+        if (!turnOrdinalMap.has(candidate) || turnOrdinalMap.get(candidate) >= maxKnownOrd) {
+          latestTurnId = candidate;
+        }
+      }
+    }
+    if (!latestTurnId) return { turnId: "", messages: [] };
+  }
+  let lastIdxOfLatest = -1;
+  for (let i = orderedMessages.length - 1; i >= 0; i -= 1) {
+    if (turnIdOf2(orderedMessages[i]) === latestTurnId) {
+      lastIdxOfLatest = i;
+      break;
+    }
+  }
+  const latestTs = effectiveTimeMap.get(latestTurnId) || 0;
+  for (let i = 0; i < orderedMessages.length; i += 1) {
+    const msg = orderedMessages[i];
+    if (turnIdOf2(msg) || normalizedStatus(msg?.role) !== "user") continue;
+    const msgTs = parseTimestampMs2(msg.at || msg.created_at);
+    if (lastIdxOfLatest >= 0 && i > lastIdxOfLatest || latestTs > 0 && msgTs >= latestTs) {
+      return { turnId: latestTurnId, messages: [] };
+    }
+  }
+  const currentMessages = [];
+  for (const msg of orderedMessages) {
+    if (turnIdOf2(msg) !== latestTurnId) continue;
+    if (Array.isArray(msg.toolCalls)) {
+      const filteredCalls = msg.toolCalls.filter((call) => {
+        const callTid = turnIdOf2(call);
+        return !callTid || callTid === latestTurnId;
+      });
+      currentMessages.push({ ...msg, toolCalls: filteredCalls });
+    } else {
+      currentMessages.push(msg);
+    }
+  }
+  return { turnId: latestTurnId, messages: currentMessages };
+}
+function attachRawCallIndex(messages) {
+  const byId = /* @__PURE__ */ new Map();
+  const ambiguousIds = /* @__PURE__ */ new Set();
+  let synthSeq = 0;
+  const indexedMessages = messages.map((msg) => {
+    if (!Array.isArray(msg?.toolCalls) || msg.toolCalls.length === 0) return msg;
+    const nextCalls = msg.toolCalls.map((call) => {
+      if (!call || typeof call !== "object") return call;
+      if (isEditToolName(call.name || (normalizedStatus(msg.role) === "tool" ? msg.tool : ""))) return call;
+      const explicitId = nonEmptyString(call.id);
+      const id = explicitId || `__vcall_${++synthSeq}`;
+      const nextCall = explicitId ? call : { ...call, id };
+      if (byId.has(id)) {
+        ambiguousIds.add(id);
+      } else {
+        byId.set(id, { call: nextCall, msg });
+      }
+      return nextCall;
+    });
+    return { ...msg, toolCalls: nextCalls };
+  });
+  return { messages: indexedMessages, byId, ambiguousIds };
+}
+function resolveRawEntry(cmd, rawIndex) {
+  if (!cmd?.id || rawIndex.ambiguousIds.has(cmd.id)) return null;
+  return rawIndex.byId.get(cmd.id) || null;
+}
+function extractRawOutputText(rawEntry, fallbackPreview) {
+  const call = rawEntry?.call;
+  if (!call) return String(fallbackPreview ?? "");
+  const hasOutput = call.output !== void 0 && call.output !== null && call.output !== "";
+  if (typeof call.output === "string" && call.output) return call.output;
+  const outObj = objectOf(call.output);
+  if (outObj) {
+    const parts = [];
+    for (const key2 of ["stdout", "stderr", "output", "text", "content", "message", "error"]) {
+      if (typeof outObj[key2] === "string" && outObj[key2]) parts.push(outObj[key2]);
+    }
+    if (parts.length > 0) return parts.join("\n");
+  }
+  if (!hasOutput && typeof call.error === "string" && call.error) return call.error;
+  if (!hasOutput && (call.error === void 0 || call.error === null) && normalizedStatus(rawEntry.msg?.role) === "tool" && typeof rawEntry.msg?.text === "string" && rawEntry.msg.text) {
+    return rawEntry.msg.text;
+  }
+  return String(fallbackPreview ?? "");
+}
+function isTimedOutCall(rawCall, outputText) {
+  const outObj = objectOf(rawCall?.output);
+  if (hasStatus(rawCall, TIMEOUT_STATUSES) || hasStatus(outObj, TIMEOUT_STATUSES)) return true;
+  if (rawCall?.timedOut === true || rawCall?.timed_out === true || rawCall?.isTimeout === true || rawCall?.is_timeout === true || outObj?.timedOut === true || outObj?.timed_out === true || outObj?.isTimeout === true || outObj?.is_timeout === true) {
+    return true;
+  }
+  for (const field of [rawCall?.error, rawCall?.errorCode, rawCall?.error_code, outObj?.error, outObj?.errorCode, outObj?.error_code]) {
+    if (typeof field === "string" && ERROR_TIMEOUT_RE.test(field)) return true;
+  }
+  return typeof outputText === "string" && OUTPUT_TIMEOUT_RE.test(outputText);
+}
+function hasContradictoryFailure(rawCall) {
+  if (!rawCall || typeof rawCall !== "object") return false;
+  const outObj = objectOf(rawCall.output);
+  if (hasStatus(rawCall, FAILED_STATUS_SET) || hasStatus(outObj, FAILED_STATUS_SET)) return true;
+  const checkFlags = (obj) => Boolean(
+    obj && (obj.isError === true || obj.is_error === true || obj.failed === true || obj.ok === false || obj.success === false || obj.aborted === true || obj.cancelled === true || obj.canceled === true || obj.killed === true || nonEmptyString(obj.signal) !== "" || obj.error !== void 0 && obj.error !== null && obj.error !== false && obj.error !== "" || nonEmptyString(obj.errorCode) !== "" || nonEmptyString(obj.error_code) !== "")
+  );
+  return checkFlags(rawCall) || checkFlags(outObj);
+}
+function isInflightCall(rawCall, verdict, outputText) {
+  if (verdict === "running") return true;
+  if (!rawCall || typeof rawCall !== "object") return false;
+  const outObj = objectOf(rawCall.output);
+  if (hasStatus(rawCall, INFLIGHT_STATUS_SET) || hasStatus(outObj, INFLIGHT_STATUS_SET)) return true;
+  const checkRunning = (obj) => Boolean(
+    obj && (obj.running === true || obj.inProgress === true || obj.in_progress === true || obj.pending === true || obj.queued === true || obj.streaming === true || obj.completed === false || obj.done === false || obj.finished === false)
+  );
+  if (checkRunning(rawCall) || checkRunning(outObj)) return true;
+  const rawInput = objectOf(rawCall.input ?? rawCall.arguments);
+  const isBg = Boolean(
+    rawCall.run_in_background === true || rawCall.runInBackground === true || rawCall.background === true || rawInput?.run_in_background === true || rawInput?.runInBackground === true || rawInput?.background === true || outObj?.background === true
+  );
+  const text2 = String(outputText ?? "");
+  if (BACKGROUND_START_RE2.test(text2)) return true;
+  if (isBg && (!nonEmptyString(rawCall.endedAt || rawCall.ended_at) || BACKGROUND_HINT_RE2.test(text2) || !text2.trim())) {
+    return true;
+  }
+  return false;
+}
+function isTruncatedEvidence(rawEntry) {
+  if (!rawEntry?.call) return true;
+  const { call, msg } = rawEntry;
+  const outObj = objectOf(call.output);
+  const inObj = objectOf(call.input ?? call.arguments);
+  const usedToolFallbackText = (call.output === void 0 || call.output === null || call.output === "") && (call.error === void 0 || call.error === null) && normalizedStatus(msg?.role) === "tool";
+  return Boolean(
+    call._outputBounded || msg?._msgTruncated || usedToolFallbackText && msg?._textBounded || hasTruncatedFlag(call) || hasTruncatedFlag(outObj) || hasTruncatedFlag(inObj)
+  );
+}
+function hasNoExecutedTests(category, outputPreview) {
+  if (category !== "test" && category !== "verify") return false;
+  const out = String(outputPreview ?? "");
+  if (!out) return false;
+  if (/^(?:ℹ|#)\s*tests\s+0\b/m.test(out) && !/^(?:ℹ|#)\s*tests\s+[1-9]\d*\b/m.test(out)) return true;
+  if (/\bcollected\s+0\s+items?\b/i.test(out)) return true;
+  if (/^\s*no\s+test\s+files?\s+found\b/im.test(out)) return true;
+  if (/\btests:\s*0\s+total\b/i.test(out)) return true;
+  if (/^\s*running\s+0\s+tests?\b/im.test(out) && !/^\s*running\s+[1-9]\d*\s+tests?\b/im.test(out)) return true;
+  if (/^\?\s+\S+.*\[no test files\]/m.test(out) && !/^ok\s+\S+(?!.*\[no tests to run\])/m.test(out)) return true;
+  if (/^\s*0\s+passing\b/m.test(out) && !/^\s*[1-9]\d*\s+(?:passing|failing)\b/m.test(out)) return true;
+  return false;
+}
+function verificationForView(view) {
+  if (!view || typeof view !== "object") return null;
+  const ctx = {
+    sessionId: nonEmptyString(
+      view.sessionId || view.session_id || view.session?.sessionId || view.session?.session_id || view.session?.id || view.id
+    ),
+    agentId: MAIN_AGENT_ID,
+    repoRoot: nonEmptyString(
+      view.repoRoot || view.repo_root || view.cwd || view.workspace || view.session?.repoRoot || view.session?.cwd
+    )
+  };
+  if (isForeignRecord(view, ctx) || isForeignRecord(view.session, ctx)) return null;
+  const boundedRawTurns = sliceBoundedTurns(view.turns);
+  if (boundedRawTurns === null) return null;
+  const sanitizedTurns = [];
+  const foreignTurnIds = /* @__PURE__ */ new Set();
+  const preOrdMap = /* @__PURE__ */ new Map();
+  const preTsMap = /* @__PURE__ */ new Map();
+  for (const turn of boundedRawTurns) {
+    if (!turn || typeof turn !== "object") continue;
+    const tid = turnIdOf2(turn);
+    if (isForeignRecord(turn, ctx)) {
+      if (tid) foreignTurnIds.add(tid);
+      continue;
+    }
+    sanitizedTurns.push(turn);
+    if (tid) {
+      const ord = finiteInt(turn.ordinal);
+      if (ord !== null) preOrdMap.set(tid, ord);
+      const ts = turnTimestamp(turn);
+      if (ts > 0 && !preTsMap.has(tid)) preTsMap.set(tid, ts);
+    }
+  }
+  if (view.turns?.length > MAX_TURNS && view.messages?.length > MAX_MESSAGES2) {
+    const { first, last } = peekEdgeObjects(view.turns);
+    for (const edge of [first, last]) {
+      const id = turnIdOf2(edge);
+      if (!id || isForeignRecord(edge, ctx)) continue;
+      const ordinal = finiteInt(edge.ordinal);
+      if (ordinal !== null) preOrdMap.set(id, ordinal);
+      const ts = turnTimestamp(edge);
+      if (ts > 0) preTsMap.set(id, ts);
+    }
+  }
+  const boundedRawMessages = sliceBoundedMessages(view.messages, preOrdMap, preTsMap);
+  if (!boundedRawMessages || boundedRawMessages.length === 0) return null;
+  const sanitizedMessages = sanitizeMessages(boundedRawMessages, ctx, foreignTurnIds);
+  if (sanitizedMessages.length === 0) return null;
+  const ordered = collectOrderedMessages({ turns: sanitizedTurns, messages: sanitizedMessages }, []);
+  const current = selectCurrentTurn(sanitizedTurns, ordered.messages, ordered.turnOrdinalMap, ordered.turnTimeMap);
+  if (current.messages.length === 0) return null;
+  const rawIndex = attachRawCallIndex(current.messages);
+  const { commands, editSeqs } = extractHistoryRecords({
+    messages: rawIndex.messages,
+    turnOrdinalMap: ordered.turnOrdinalMap,
+    turnTimeMap: ordered.turnTimeMap
+  });
+  if (commands.length === 0) return null;
+  let lastVerification = null;
+  let overlongVerification = false;
+  let hasLaterOverlongCommand = false;
+  let inspected = 0;
+  for (let i = commands.length - 1; i >= 0 && inspected < MAX_COMMANDS_TO_INSPECT; i -= 1) {
+    const cmd = commands[i];
+    if (!cmd || typeof cmd.command !== "string") continue;
+    if (current.turnId && cmd.turnId !== current.turnId) continue;
+    inspected += 1;
+    if (cmd.command.length > MAX_COMMAND_CHARS) {
+      const probe = prepareCommand({ ...cmd, command: cmd.command.slice(0, 512) }, ctx.repoRoot);
+      if (probe.isVerification) {
+        lastVerification = probe;
+        overlongVerification = true;
+        break;
+      }
+      hasLaterOverlongCommand = true;
+      continue;
+    }
+    const prepared = prepareCommand(cmd, ctx.repoRoot);
+    if (prepared.isVerification) {
+      lastVerification = prepared;
+      break;
+    }
+  }
+  if (!lastVerification) return null;
+  const category = Object.hasOwn(LABELS, lastVerification.category) ? lastVerification.category : "test";
+  const categoryLabels = LABELS[category];
+  const latestEditSeq = editSeqs.length > 0 ? editSeqs[editSeqs.length - 1] : 0;
+  if (latestEditSeq > lastVerification.seq) {
+    return { label: categoryLabels.stale, tone: "unknown" };
+  }
+  const rawEntry = resolveRawEntry(lastVerification, rawIndex);
+  const rawCall = rawEntry?.call || null;
+  const fullOutput = extractRawOutputText(rawEntry, lastVerification.outputPreview);
+  if (isTimedOutCall(rawCall, fullOutput)) {
+    return { label: categoryLabels.timeout, tone: "error" };
+  }
+  if (hasContradictoryFailure(rawCall)) {
+    return { label: categoryLabels.error, tone: "error" };
+  }
+  if (overlongVerification || isInflightCall(rawCall, lastVerification.verdict, fullOutput)) {
+    return { label: categoryLabels.unknown, tone: "unknown" };
+  }
+  if (lastVerification.verdict === "failed") {
+    return { label: categoryLabels.error, tone: "error" };
+  }
+  if (lastVerification.verdict === "passed") {
+    if (!rawEntry || hasConflictingExit(rawCall) || hasLaterOverlongCommand || isTruncatedEvidence(rawEntry) || lastVerification.noTestsRan || hasNoExecutedTests(category, fullOutput)) {
+      return { label: categoryLabels.unknown, tone: "unknown" };
+    }
+    return { label: categoryLabels.ok, tone: "ok" };
+  }
+  return { label: categoryLabels.unknown, tone: "unknown" };
 }
 
 // plugins/cockpit-src/src/entry/renderer.js
@@ -5172,6 +8199,7 @@ async function activate(ctx) {
     "turn.step.completed"
   ]);
   const visibleRoots = /* @__PURE__ */ new Set();
+  const focusTarget = typeof window !== "undefined" && typeof window.addEventListener === "function" ? window : typeof globalThis.addEventListener === "function" ? globalThis : null;
   let mainHandle = null;
   let mainHostEl = null;
   let panelHandle = null;
@@ -5211,6 +8239,20 @@ async function activate(ctx) {
   let relaySnapshotSeq = 0;
   const hudControllers = /* @__PURE__ */ new WeakMap();
   const observedHeights = /* @__PURE__ */ new WeakMap();
+  const verificationCache = /* @__PURE__ */ new WeakMap();
+  let editOverlaps = /* @__PURE__ */ new Map();
+  const awaySummary = createAwaySummary();
+  let hasTrustedSnapshot = false;
+  let awayActive = false;
+  let pendingAwayReturn = false;
+  let refreshSeq = 0;
+  let activeRefreshSeq = 0;
+  let activeRefreshForced = false;
+  let awayReturnMinSeq = 0;
+  let holdsSeq = 0;
+  let holdsAppliedSeq = 0;
+  let holdsRefreshInFlight = null;
+  let holdsRefreshQueued = null;
   const confirmedHeightCache = /* @__PURE__ */ new Map();
   const guardBindings = /* @__PURE__ */ new Map();
   let guardGlobalGen = 0;
@@ -5260,7 +8302,10 @@ async function activate(ctx) {
     guardSyncError: "",
     relayRun: null,
     relaySnapshotUpdatedAt: 0,
-    readback: /* @__PURE__ */ new Set()
+    readback: /* @__PURE__ */ new Set(),
+    awaySummary: null,
+    sessionHolds: null,
+    scheduleFailures: null
   };
   function trackCleanup(item) {
     if (!item) return;
@@ -6108,6 +9153,16 @@ async function activate(ctx) {
     for (const key2 of state.cardErrors.keys()) {
       if (!activeApprovalKeys.has(key2) && !liveIds.has(key2)) state.cardErrors.delete(key2);
     }
+    const edits = [];
+    if (!state.disconnected && !state.error && !isCurrentWindowHud()) {
+      for (const [sessionId, view] of viewsById) {
+        const cached = viewCache.get(sessionId);
+        if (!liveIds.has(sessionId) || !cached?.displayCurrent || cached.error) continue;
+        const cwd = view.session?.cwd;
+        if (cwd && (!cached.listCwd || cached.listCwd === cwd)) edits.push({ sessionId, cwd, view });
+      }
+    }
+    editOverlaps = parallelEdits(edits);
     state.approvals = assembled.approvals.map(decorateSessionBadges);
     state.stalledOrError = assembled.stalledOrError.map(decorateSessionBadges);
     state.suspected = assembled.suspected.map(decorateSessionBadges);
@@ -6159,12 +9214,210 @@ async function activate(ctx) {
     }
     return true;
   }
+  function verificationForSession(sessionId) {
+    const entry = viewCache.get(sessionId);
+    if (!entry?.view || typeof entry.view !== "object" || !entry.displayCurrent || entry.error) return null;
+    if (verificationCache.has(entry.view)) return verificationCache.get(entry.view);
+    const badge = verificationForView(entry.view) || null;
+    verificationCache.set(entry.view, badge);
+    return badge;
+  }
   function decorateSessionBadges(item) {
     if (!item || !item.sessionId) return item;
     const keepaliveTag = keepaliveById.get(item.sessionId) || "";
     const recoveryTag = recoveryById.get(item.sessionId) || "";
-    if (!keepaliveTag && !recoveryTag) return item;
-    return { ...item, keepaliveTag, recoveryTag };
+    const verification = verificationForSession(item.sessionId);
+    const overlap = item.source === "relay" ? 0 : editOverlaps.get(item.sessionId);
+    if (!keepaliveTag && !recoveryTag && !verification && !overlap) return item;
+    return { ...item, keepaliveTag, recoveryTag, verification, overlap };
+  }
+  function normalizeHoldsSnapshot(raw) {
+    if (!raw || typeof raw !== "object" || typeof raw.revision !== "string" || !raw.revision.trim() || !Array.isArray(raw.items) || raw.items.length > 64) {
+      return null;
+    }
+    const items = [];
+    for (const item of raw.items) {
+      if (!item || typeof item !== "object") return null;
+      const id = firstNonEmptyString(item.id);
+      const until = firstNonEmptyString(item.until);
+      if (!id || !Number.isFinite(Date.parse(until)) || items.some((entry) => entry.id === id)) return null;
+      if (Date.parse(until) <= Date.now()) continue;
+      items.push({ id, until });
+    }
+    return { revision: raw.revision, items };
+  }
+  function sameHoldsSnapshot(a, b) {
+    if (a === b) return true;
+    if (!a || !b || a.revision !== b.revision || a.items.length !== b.items.length) return false;
+    for (let i = 0; i < a.items.length; i += 1) {
+      if (a.items[i].id !== b.items[i].id || a.items[i].until !== b.items[i].until) return false;
+    }
+    return true;
+  }
+  function applySessionHoldsSnapshot(snap) {
+    if (!snap || sameHoldsSnapshot(state.sessionHolds, snap)) return false;
+    state.sessionHolds = snap;
+    notifyRender();
+    return true;
+  }
+  function refreshSessionHolds({ afterCurrent = false } = {}) {
+    if (disposed || typeof ctx?.core?.request !== "function") return Promise.resolve(false);
+    if (!holdsRefreshInFlight) {
+      const seq = ++holdsSeq;
+      holdsRefreshInFlight = Promise.resolve().then(() => ctx.core.request("automation.holds", {})).then((raw) => {
+        if (disposed || seq < holdsAppliedSeq) return false;
+        const snap = normalizeHoldsSnapshot(raw);
+        if (!snap) return false;
+        holdsAppliedSeq = seq;
+        applySessionHoldsSnapshot(snap);
+        return true;
+      }).catch(() => false).finally(() => {
+        holdsRefreshInFlight = null;
+        if (!holdsRefreshQueued) return;
+        const next = holdsRefreshQueued;
+        holdsRefreshQueued = null;
+        if (disposed) {
+          next.resolve(false);
+          return;
+        }
+        refreshSessionHolds().then(next.resolve, () => next.resolve(false));
+      });
+      return holdsRefreshInFlight;
+    }
+    if (!afterCurrent) return holdsRefreshInFlight;
+    if (!holdsRefreshQueued) {
+      holdsRefreshQueued = {};
+      holdsRefreshQueued.promise = new Promise((resolve) => {
+        holdsRefreshQueued.resolve = resolve;
+      });
+    }
+    return holdsRefreshQueued.promise;
+  }
+  function isHoldConflictError(cause) {
+    const status = Number(cause?.status ?? cause?.statusCode ?? cause?.httpStatus ?? 0);
+    if (status === 409) return true;
+    const code = String(cause?.code || "").toUpperCase();
+    if (code === "409" || code.includes("CONFLICT") || code.includes("REVISION_MISMATCH") || code.includes("STALE_REVISION")) {
+      return true;
+    }
+    return /\b409\b/.test(errorText(cause));
+  }
+  async function setSessionHold(id, held) {
+    const sessionId = firstNonEmptyString(id);
+    if (!sessionId || disposed || typeof ctx?.core?.request !== "function") return false;
+    const actionKey = `hold:${sessionId}`;
+    if (state.busyActions.has(actionKey)) return false;
+    const nextHeld = Boolean(held);
+    state.busyActions.add(actionKey);
+    state.cardErrors.delete(sessionId);
+    notifyRender();
+    try {
+      if (!state.sessionHolds) {
+        await refreshSessionHolds();
+        if (disposed) return false;
+      }
+      if (!state.sessionHolds) {
+        const msg = `${nextHeld ? "暂停自动化" : "恢复自动化"}失败：当前核心暂不支持`;
+        state.cardErrors.set(sessionId, msg);
+        setNotice(msg, "warning");
+        return false;
+      }
+      const expectedRevision = state.sessionHolds.revision;
+      const writeSeq = ++holdsSeq;
+      const raw = await ctx.core.request("automation.hold.set", {
+        id: sessionId,
+        held: nextHeld,
+        expectedRevision
+      });
+      if (disposed) return false;
+      const snap = normalizeHoldsSnapshot(raw);
+      if (snap && writeSeq >= holdsAppliedSeq) {
+        holdsAppliedSeq = writeSeq;
+        applySessionHoldsSnapshot(snap);
+      }
+      state.readback.add(actionKey);
+      notifyRender();
+      const readbackOk = await refreshSessionHolds({ afterCurrent: true });
+      if (disposed) return false;
+      if (!readbackOk && !snap) {
+        const msg = `${nextHeld ? "暂停自动化" : "恢复自动化"}的结果暂时无法确认，请刷新查看`;
+        state.cardErrors.set(sessionId, msg);
+        setNotice(msg, "warning");
+        return false;
+      }
+      const actualHeld = Boolean(state.sessionHolds?.items?.some((item) => item.id === sessionId));
+      if (!readbackOk) {
+        setNotice("暂时无法确认是否生效，请刷新查看。", "warning");
+      } else if (actualHeld === nextHeld) {
+        setNotice(nextHeld ? "本会话的自动化已暂停，1 小时后自动恢复。" : "本会话的自动化已恢复。", "success");
+      } else {
+        setNotice("接管状态已更新，请以最新状态为准。", "neutral");
+      }
+      return true;
+    } catch (cause) {
+      if (disposed) return false;
+      if (isHoldConflictError(cause)) {
+        const refreshed = await refreshSessionHolds({ afterCurrent: true });
+        if (disposed) return false;
+        const msg2 = cause?.code === "SESSION_AUTOMATION_IN_FLIGHT" || cause?.code === "HOLD_LIMIT_REACHED" ? errorText(cause) : refreshed ? "接管状态已变更，已刷新最新状态，请确认后重试。" : "接管状态未能核实，请刷新后重试。";
+        state.cardErrors.set(sessionId, msg2);
+        setNotice(msg2, "warning");
+        return false;
+      }
+      const msg = `${nextHeld ? "暂停自动化" : "恢复自动化"}失败：${errorText(cause)}`;
+      state.cardErrors.set(sessionId, msg);
+      setNotice(msg, "danger");
+      return false;
+    } finally {
+      state.readback.delete(actionKey);
+      state.busyActions.delete(actionKey);
+      if (!disposed) notifyRender();
+    }
+  }
+  function syncAwaySummary() {
+    const next = awaySummary.read() || null;
+    if (next === state.awaySummary) return false;
+    state.awaySummary = next;
+    notifyRender();
+    return true;
+  }
+  function recordAwayLeave() {
+    if (disposed || isCurrentWindowHud() || awayActive || !hasTrustedSnapshot) return;
+    if (!pendingAwayReturn && (state.loading || state.disconnected || state.refreshing || state.error || state.partialErrorCount)) return;
+    awayActive = true;
+    if (pendingAwayReturn) {
+      pendingAwayReturn = false;
+      return;
+    }
+    awaySummary.leave(state);
+    syncAwaySummary();
+  }
+  function handleAwayReturn() {
+    if (disposed || isCurrentWindowHud() || !awayActive || !canRefreshSurfaces()) return false;
+    awayActive = false;
+    pendingAwayReturn = true;
+    awayReturnMinSeq = refreshSeq + 1;
+    void refreshAll({ forceViews: true, afterCurrent: true });
+    return true;
+  }
+  function handleSnapshotReady() {
+    if (disposed || isCurrentWindowHud()) return;
+    hasTrustedSnapshot = true;
+    if (awayActive) return;
+    if (pendingAwayReturn) {
+      if (activeRefreshSeq < awayReturnMinSeq || activeRefreshSeq === awayReturnMinSeq && !activeRefreshForced) return;
+      pendingAwayReturn = false;
+      awaySummary.returnTo(state);
+      syncAwaySummary();
+      return;
+    }
+    awaySummary.update(state);
+    syncAwaySummary();
+  }
+  function dismissAwaySummary() {
+    if (disposed) return;
+    awaySummary.dismiss();
+    syncAwaySummary();
   }
   function refreshKeepAliveListOnly() {
     if (disposed || typeof ctx?.core?.request !== "function") return;
@@ -6175,9 +9428,29 @@ async function activate(ctx) {
     }).catch(() => {
     });
   }
+  let readingSummary = false;
+  async function refreshScheduleSummary() {
+    if (readingSummary || disposed || isCurrentWindowHud()) return;
+    readingSummary = true;
+    let next = null;
+    try {
+      const raw = await ctx.core.request("schedule.summary", {});
+      if ([raw?.failed, raw?.skipped].every((n) => Number.isSafeInteger(n) && n >= 0)) {
+        next = { failed: raw.failed, skipped: raw.skipped };
+      }
+    } catch {
+    } finally {
+      readingSummary = false;
+    }
+    if (disposed || state.scheduleFailures?.failed === next?.failed && state.scheduleFailures?.skipped === next?.skipped) return;
+    state.scheduleFailures = next;
+    notifyRender();
+  }
   function refreshAuxiliaryStatus() {
     if (disposed || typeof ctx?.core?.request !== "function") return;
     refreshKeepAliveListOnly();
+    void refreshScheduleSummary();
+    void refreshSessionHolds();
     void Promise.resolve().then(() => ctx.core.request("recovery.get", {})).then((raw) => {
       if (disposed || !applyRecoverySnapshot(raw)) return;
       updateSessionClassification();
@@ -6364,6 +9637,7 @@ async function activate(ctx) {
       scheduleProviderCheck();
       const nowVisible = canRefreshSurfaces();
       const returnedFromHidden = nowVisible && !wasVisible;
+      const leftVisible = !nowVisible && wasVisible;
       wasVisible = nowVisible;
       if (nowVisible) {
         updateSessionClassification();
@@ -6380,11 +9654,14 @@ async function activate(ctx) {
             if (initialRefreshState === "in_flight") initialRefreshState = "done";
           });
         } else if (returnedFromHidden) {
-          scheduleRefresh(true);
+          if (!handleAwayReturn()) {
+            scheduleRefresh(true);
+          }
         }
         restoreGuardAlerts();
         restoreRelaySnapshot();
       } else {
+        if (leftVisible) recordAwayLeave();
         clearTrackedTimeout(activityDebounceTimer);
         activityDebounceTimer = null;
         clearTrackedTimeout(expiryTimer);
@@ -6425,13 +9702,33 @@ async function activate(ctx) {
     };
     const attachDocTheme = Boolean(doc && (typeof document === "undefined" || doc !== document) && typeof doc.addEventListener === "function");
     if (attachDocTheme) doc.addEventListener("ekd:theme-change", onDocThemeChange);
+    const docWindow = doc?.defaultView;
+    const attachDocWindowFocus = Boolean(
+      docWindow && docWindow !== focusTarget && typeof docWindow.addEventListener === "function"
+    );
+    const onDocWindowBlur = () => recordAwayLeave();
+    const onDocWindowFocus = () => {
+      handleAwayReturn();
+    };
+    if (attachDocWindowFocus) {
+      docWindow.addEventListener("blur", onDocWindowBlur);
+      docWindow.addEventListener("focus", onDocWindowFocus);
+    }
     return () => {
       observer?.disconnect();
       globalThis.removeEventListener?.("pagehide", onPageHide);
       globalThis.removeEventListener?.("pageshow", onPageShow);
       doc.removeEventListener?.("visibilitychange", onVisibility);
       if (attachDocTheme) doc.removeEventListener?.("ekd:theme-change", onDocThemeChange);
+      if (attachDocWindowFocus) {
+        docWindow.removeEventListener?.("blur", onDocWindowBlur);
+        docWindow.removeEventListener?.("focus", onDocWindowFocus);
+      }
       visibleRoots.delete(root);
+      if (wasVisible && !canRefreshSurfaces()) {
+        wasVisible = false;
+        recordAwayLeave();
+      }
       resetPollTimer();
     };
   }
@@ -6851,10 +10148,15 @@ async function activate(ctx) {
     updateSessionClassification,
     maybeAutoShowHud,
     notifyRender,
-    setNotice
+    setNotice,
+    onSnapshotReady: handleSnapshotReady
   });
-  const refreshAll = createRefreshQueue(refreshSnapshot, refreshPaused);
-  const cards = createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender, submitApproval, jumpToSession, stopBackgroundTask, setNotice, abortSession, showHudHint, openRelayRunner, dismissIssue, snoozeIssue });
+  const refreshAll = createRefreshQueue((options) => {
+    activeRefreshSeq = ++refreshSeq;
+    activeRefreshForced = Boolean(options?.forceViews);
+    return refreshSnapshot(options);
+  }, refreshPaused);
+  const cards = createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender, submitApproval, jumpToSession, stopBackgroundTask, setNotice, abortSession, showHudHint, openRelayRunner, dismissIssue, snoozeIssue, setSessionHold });
   const { renderNativeHudBody, renderFloatingHud } = createCockpitHud({
     ctx,
     state,
@@ -6911,6 +10213,8 @@ async function activate(ctx) {
     closeMainArea,
     notifyRender,
     jumpToSession,
+    setSessionHold,
+    dismissAwaySummary,
     ...cards
   });
   ctx?.onDispose?.(dispose);
@@ -6956,9 +10260,18 @@ async function activate(ctx) {
         notifyRender();
       }
     };
+    window.addEventListener("resize", onResize);
+    trackCleanup(() => {
+      window.removeEventListener("resize", onResize);
+    });
+  }
+  if (focusTarget) {
+    const onBlur = () => recordAwayLeave();
     const onFocus = () => {
+      if (disposed) return;
+      const returnedFromAway = handleAwayReturn();
       const now = Date.now();
-      if (disposed || now - lastFocusRefresh < 1e3) return;
+      if (now - lastFocusRefresh < 1e3) return;
       lastFocusRefresh = now;
       void loadSettings(true);
       void ignoredIssues.reload(now).then((changed) => {
@@ -6967,13 +10280,13 @@ async function activate(ctx) {
           notifyRender();
         }
       });
-      if (canRefreshSurfaces()) scheduleRefresh();
+      if (!returnedFromAway && canRefreshSurfaces()) scheduleRefresh();
     };
-    window.addEventListener("resize", onResize);
-    window.addEventListener("focus", onFocus);
+    focusTarget.addEventListener("blur", onBlur);
+    focusTarget.addEventListener("focus", onFocus);
     trackCleanup(() => {
-      window.removeEventListener("resize", onResize);
-      window.removeEventListener("focus", onFocus);
+      focusTarget.removeEventListener("blur", onBlur);
+      focusTarget.removeEventListener("focus", onFocus);
     });
   }
   trackCleanup(safeSubscribe(ctx, "activity", handleActivityEvent));
@@ -6991,6 +10304,8 @@ async function activate(ctx) {
     if (disposed || !event || typeof event !== "object") return;
     if (event.type === "keepalive.changed" || event.type === "keepalive.reset") {
       void refreshKeepAliveListOnly();
+    } else if (event.type === "holds.changed") {
+      void refreshSessionHolds({ afterCurrent: true });
     }
   }));
   trackCleanup(watchPluginSettings(PLUGIN_ID, () => {
@@ -7138,6 +10453,11 @@ async function activate(ctx) {
     hudSnapshotsReady = false;
     finishHudRetry?.();
     clearConfirm();
+    awaySummary.reset();
+    state.awaySummary = null;
+    state.sessionHolds = null;
+    awayActive = false;
+    pendingAwayReturn = false;
     ignoredIssues.dispose();
     if (activeJumpCtrl) {
       try {

@@ -1,6 +1,6 @@
 # 定时任务维护交接
 
-`kimicode-plus.scheduler` 1.1.4 是按需安装的官方 inline 插件，通过签名通道独立热更，沿用签名清单的 `plugins` 分段。`apiVersion` 为 2，`minCoreVersion` 为 `0.2.15`，适用宿主 `1.*`。
+`kimicode-plus.scheduler` 1.1.6 是按需安装的官方 inline 插件，通过签名通道独立热更，沿用签名清单的 `plugins` 分段。`apiVersion` 为 2，`minCoreVersion` 为 `0.2.36`，适用宿主 `1.*`。
 
 ## 源码与发行
 
@@ -18,3 +18,7 @@ node plugins/scheduler-src/build/bundle.mjs --check
 - 保存和试运行核对当前目录对应的 Git 结果。结果未知时必须确认风险。卡片操作按任务 ID 共享，任务刷新保持表单、删除确认及运行状态。
 
 独立验证入口为 `web/tests/plugin-scheduler-v2.test.ts` 和 `web/tests/scheduler-plugin.test.ts`。并行改版用 `work/` 下独立 TypeScript 输出目录。
+
+## 1.1.6 维护要点
+
+从运行记录打开会话时，打开成功后才标为已读。连续点击只处理一次，打开失败保留未读。

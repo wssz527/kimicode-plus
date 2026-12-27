@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 
@@ -185,6 +184,7 @@ func boolPtr(v bool) *bool {
 type modelConfig struct {
 	Provider         string            `json:"provider"`
 	Model            string            `json:"model"`
+	Protocol         string            `json:"protocol,omitempty"`
 	MaxContextSize   int64             `json:"maxContextSize"`
 	MaxOutputSize    *int64            `json:"maxOutputSize,omitempty"`
 	Capabilities     []string          `json:"capabilities,omitempty"`
@@ -201,6 +201,7 @@ type modelConfig struct {
 var knownModelKeys = map[string]bool{
 	"provider":          true,
 	"model":             true,
+	"protocol":          true,
 	"maxContextSize":    true,
 	"max_context_size":  true,
 	"maxOutputSize":     true,
@@ -224,7 +225,7 @@ var knownModelKeys = map[string]bool{
 func decodeConfigExtras(rawFields map[string]json.RawMessage, known map[string]bool) map[string]any {
 	var extras map[string]any
 	for key, val := range rawFields {
-		if known[key] || redactedProviderKeys[key] {
+		if known[key] || redactedProviderKeys[key] || isConfigCredential(key) {
 			continue
 		}
 		decoded, err := decodeJSONValue(val)
@@ -242,7 +243,7 @@ func decodeConfigExtras(rawFields map[string]json.RawMessage, known map[string]b
 func configObjectWithExtras(extras map[string]any, known map[string]bool) map[string]any {
 	out := map[string]any{}
 	for key, val := range extras {
-		if !known[key] && !redactedProviderKeys[key] {
+		if !known[key] && !redactedProviderKeys[key] && !isConfigCredential(key) {
 			out[key] = val
 		}
 	}
@@ -253,6 +254,7 @@ func (m *modelConfig) UnmarshalJSON(data []byte) error {
 	var raw struct {
 		Provider              string            `json:"provider"`
 		Model                 string            `json:"model"`
+		Protocol              string            `json:"protocol"`
 		MaxContextSizeCamel   int64             `json:"maxContextSize"`
 		MaxContextSizeSnake   int64             `json:"max_context_size"`
 		MaxOutputSizeCamel    *int64            `json:"maxOutputSize"`
@@ -282,6 +284,7 @@ func (m *modelConfig) UnmarshalJSON(data []byte) error {
 	*m = modelConfig{
 		Provider:     raw.Provider,
 		Model:        raw.Model,
+		Protocol:     strings.TrimSpace(raw.Protocol),
 		Capabilities: raw.Capabilities,
 	}
 	if raw.MaxContextSizeCamel != 0 {
@@ -335,6 +338,9 @@ func (m modelConfig) MarshalJSON() ([]byte, error) {
 	out := configObjectWithExtras(m.Extra, knownModelKeys)
 	out["provider"] = m.Provider
 	out["model"] = m.Model
+	if m.Protocol != "" {
+		out["protocol"] = m.Protocol
+	}
 	out["maxContextSize"] = m.MaxContextSize
 	if m.MaxOutputSize != nil {
 		out["maxOutputSize"] = *m.MaxOutputSize
@@ -469,6 +475,10 @@ func isManagedProvider(id string) bool { return strings.HasPrefix(id, "managed:"
 
 func mergeModel(base modelConfig, edit ModelEdit) modelConfig {
 	next := base
+	next.MaxOutputSize = cloneInt64Ptr(base.MaxOutputSize)
+	next.AdaptiveThinking = cloneBoolPtr(base.AdaptiveThinking)
+	next.Capabilities = slices.Clone(base.Capabilities)
+	next.SupportEfforts = slices.Clone(base.SupportEfforts)
 	if edit.Capabilities != nil || edit.Thinking != "" || edit.DynamicTools != nil {
 		known := make(map[string]bool, len(capabilityOrder))
 		for _, capability := range capabilityOrder {
@@ -523,9 +533,8 @@ func mergeModel(base modelConfig, edit ModelEdit) modelConfig {
 		if edit.AdaptiveThinking != nil {
 			next.AdaptiveThinking = edit.AdaptiveThinking
 		}
-	case "always":
-		next.AdaptiveThinking = nil
-	case "none":
+	case "always", "none":
+		// Keep an explicit false distinct from an omitted protocol setting.
 		if edit.AdaptiveThinking != nil && !*edit.AdaptiveThinking {
 			next.AdaptiveThinking = edit.AdaptiveThinking
 		} else if base.AdaptiveThinking == nil || *base.AdaptiveThinking {
@@ -537,11 +546,11 @@ func mergeModel(base modelConfig, edit ModelEdit) modelConfig {
 		next.DefaultEffort = ""
 	} else {
 		if edit.SupportEfforts != nil {
-			next.SupportEfforts = edit.SupportEfforts
+			next.SupportEfforts = slices.Clone(edit.SupportEfforts)
 		}
 		if edit.DefaultEffort != nil {
 			next.DefaultEffort = strings.TrimSpace(*edit.DefaultEffort)
-		} else if next.DefaultEffort != "" && !slices.Contains(next.SupportEfforts, next.DefaultEffort) {
+		} else if edit.SupportEfforts != nil && next.DefaultEffort != "" && !slices.Contains(next.SupportEfforts, next.DefaultEffort) {
 			next.DefaultEffort = ""
 		}
 	}
@@ -552,62 +561,45 @@ func mergeModel(base modelConfig, edit ModelEdit) modelConfig {
 		next.MaxContextSize = edit.MaxContextSize
 	}
 	if edit.OutputChanged {
-		next.MaxOutputSize = edit.MaxOutputSize
+		next.MaxOutputSize = cloneInt64Ptr(edit.MaxOutputSize)
 	}
 	return next
 }
 
-// modelBody renders one model for the official PUT. An omitted display_name,
-// max_output_size, or adaptive_thinking clears that field on the official server;
-// preserved non-dialog fields and unknown fields are carried through intact.
+// modelBody renders one model strictly in the official 1.8 PUT input schema:
+// model, max_context_size, display_name, capabilities, protocol,
+// max_output_size, support_efforts, off_effort, adaptive_thinking.
 func modelBody(model modelConfig) map[string]any {
-	item := map[string]any{}
-	for key, val := range model.Extra {
-		if knownModelKeys[key] || redactedProviderKeys[key] {
-			continue
-		}
-		item[key] = val
+	item := map[string]any{
+		"model":            model.Model,
+		"max_context_size": model.MaxContextSize,
 	}
-	item["model"] = model.Model
-	item["max_context_size"] = model.MaxContextSize
-	if model.DisplayName != "" {
-		item["display_name"] = model.DisplayName
+	if displayName := effectiveModelDisplayName(model); displayName != "" {
+		item["display_name"] = displayName
 	}
 	if len(model.Capabilities) > 0 {
-		item["capabilities"] = model.Capabilities
+		item["capabilities"] = slices.Clone(model.Capabilities)
+	}
+	if protocol := strings.TrimSpace(model.Protocol); protocol != "" {
+		item["protocol"] = protocol
 	}
 	if model.MaxOutputSize != nil {
 		item["max_output_size"] = *model.MaxOutputSize
 	}
 	if len(model.SupportEfforts) > 0 {
-		item["support_efforts"] = model.SupportEfforts
+		item["support_efforts"] = slices.Clone(model.SupportEfforts)
+	}
+	if offEffort := strings.TrimSpace(model.OffEffort); offEffort != "" {
+		item["off_effort"] = offEffort
 	}
 	if model.AdaptiveThinking != nil {
 		item["adaptive_thinking"] = *model.AdaptiveThinking
-	}
-	if model.DefaultEffort != "" {
-		item["default_effort"] = model.DefaultEffort
-	}
-	if model.OffEffort != "" {
-		item["off_effort"] = model.OffEffort
-	}
-	if len(model.CustomHeaders) > 0 {
-		item["custom_headers"] = cloneStringMap(model.CustomHeaders)
-	}
-	if len(model.Env) > 0 {
-		item["env"] = cloneStringMap(model.Env)
 	}
 	return item
 }
 
 func providerBody(providerID string, provider providerConfig, models []any, includedModels map[string]bool) map[string]any {
 	body := map[string]any{}
-	for key, val := range provider.Extra {
-		if knownProviderKeys[key] || redactedProviderKeys[key] {
-			continue
-		}
-		body[key] = val
-	}
 	body["type"] = provider.Type
 	body["models"] = models
 	if provider.BaseURL != "" {
@@ -615,18 +607,12 @@ func providerBody(providerID string, provider providerConfig, models []any, incl
 	}
 	if provider.DefaultModel != "" {
 		defaultModelID := strings.TrimSpace(provider.DefaultModel)
-		if owner, modelID := splitModelKey(defaultModelID); owner == providerID && modelID != "" {
+		if owner, modelID := splitModelKey(defaultModelID); !includedModels[defaultModelID] && owner == providerID && modelID != "" {
 			defaultModelID = modelID
 		}
 		if defaultModelID != "" && includedModels[defaultModelID] {
 			body["default_model"] = defaultModelID
 		}
-	}
-	if len(provider.CustomHeaders) > 0 {
-		body["custom_headers"] = cloneStringMap(provider.CustomHeaders)
-	}
-	if len(provider.Env) > 0 {
-		body["env"] = cloneStringMap(provider.Env)
 	}
 	return body
 }
@@ -871,8 +857,9 @@ func (s *NativeService) providerModelSuggestion(ctx context.Context, input map[s
 }
 
 type providerModelUpdate struct {
-	Key   string          `json:"key"`
-	Model json.RawMessage `json:"model"`
+	Key      string          `json:"key"`
+	Model    json.RawMessage `json:"model"`
+	Revision string          `json:"revision"`
 }
 
 func (s *NativeService) updateProviderModel(ctx context.Context, input map[string]any) (any, error) {
@@ -881,7 +868,12 @@ func (s *NativeService) updateProviderModel(ctx context.Context, input map[strin
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"model": updates[0].Model, "provider": providerID, "key": updates[0].Key}, nil
+	return map[string]any{
+		"model":    updates[0].Model,
+		"provider": providerID,
+		"key":      updates[0].Key,
+		"revision": updates[0].Revision,
+	}, nil
 }
 
 func (s *NativeService) updateProviderModels(ctx context.Context, input map[string]any) (any, error) {
@@ -898,15 +890,24 @@ func (s *NativeService) updateProviderModels(ctx context.Context, input map[stri
 }
 
 type wireCapabilitySnapshot struct {
-	Capabilities     []string `json:"capabilities"`
-	SupportEfforts   []string `json:"support_efforts"`
-	AdaptiveThinking *bool    `json:"adaptive_thinking,omitempty"`
-	DefaultEffort    string   `json:"default_effort"`
-	OffEffort        string   `json:"off_effort"`
-	MaxContextSize   *int64   `json:"max_context_size"`
-	MaxOutputSize    *int64   `json:"max_output_size"`
-	hasContextSize   bool
-	hasOutputSize    bool
+	Capabilities        []string `json:"capabilities"`
+	SupportEfforts      []string `json:"support_efforts"`
+	AdaptiveThinking    *bool    `json:"adaptive_thinking,omitempty"`
+	DefaultEffort       string   `json:"default_effort"`
+	OffEffort           string   `json:"off_effort"`
+	MaxContextSize      *int64   `json:"max_context_size"`
+	MaxOutputSize       *int64   `json:"max_output_size"`
+	Protocol            string   `json:"protocol,omitempty"`
+	DisplayName         string   `json:"display_name,omitempty"`
+	hasContextSize      bool
+	hasOutputSize       bool
+	hasCapabilities     bool
+	hasSupportEfforts   bool
+	hasAdaptiveThinking bool
+	hasDefaultEffort    bool
+	hasOffEffort        bool
+	hasProtocol         bool
+	hasDisplayName      bool
 }
 
 type officialFormModelOpening struct {
@@ -955,42 +956,67 @@ func extractWireCapabilitySnapshot(itemMap map[string]any) wireCapabilitySnapsho
 			SupportEfforts: []string{},
 		}
 	}
-	rawEfforts := itemMap["support_efforts"]
-	if rawEfforts == nil {
-		rawEfforts = itemMap["supportEfforts"]
+	hasCaps := hasAnyMapKey(itemMap, "capabilities")
+	rawEfforts, hasEfforts := itemMap["support_efforts"]
+	if !hasEfforts {
+		rawEfforts, hasEfforts = itemMap["supportEfforts"]
 	}
 	var adaptive *bool
+	hasAdaptive := false
 	if val, ok := itemMap["adaptive_thinking"]; ok {
+		hasAdaptive = true
 		if flag, isBool := val.(bool); isBool {
 			adaptive = boolPtr(flag)
 		}
 	} else if val, ok := itemMap["adaptiveThinking"]; ok {
+		hasAdaptive = true
 		if flag, isBool := val.(bool); isBool {
 			adaptive = boolPtr(flag)
 		}
 	}
-	rawDefault := itemMap["default_effort"]
-	if rawDefault == nil {
-		rawDefault = itemMap["defaultEffort"]
+	rawDefault, hasDefault := itemMap["default_effort"]
+	if !hasDefault {
+		rawDefault, hasDefault = itemMap["defaultEffort"]
 	}
 	defaultEffort, _ := rawDefault.(string)
-	rawOff := itemMap["off_effort"]
-	if rawOff == nil {
-		rawOff = itemMap["offEffort"]
+	rawOff, hasOff := itemMap["off_effort"]
+	if !hasOff {
+		rawOff, hasOff = itemMap["offEffort"]
 	}
 	offEffort, _ := rawOff.(string)
+	rawProtocol, hasProtocol := itemMap["protocol"]
+	protocol, _ := rawProtocol.(string)
+	rawDisplayName, hasDisplayName := itemMap["display_name"]
+	if !hasDisplayName {
+		rawDisplayName, hasDisplayName = itemMap["displayName"]
+	}
+	displayName, _ := rawDisplayName.(string)
+	displayName = strings.TrimSpace(displayName)
+	if overrideName, ok := extractOverridesDisplayName(itemMap["overrides"]); ok {
+		displayName = overrideName
+		hasDisplayName = true
+	}
 	contextSize, hasContext := wireFormLimit(itemMap, "max_context_size", "maxContextSize")
 	outputSize, hasOutput := wireFormLimit(itemMap, "max_output_size", "maxOutputSize")
 	return wireCapabilitySnapshot{
-		MaxContextSize:   contextSize,
-		MaxOutputSize:    outputSize,
-		hasContextSize:   hasContext,
-		hasOutputSize:    hasOutput,
-		Capabilities:     cleanWireStringList(itemMap["capabilities"]),
-		SupportEfforts:   cleanWireStringList(rawEfforts),
-		AdaptiveThinking: adaptive,
-		DefaultEffort:    strings.TrimSpace(defaultEffort),
-		OffEffort:        strings.TrimSpace(offEffort),
+		MaxContextSize:      contextSize,
+		MaxOutputSize:       outputSize,
+		hasContextSize:      hasContext,
+		hasOutputSize:       hasOutput,
+		Capabilities:        cleanWireStringList(itemMap["capabilities"]),
+		SupportEfforts:      cleanWireStringList(rawEfforts),
+		AdaptiveThinking:    adaptive,
+		DefaultEffort:       strings.TrimSpace(defaultEffort),
+		OffEffort:           strings.TrimSpace(offEffort),
+		Protocol:            strings.TrimSpace(protocol),
+		DisplayName:         displayName,
+		hasCapabilities:     hasCaps,
+		hasSupportEfforts:   hasEfforts,
+		hasAdaptiveThinking: hasAdaptive,
+		hasDefaultEffort:    hasDefault,
+		hasOffEffort:        hasOff,
+		hasProtocol:         hasProtocol,
+		hasDisplayName:      hasDisplayName,
 	}
 }
 
@@ -1039,6 +1065,10 @@ func sameWireSnapshotField(field string, left, right wireCapabilitySnapshot) boo
 		return left.DefaultEffort == right.DefaultEffort
 	case "off_effort":
 		return left.OffEffort == right.OffEffort
+	case "protocol":
+		return left.Protocol == right.Protocol
+	case "display_name":
+		return left.DisplayName == right.DisplayName
 	default:
 		return false
 	}
@@ -1189,25 +1219,49 @@ func sanitizeProviderPutResponse(raw json.RawMessage) any {
 	if err != nil {
 		return nil
 	}
-	if obj, ok := value.(map[string]any); ok {
-		deleteProviderSecrets(obj)
-		if providerObj, ok := obj["provider"].(map[string]any); ok {
-			deleteProviderSecrets(providerObj)
-		}
-		if providersMap, ok := obj["providers"].(map[string]any); ok {
-			for _, entry := range providersMap {
-				if providerObj, ok := entry.(map[string]any); ok {
-					deleteProviderSecrets(providerObj)
-				}
-			}
-		}
-	}
-	return value
+	return sanitizeSecretValue(value, false)
 }
 
 func deleteProviderSecrets(obj map[string]any) {
-	delete(obj, "api_key")
-	delete(obj, "apiKey")
+	for key := range obj {
+		if isConfigCredential(key) || redactedProviderKeys[key] {
+			delete(obj, key)
+		}
+	}
+}
+
+func sanitizeSecretValue(value any, identityMap bool) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(typed))
+		for key, child := range typed {
+			if !identityMap && (key == "has_api_key" || key == "hasApiKey") {
+				if flag, ok := child.(bool); ok {
+					out[key] = flag
+				}
+				continue
+			}
+			if !identityMap && (isConfigCredential(key) || redactedProviderKeys[key]) {
+				continue
+			}
+			childIdentity := false
+			if !identityMap && (key == "providers" || key == "models") {
+				if _, isMap := child.(map[string]any); isMap {
+					childIdentity = true
+				}
+			}
+			out[key] = sanitizeSecretValue(child, childIdentity)
+		}
+		return out
+	case []any:
+		out := make([]any, len(typed))
+		for i, child := range typed {
+			out[i] = sanitizeSecretValue(child, false)
+		}
+		return out
+	default:
+		return value
+	}
 }
 
 func validateProviderMutation(providerID string) error {
@@ -1236,23 +1290,11 @@ func (s *NativeService) saveOfficialProviderForm(ctx context.Context, input map[
 	if !ok || rawPayload == nil {
 		return nil, errors.New("缺少供应商表单数据")
 	}
-	rawModels, ok := rawPayload["models"].([]any)
-	if !ok {
+	if _, ok := rawPayload["models"].([]any); !ok {
 		return nil, errors.New("供应商表单缺少模型列表")
 	}
-	opening := parseOfficialFormOpening(input["opening"])
+	opening := parseOfficialFormOpeningState(input["opening"])
 	preserveCatalogImport, _ := input["preserveCatalogImport"].(bool)
-
-	payload := maps.Clone(rawPayload)
-	models := make([]any, len(rawModels))
-	for i, elem := range rawModels {
-		if itemMap, ok := elem.(map[string]any); ok && itemMap != nil {
-			models[i] = maps.Clone(itemMap)
-		} else {
-			models[i] = elem
-		}
-	}
-	payload["models"] = models
 
 	unlock, err := s.acquireProviderModelsLock(ctx)
 	if err != nil {
@@ -1260,122 +1302,85 @@ func (s *NativeService) saveOfficialProviderForm(ctx context.Context, input map[
 	}
 	defer unlock()
 
+	accessErr := s.checkProviderWritable(ctx, expectedOrigin, providerID)
+	registry := errors.Is(accessErr, errProviderRegistry)
+	if err := accessErr; err != nil && !registry {
+		return nil, err
+	}
 	s.invalidateOfficialConfigCache()
 	before, err := s.readAuthoritativeConfigAtOrigin(ctx, expectedOrigin)
 	if err != nil {
 		return nil, err
 	}
 
-	if preserveCatalogImport {
-		if storedProvider, hasProvider := before.Providers[providerID]; hasProvider {
-			if !hasAnyMapKey(payload, "base_url", "baseUrl") && storedProvider.BaseURL != "" {
-				payload["base_url"] = storedProvider.BaseURL
-			}
-			if !hasAnyMapKey(payload, "default_model", "defaultModel") && storedProvider.DefaultModel != "" {
-				defaultModelID := strings.TrimSpace(storedProvider.DefaultModel)
-				if owner, modelID := splitModelKey(defaultModelID); owner == providerID && modelID != "" {
-					defaultModelID = modelID
-				}
-				for _, elem := range models {
-					if itemMap, ok := elem.(map[string]any); ok && strings.TrimSpace(stringInput(itemMap, "model")) == defaultModelID {
-						payload["default_model"] = defaultModelID
-						break
-					}
-				}
-			}
+	if versions, present := input["expectedModels"]; present {
+		if err := checkOfficialFormVersions(providerID, before, rawPayload, versions); err != nil {
+			return nil, err
 		}
 	}
-
-	mergedModels := make(map[string]wireCapabilitySnapshot, len(models))
-	for _, elem := range models {
-		itemMap, ok := elem.(map[string]any)
-		if !ok || itemMap == nil {
-			continue
-		}
-		modelID := strings.TrimSpace(stringInput(itemMap, "model"))
-		if modelID == "" {
-			continue
-		}
-		rawSnap := extractWireCapabilitySnapshot(itemMap)
-		if stored, _, hasStored := lookupProviderModel(before.Models, providerID, modelID); hasStored {
-			var modelOpening *officialFormModelOpening
-			if !preserveCatalogImport {
-				modelOpening = opening[modelID]
-				if modelOpening == nil && opening != nil {
-					modelOpening = opening[providerModelKey(providerID, modelID)]
-				}
-			}
-			if err := mergeOfficialFormLimits(itemMap, modelID, rawSnap, modelOpening, stored); err != nil {
-				return nil, err
-			}
-			// Explicit empty values distinguish a clear from an omitted field
-			// during the merge. Match modelBody's wire format for the PUT.
-			if itemMap["max_output_size"] == nil {
-				delete(itemMap, "max_output_size")
-			}
-			caps := stored.Capabilities
-			if hasAnyMapKey(itemMap, "capabilities") {
-				caps = mergeOfficialFormCapabilities(modelOpening, rawSnap, stored.Capabilities)
-			}
-			if len(caps) > 0 {
-				itemMap["capabilities"] = caps
-			} else {
-				delete(itemMap, "capabilities")
-			}
-			if !hasAnyMapKey(itemMap, "support_efforts", "supportEfforts") || isUnchangedFromOpening(modelOpening, "support_efforts", rawSnap) {
-				delete(itemMap, "supportEfforts")
-				if len(stored.SupportEfforts) > 0 {
-					itemMap["support_efforts"] = slices.Clone(stored.SupportEfforts)
-				} else {
-					delete(itemMap, "support_efforts")
-				}
-			} else if efforts, ok := itemMap["support_efforts"].([]any); ok && len(efforts) == 0 {
-				delete(itemMap, "support_efforts")
-			}
-			if !hasAnyMapKey(itemMap, "adaptive_thinking", "adaptiveThinking") || isUnchangedFromOpening(modelOpening, "adaptive_thinking", rawSnap) {
-				delete(itemMap, "adaptiveThinking")
-				if stored.AdaptiveThinking != nil {
-					itemMap["adaptive_thinking"] = *stored.AdaptiveThinking
-				} else {
-					delete(itemMap, "adaptive_thinking")
-				}
-			}
-			if !hasAnyMapKey(itemMap, "default_effort", "defaultEffort") || isUnchangedFromOpening(modelOpening, "default_effort", rawSnap) {
-				delete(itemMap, "defaultEffort")
-				if trimmed := strings.TrimSpace(stored.DefaultEffort); trimmed != "" {
-					itemMap["default_effort"] = trimmed
-				} else {
-					delete(itemMap, "default_effort")
-				}
-			} else if itemMap["default_effort"] == "" {
-				delete(itemMap, "default_effort")
-			}
-			if !hasAnyMapKey(itemMap, "off_effort", "offEffort") || isUnchangedFromOpening(modelOpening, "off_effort", rawSnap) {
-				delete(itemMap, "offEffort")
-				if trimmed := strings.TrimSpace(stored.OffEffort); trimmed != "" {
-					itemMap["off_effort"] = trimmed
-				} else {
-					delete(itemMap, "off_effort")
-				}
-			} else if itemMap["off_effort"] == "" {
-				delete(itemMap, "off_effort")
-			}
-		}
-		mergedModels[modelID] = extractWireCapabilitySnapshot(itemMap)
+	plan, err := planOfficialProviderFormWrite(providerID, before, rawPayload, opening, preserveCatalogImport)
+	if err != nil {
+		return nil, err
 	}
 
+	nextID := providerID
+	if id, _ := plan.Payload["new_id"].(string); strings.TrimSpace(id) != "" {
+		nextID = strings.TrimSpace(id)
+	}
+	if registry {
+		original := before.Providers[providerID]
+		if nextID != providerID || len(plan.DeletedModelIDs) > 0 {
+			return nil, errProviderRegistry
+		}
+		if kind, ok := rawPayload["type"]; ok && kind != original.Type {
+			return nil, errProviderRegistry
+		}
+		if url, ok := rawPayload["base_url"]; ok && url != original.BaseURL {
+			return nil, errProviderRegistry
+		}
+		if verifyProviderModelsReadback(providerID, plan.ExpectedModels, nil, before) != nil {
+			return nil, errProviderRegistry
+		}
+		// Keep the official connection form usable without authorizing edits to registry models.
+		for key := range plan.Payload {
+			switch key {
+			case "type", "models", "base_url", "display_name", "default_model", "api_key", "api_key_env":
+			default:
+				delete(plan.Payload, key)
+			}
+		}
+		if original.BaseURL != "" {
+			plan.Payload["base_url"] = original.BaseURL
+		}
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	rawResp, err := s.kap.RequestPinnedOrigin(ctx, expectedOrigin, http.MethodPut, "/providers/"+urlPathValue(providerID), payload)
+	rawResp, err := s.kap.RequestPinnedOrigin(ctx, expectedOrigin, http.MethodPut, "/providers/"+urlPathValue(providerID), plan.Payload)
 	if err != nil {
 		return nil, err
 	}
 	s.invalidateOfficialConfigCache()
 
+	after, err := s.readAuthoritativeConfigAtOrigin(ctx, expectedOrigin)
+	if err != nil {
+		return nil, newReadbackUnavailableError(providerID, err)
+	}
+	if err := verifyProviderModelsReadback(nextID, plan.ExpectedModels, plan.DeletedModelIDs, after); err != nil {
+		return nil, err
+	}
+
+	revisions := make(map[string]string, len(plan.ExpectedModels))
+	for modelID := range plan.ExpectedModels {
+		if actual, _, ok := lookupProviderModel(after.Models, nextID, modelID); ok {
+			revisions[modelID] = strings.TrimSpace(modelRevision(actual))
+		}
+	}
+
 	return map[string]any{
 		"data":         sanitizeProviderPutResponse(rawResp),
-		"mergedModels": mergedModels,
+		"mergedModels": plan.MergedModels,
+		"revisions":    revisions,
 	}, nil
 }
 
@@ -1385,6 +1390,7 @@ func (s *NativeService) saveProviderModels(ctx context.Context, providerID, orig
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	providerID = strings.TrimSpace(providerID)
 	if err := validateProviderMutation(providerID); err != nil {
 		return nil, err
 	}
@@ -1398,106 +1404,47 @@ func (s *NativeService) saveProviderModels(ctx context.Context, providerID, orig
 		if err != nil {
 			return nil, err
 		}
+	} else {
+		origin, err = canonicalLoopbackOrigin(origin)
+		if err != nil {
+			return nil, err
+		}
 	}
+	if err := s.checkProviderWritable(ctx, origin, providerID); err != nil {
+		return nil, err
+	}
+	s.invalidateOfficialConfigCache()
 	before, err := s.readAuthoritativeConfigAtOrigin(ctx, origin)
 	if err != nil {
 		return nil, err
 	}
-	provider, ok := before.Providers[providerID]
-	if !ok {
-		return nil, fmt.Errorf("供应商 %s 不在官方配置里", providerID)
-	}
-	chosen := make(map[string]string)
-	for key, item := range before.Models {
-		owner, modelID := resolveProviderAndModelID(key, item)
-		if owner != providerID || modelID == "" {
-			continue
-		}
-		qualified := providerModelKey(providerID, modelID)
-		prev, exists := chosen[modelID]
-		if !exists || key == qualified || (prev != qualified && key < prev) {
-			chosen[modelID] = key
-		}
-	}
-	modelIDs := make([]string, 0, len(items))
-	edited := make(map[string]modelConfig, len(items))
-	for _, raw := range items {
-		item, _ := raw.(map[string]any)
-		inputKey := stringInput(item, "model")
-		if inputKey == "" {
-			return nil, errors.New("缺少模型")
-		}
-		modelID := inputKey
-		if key, present := before.Models[inputKey]; present {
-			if owner, id := resolveProviderAndModelID(inputKey, key); owner == providerID {
-				modelID = id
-			}
-		} else if _, exists := chosen[inputKey]; !exists {
-			if owner, id := splitModelKey(inputKey); owner == providerID {
-				modelID = id
-			}
-		}
-		key, ok := chosen[modelID]
-		if !ok {
-			return nil, fmt.Errorf("模型 %s 不在供应商 %s 的官方配置里，先保存供应商", inputKey, providerID)
-		}
-		if _, duplicate := edited[modelID]; duplicate {
-			return nil, fmt.Errorf("模型 %s 重复", modelID)
-		}
-		edit, err := decodeModelEdit(item["edit"])
-		if err != nil {
-			return nil, fmt.Errorf("模型 %s：%w", modelID, err)
-		}
-		if expected, ok := item["expectedLimits"].(map[string]any); ok {
-			if err := checkDialogLimits(modelID, expected, before.Models[key], edit); err != nil {
-				return nil, err
-			}
-		}
-		next := mergeModel(before.Models[key], edit)
-		if (edit.OutputChanged || edit.MaxContextSize > 0) && next.MaxOutputSize != nil && *next.MaxOutputSize > next.MaxContextSize {
-			return nil, fmt.Errorf("模型 %s 的最大输出长度不能超过上下文长度", modelID)
-		}
-		modelIDs = append(modelIDs, modelID)
-		edited[modelID] = next
+
+	plan, err := planDirectProviderModelsWrite(providerID, before, items, modelRevision)
+	if err != nil {
+		return nil, err
 	}
 
-	orderedIDs := make([]string, 0, len(chosen))
-	for modelID := range chosen {
-		orderedIDs = append(orderedIDs, modelID)
-	}
-	sort.Strings(orderedIDs)
-	models := make([]any, 0, len(chosen))
-	includedModels := make(map[string]bool, len(chosen))
-	for _, modelID := range orderedIDs {
-		model, changed := edited[modelID]
-		if !changed {
-			model = before.Models[chosen[modelID]]
-		}
-		model.Model = modelID
-		includedModels[modelID] = true
-		models = append(models, modelBody(model))
-	}
-	body := providerBody(providerID, provider, models, includedModels)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if _, err = s.kap.RequestPinnedOrigin(ctx, origin, http.MethodPut, "/providers/"+urlPathValue(providerID), body); err != nil {
+	if _, err = s.kap.RequestPinnedOrigin(ctx, origin, http.MethodPut, "/providers/"+urlPathValue(providerID), plan.Body); err != nil {
 		return nil, err
 	}
 	s.invalidateOfficialConfigCache()
 
 	after, err := s.readAuthoritativeConfigAtOrigin(ctx, origin)
 	if err != nil {
-		return nil, fmt.Errorf("已提交，无法读回核对：%w", err)
+		return nil, newReadbackUnavailableError(providerID, err)
 	}
-	updates := make([]providerModelUpdate, 0, len(edited))
-	for _, modelID := range modelIDs {
+	if err := verifyProviderModelsReadback(providerID, plan.ExpectedModels, nil, after); err != nil {
+		return nil, err
+	}
+
+	updates := make([]providerModelUpdate, 0, len(plan.EditedModelIDs))
+	for _, modelID := range plan.EditedModelIDs {
 		actual, actualKey, ok := lookupProviderModel(after.Models, providerID, modelID)
 		if !ok {
 			return nil, fmt.Errorf("保存后读不到模型 %s", modelID)
-		}
-		if err = compareModel(edited[modelID], actual); err != nil {
-			return nil, fmt.Errorf("模型 %s：%w", modelID, err)
 		}
 		encoded, err := json.Marshal(actual)
 		if err != nil {
@@ -1510,7 +1457,11 @@ func (s *NativeService) saveProviderModels(ctx context.Context, providerID, orig
 		if actualKey == "" {
 			actualKey = providerModelKey(providerID, modelID)
 		}
-		updates = append(updates, providerModelUpdate{Key: actualKey, Model: model})
+		updates = append(updates, providerModelUpdate{
+			Key:      actualKey,
+			Model:    model,
+			Revision: strings.TrimSpace(modelRevision(actual)),
+		})
 	}
 	return updates, nil
 }
@@ -1729,6 +1680,12 @@ func compareModel(expected, actual modelConfig) error {
 	if !sameCapabilitySet(expected.Capabilities, actual.Capabilities) {
 		mismatched = append(mismatched, "capabilities")
 	}
+	if strings.TrimSpace(expected.Protocol) != strings.TrimSpace(actual.Protocol) {
+		mismatched = append(mismatched, "protocol")
+	}
+	if effectiveModelDisplayName(expected) != effectiveModelDisplayName(actual) {
+		mismatched = append(mismatched, "display_name")
+	}
 	if !sameOptionalBool(expected.AdaptiveThinking, actual.AdaptiveThinking) {
 		mismatched = append(mismatched, "adaptive_thinking")
 	}
@@ -1741,10 +1698,10 @@ func compareModel(expected, actual modelConfig) error {
 	if !sameStrings(expected.SupportEfforts, actual.SupportEfforts) {
 		mismatched = append(mismatched, "support_efforts")
 	}
-	if expected.DefaultEffort != actual.DefaultEffort {
+	if strings.TrimSpace(expected.DefaultEffort) != strings.TrimSpace(actual.DefaultEffort) {
 		mismatched = append(mismatched, "default_effort")
 	}
-	if expected.OffEffort != actual.OffEffort {
+	if strings.TrimSpace(expected.OffEffort) != strings.TrimSpace(actual.OffEffort) {
 		mismatched = append(mismatched, "off_effort")
 	}
 	if len(mismatched) > 0 {

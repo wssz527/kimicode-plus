@@ -9,7 +9,11 @@ export function createRefreshQueue(refresh, isPaused) {
         if (!queued) return;
         const next = queued;
         queued = null;
-        request(next).then(next.resolve, next.reject);
+        try {
+          request(next).then(next.resolve, next.reject);
+        } catch (cause) {
+          next.reject(cause);
+        }
       });
       return inFlight;
     }

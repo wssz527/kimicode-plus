@@ -1,10 +1,10 @@
 {
   "id": "kimicode-plus.pet",
   "name": "桌面宠物",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "minCoreVersion": "0.2.15",
   "apiVersion": 2,
-  "description": "窗口里养一只会动的小像素宠，支持导入自定义形象，有审批时举牌提醒。",
+  "description": "在窗口里养一只像素宠，支持导入自定义形象，右键查看任务，有审批时举牌提醒。",
   "author": "KimiCode+",
   "license": "MIT",
   "hostVersions": [

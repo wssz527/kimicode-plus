@@ -204,6 +204,7 @@ type AccountsState struct {
 	VaultUnlocked            bool                  `json:"vaultUnlocked"`
 	VaultOSKeychain          bool                  `json:"vaultOsKeychain"`
 	VaultOSKeychainAvailable bool                  `json:"vaultOsKeychainAvailable"`
+	VaultOSKeychainRetryable bool                  `json:"vaultOsKeychainRetryable,omitempty"`
 	VaultOSKeychainBackend   string                `json:"vaultOsKeychainBackend,omitempty"`
 	LegacyPasswordVault      bool                  `json:"legacyPasswordVault"`
 	SignedIn                 bool                  `json:"signedIn"`
@@ -220,21 +221,22 @@ type AccountsState struct {
 }
 
 type AccountSwitchPreflight struct {
-	Target          AccountSummary       `json:"target"`
-	VaultUnlocked   bool                 `json:"vaultUnlocked"`
-	CanSwitch       bool                 `json:"canSwitch"`
-	CanForceSwitch  bool                 `json:"canForceSwitch"`
-	RequiresLogin   bool                 `json:"requiresLogin"`
-	BusySessions    []AccountBusySession `json:"busySessions"`
-	ImpactItems     []AccountBusySession `json:"impactItems"`
-	SourcePrincipal *PrincipalBinding    `json:"sourcePrincipal,omitempty"`
-	BindingEpoch    uint64               `json:"bindingEpoch,omitempty"`
-	TargetQuota     *AccountQuotaSummary `json:"targetQuota,omitempty"`
-	WaitTarget      *RelayWaitTarget     `json:"waitTarget,omitempty"`
-	Warnings        []string             `json:"warnings"`
-	CLIRunning      bool                 `json:"cliRunning"`
-	ActiveModel     string               `json:"activeModel,omitempty"`
-	ModelMayDiffer  bool                 `json:"modelMayDiffer"`
+	Target            AccountSummary       `json:"target"`
+	VaultUnlocked     bool                 `json:"vaultUnlocked"`
+	CanSwitch         bool                 `json:"canSwitch"`
+	CanSwitchDirectly bool                 `json:"canSwitchDirectly,omitempty"`
+	CanForceSwitch    bool                 `json:"canForceSwitch"`
+	RequiresLogin     bool                 `json:"requiresLogin"`
+	BusySessions      []AccountBusySession `json:"busySessions"`
+	ImpactItems       []AccountBusySession `json:"impactItems"`
+	SourcePrincipal   *PrincipalBinding    `json:"sourcePrincipal,omitempty"`
+	BindingEpoch      uint64               `json:"bindingEpoch,omitempty"`
+	TargetQuota       *AccountQuotaSummary `json:"targetQuota,omitempty"`
+	WaitTarget        *RelayWaitTarget     `json:"waitTarget,omitempty"`
+	Warnings          []string             `json:"warnings"`
+	CLIRunning        bool                 `json:"cliRunning"`
+	ActiveModel       string               `json:"activeModel,omitempty"`
+	ModelMayDiffer    bool                 `json:"modelMayDiffer"`
 }
 
 type AccountSwitchResult struct {
@@ -1063,6 +1065,7 @@ func (s *NativeService) accountsList(ctx context.Context, input map[string]any) 
 		VaultUnlocked:            unlocked,
 		VaultOSKeychain:          vaultStatus.OSKeychain,
 		VaultOSKeychainAvailable: vaultStatus.OSKeychainAvailable,
+		VaultOSKeychainRetryable: vaultStatus.OSKeychainRetryable,
 		VaultOSKeychainBackend:   vaultStatus.OSKeychainBackend,
 		LegacyPasswordVault:      vaultStatus.LegacyPasswordVault,
 		SignedIn:                 profile != nil,
@@ -2121,7 +2124,7 @@ func (s *NativeService) evaluateAccountFeasibility(ctx context.Context, acc Acco
 		return accountFeasibility{}
 	}
 	checkedAt, parsed := parseAccountQuotaTimestamp(acc.Quota.CheckedAt)
-	if !parsed || now.Sub(checkedAt) > quotaFreshnessTTL {
+	if !parsed || !quotaObservationFresh(checkedAt, now) {
 		return accountFeasibility{}
 	}
 	if !acc.Quota.weeklyWindowResolved() {
@@ -2135,7 +2138,7 @@ func (s *NativeService) evaluateAccountFeasibility(ctx context.Context, acc Acco
 		return accountFeasibility{walletBlocked: true}
 	}
 	if acc.Quota.Wallet.ObservedAt != "" {
-		if obs, ok := parseAccountQuotaTimestamp(acc.Quota.Wallet.ObservedAt); !ok || now.Sub(obs) > quotaFreshnessTTL {
+		if obs, ok := parseAccountQuotaTimestamp(acc.Quota.Wallet.ObservedAt); !ok || !quotaObservationFresh(obs, now) {
 			return accountFeasibility{walletBlocked: true}
 		}
 	}
@@ -2172,7 +2175,7 @@ func (s *NativeService) evaluateAccountFeasibility(ctx context.Context, acc Acco
 			continue
 		}
 		if win.ObservedAt != "" {
-			if obs, ok := parseAccountQuotaTimestamp(win.ObservedAt); !ok || now.Sub(obs) > quotaFreshnessTTL {
+			if obs, ok := parseAccountQuotaTimestamp(win.ObservedAt); !ok || !quotaObservationFresh(obs, now) {
 				hasUnknownOrExpired = true
 				blocking = append(blocking, AccountQuotaWindow{Key: win.Key, Label: win.Label, Status: QuotaWindowUnknown})
 				continue
@@ -2861,21 +2864,22 @@ func (s *NativeService) accountsSwitchPreflight(ctx context.Context, input map[s
 	}
 
 	return AccountSwitchPreflight{
-		Target:          summary,
-		VaultUnlocked:   unlocked,
-		CanSwitch:       canSwitch,
-		CanForceSwitch:  canForceSwitch,
-		RequiresLogin:   requiresLogin,
-		BusySessions:    busySessions,
-		ImpactItems:     impactItems,
-		SourcePrincipal: sourcePrincipal,
-		BindingEpoch:    bindingEpoch,
-		TargetQuota:     summary.Quota,
-		WaitTarget:      waitTarget,
-		Warnings:        warnings,
-		CLIRunning:      cliRunning,
-		ActiveModel:     activeModel,
-		ModelMayDiffer:  modelMayDiffer,
+		Target:            summary,
+		VaultUnlocked:     unlocked,
+		CanSwitch:         canSwitch,
+		CanSwitchDirectly: canSwitch && len(impactItems) == 0 && !cliRunning && !modelMayDiffer && bindingEpoch > 0 && sourcePrincipal != nil && summary.CredentialSaved,
+		CanForceSwitch:    canForceSwitch,
+		RequiresLogin:     requiresLogin,
+		BusySessions:      busySessions,
+		ImpactItems:       impactItems,
+		SourcePrincipal:   sourcePrincipal,
+		BindingEpoch:      bindingEpoch,
+		TargetQuota:       summary.Quota,
+		WaitTarget:        waitTarget,
+		Warnings:          warnings,
+		CLIRunning:        cliRunning,
+		ActiveModel:       activeModel,
+		ModelMayDiffer:    modelMayDiffer,
 	}, nil
 }
 
@@ -4021,17 +4025,34 @@ func (s *NativeService) cancelPendingSwitchIfTarget(targetID string) {
 	}
 }
 
+// Observations come from a local wall clock. A clock correction or an
+// inconsistent response must not make a future sample usable for hours.
+func quotaObservationFresh(observed, now time.Time) bool {
+	age := now.Sub(observed)
+	return age >= -5*time.Second && age <= quotaFreshnessTTL
+}
+
 func (s *NativeService) quotaNeedRefresh(summary *AccountQuotaSummary, now time.Time) bool {
 	if summary == nil || summary.Status != "ok" || !summary.weeklyWindowResolved() {
 		return true
 	}
 	checked, ok := parseAccountQuotaTimestamp(summary.CheckedAt)
-	if !ok || now.Sub(checked) > quotaFreshnessTTL {
+	if !ok || !quotaObservationFresh(checked, now) || len(summary.Windows) == 0 || summary.Wallet == nil {
 		return true
+	}
+	if raw := summary.Wallet.ObservedAt; raw != "" {
+		if observed, ok := parseAccountQuotaTimestamp(raw); !ok || !quotaObservationFresh(observed, now) {
+			return true
+		}
 	}
 	for _, win := range summary.Windows {
 		if win.Status == QuotaWindowNotApplicable {
 			continue
+		}
+		if win.ObservedAt != "" {
+			if observed, ok := parseAccountQuotaTimestamp(win.ObservedAt); !ok || !quotaObservationFresh(observed, now) {
+				return true
+			}
 		}
 		if _, valid := windowRemainingPercent(win); !valid {
 			return true

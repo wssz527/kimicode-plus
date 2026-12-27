@@ -13,7 +13,7 @@
   --ekds-line: var(--color-line, var(--line));
   --ekds-accent: var(--color-accent, var(--accent));
   --ekds-hover: var(--color-hover, var(--surface-sunken));
-  --ekds-radius: 14px;
+  --ekds-radius: var(--radius-xl, 16px);
   --ekds-hairline: 1px solid var(--ekds-line);
   --ekds-ring: var(--p-focus-ring, 0 0 0 2px var(--ekds-accent));
   container-type: inline-size;
@@ -58,7 +58,7 @@
   width: 100%;
   min-height: 52px;
   margin: 0;
-  padding: 12px 16px;
+  padding: 16px;
   border: 0;
   border-top: var(--ekds-hairline);
   background: transparent;
@@ -311,18 +311,19 @@
 
 .ekds-btn {
   flex: none;
-  min-height: 28px;
+  min-height: 32px;
   padding: 0 10px;
-  border: var(--ekds-hairline);
-  border-radius: var(--radius-sm, 6px);
-  background: var(--ekds-surface);
+  border: 1px solid transparent;
+  border-radius: var(--radius-button, 10px);
+  background: var(--ekds-hover);
   color: var(--ekds-text);
-  font-size: 12px;
+  font-size: var(--text-md, 14px);
+  font-weight: 500;
   cursor: pointer;
 }
 
-.ekds-btn:hover {
-  background: var(--ekds-hover);
+.ekds-btn:where(:not(.is-primary,.is-danger)):hover:not(:disabled) {
+  background: var(--color-active, color-mix(in srgb, var(--ekds-text) 10%, transparent));
 }
 
 .ekds-btn:focus-visible {
@@ -361,10 +362,10 @@
 /* ---------- 开关（原生 checkbox 视觉隐藏，保留键盘焦点） ---------- */
 
 .ekds .toggle { padding: 0; align-items: center; }
-.ekds .toggle-track { width: 44px; height: 26px; margin: 0; border: 0; background: color-mix(in srgb, var(--ekds-muted, #888) 34%, transparent); }
-.ekds .toggle-knob { inset: 3px auto auto 3px; width: 20px; height: 20px; background: #fff; }
+.ekds .toggle-track { width: 32px; height: 18px; margin: 0; border: 0; background: color-mix(in srgb, var(--ekds-text) 17%, transparent); }
+.ekds .toggle-knob { inset: 2px auto auto 2px; width: 14px; height: 14px; background: #fff; }
 .ekds .toggle input:checked + .toggle-track { background: var(--ekds-accent); }
-.ekds .toggle input:checked + .toggle-track .toggle-knob { transform: translateX(18px); }
+.ekds .toggle input:checked + .toggle-track .toggle-knob { transform: translateX(14px); }
 .ekds-row > .toggle { flex: none; }
 .ekds-row > .toggle .toggle-copy { display: none; }
 
@@ -574,14 +575,14 @@
 }
 
 .ekds-input {
-  min-width: 148px;
-  height: 28px;
-  padding: 0 9px;
-  border: var(--ekds-hairline);
-  border-radius: var(--radius-sm, 6px);
-  background: var(--ekds-bg);
+  min-width: min(148px, 100%);
+  height: 38px;
+  padding: 0 12px;
+  border: 1px solid var(--color-line-strong, var(--ekds-line));
+  border-radius: var(--radius-md, 8px);
+  background: transparent;
   color: var(--ekds-text);
-  font-size: 12px;
+  font-size: var(--text-md, 14px);
 }
 
 .ekds-input:focus-visible {

@@ -3,8 +3,22 @@ import { extractTemplateVariables, MAX_PROMPTS, renderTemplate } from "../state/
 import { copyText } from "../services/clipboard.js";
 import { createIcon, el } from "./dom.js";
 
+function reportStorageLoadFailed(store) {
+  if (typeof store.notifyStorageLoadFailed === "function") {
+    store.notifyStorageLoadFailed();
+  } else {
+    store.setNotice("danger", store.storageLoadNotice, 0, {
+      label: "重新加载",
+      run: () => void store.reloadPersistedState?.(),
+    });
+  }
+}
+
 export function renderPromptEditor(doc, container, store) {
-  const { state, notifyAll, mutatePrompts, setNotice, insertPromptText } = store;
+  const {
+    state, notifyAll, mutatePrompts, setNotice, insertPromptText,
+    submitVariableFill, copyVariableFill, cancelVariableFill,
+  } = store;
   if (state.variableFill) {
     const vf = state.variableFill;
     const box = el(doc, "div", "ekdp-snip-form");
@@ -24,20 +38,45 @@ export function renderPromptEditor(doc, container, store) {
     const cancelBtn = el(doc, "button", "ekdp-snip-btn ekdp-snip-btn--xs", "取消");
     cancelBtn.type = "button";
     cancelBtn.addEventListener("click", () => {
-      state.variableFill = null;
-      notifyAll();
+      if (typeof cancelVariableFill === "function") {
+        cancelVariableFill(vf);
+      } else if (state.variableFill === vf) {
+        state.variableFill = null;
+        notifyAll();
+      }
+    });
+    const copyBtn = el(doc, "button", "ekdp-snip-btn ekdp-snip-btn--xs", "复制");
+    copyBtn.type = "button";
+    copyBtn.addEventListener("click", async () => {
+      const rendered = renderTemplate(vf.body, vf.values);
+      if (typeof copyVariableFill === "function") {
+        await copyVariableFill(doc, vf, rendered);
+      } else {
+        const ok = await copyText(doc, rendered);
+        setNotice(ok ? "ok" : "warn", ok ? "已复制填充后的提示词到剪贴板，可直接粘贴。" : "剪贴板写入受限，未能复制，已保留当前填写内容。");
+      }
     });
     const goBtn = el(doc, "button", "ekdp-snip-btn ekdp-snip-btn--primary ekdp-snip-btn--xs", "填充并插入输入框");
     goBtn.type = "button";
-    goBtn.addEventListener("click", () => {
+    goBtn.disabled = Boolean(vf.submitting);
+    goBtn.addEventListener("click", async () => {
+      if (vf.submitting || state.variableFill !== vf) return;
+      const wasFocused = doc.activeElement === goBtn;
       const rendered = renderTemplate(vf.body, vf.values);
-      const pid = vf.promptId;
-      const anchorEl = vf.anchorEl;
-      state.variableFill = null;
-      notifyAll();
-      void insertPromptText(doc, rendered, pid, anchorEl);
+      const pending = submitVariableFill(doc, vf, rendered);
+      if (vf.submitting) goBtn.disabled = true;
+      try {
+        await pending;
+      } finally {
+        if (goBtn.isConnected !== false) {
+          goBtn.disabled = Boolean(vf.submitting);
+          if (wasFocused && !vf.submitting && state.variableFill === vf && (!doc.activeElement || doc.activeElement === doc.body)) {
+            goBtn.focus?.();
+          }
+        }
+      }
     });
-    row.append(cancelBtn, goBtn);
+    row.append(cancelBtn, copyBtn, goBtn);
     box.appendChild(row);
     container.appendChild(box);
   }
@@ -83,13 +122,18 @@ export function renderPromptEditor(doc, container, store) {
     const actions = el(doc, "div", "ekdp-snip-actions");
     const cancelBtn = el(doc, "button", "ekdp-snip-btn ekdp-snip-btn--xs", "取消");
     cancelBtn.type = "button";
+    cancelBtn.disabled = Boolean(draft.saving);
     cancelBtn.addEventListener("click", () => {
+      if (store.disposed || draft.saving) return;
       state.editingPrompt = null;
       notifyAll();
     });
-    const saveBtn = el(doc, "button", "ekdp-snip-btn ekdp-snip-btn--primary ekdp-snip-btn--xs", "保存");
+    const saveBtn = el(doc, "button", "ekdp-snip-btn ekdp-snip-btn--primary ekdp-snip-btn--xs", draft.saving ? "保存中…" : "保存");
     saveBtn.type = "button";
+    saveBtn.disabled = Boolean(draft.saving);
+    if (draft.saving) saveBtn.setAttribute("aria-busy", "true");
     saveBtn.addEventListener("click", async () => {
+      if (store.disposed || draft.saving || state.editingPrompt !== draft) return;
       const title = cleanString(draft.title, 80);
       const body = String(draft.body ?? "").trim().slice(0, 8000);
       if (!title || !body) {
@@ -97,11 +141,21 @@ export function renderPromptEditor(doc, container, store) {
         return;
       }
       if (store.storageLoadFailed) {
-        setNotice("danger", store.storageLoadNotice, 0);
+        reportStorageLoadFailed(store);
         return;
       }
+      if (store.storageReady === false) {
+        setNotice("warn", "正在加载已保存的内容，请稍后再保存。");
+        return;
+      }
+      draft.saving = true;
+      saveBtn.disabled = true;
+      cancelBtn.disabled = true;
+      saveBtn.textContent = "保存中…";
+      saveBtn.setAttribute("aria-busy", "true");
+      let savedList = null;
       try {
-        const savedList = await mutatePrompts(list => {
+        savedList = await mutatePrompts(list => {
           if (draft.id && !list.some(p => p.id === draft.id)) return null;
           const idx = list.findIndex(p => p.id === (draft.id || ""));
           // The draft was captured when the form opened; committed changes
@@ -128,20 +182,42 @@ export function renderPromptEditor(doc, container, store) {
           }
           return next;
         });
-        if (store.storageLoadFailed) {
-          setNotice("danger", store.storageLoadNotice, 0);
-          return;
+      } catch {
+        draft.saving = false;
+        if (store.disposed) return;
+        if (saveBtn.isConnected !== false) {
+          saveBtn.disabled = false;
+          cancelBtn.disabled = false;
+          saveBtn.textContent = "保存";
+          saveBtn.removeAttribute("aria-busy");
         }
-        if (draft.id && (!Array.isArray(savedList) || !savedList.some(p => p.id === draft.id))) {
-          setNotice("warn", "该提示词已被删除，无法保存修改。");
-          return;
-        }
-      } catch (err) {
-        setNotice("danger", `保存提示词失败：${err?.message || err}`);
+        setNotice("danger", "保存失败，已保留编辑内容，请重试。");
         return;
       }
-      state.editingPrompt = null;
-      notifyAll();
+      draft.saving = false;
+      if (store.disposed) return;
+      if (saveBtn.isConnected !== false) {
+        saveBtn.disabled = false;
+        cancelBtn.disabled = false;
+        saveBtn.textContent = "保存";
+        saveBtn.removeAttribute("aria-busy");
+      }
+      if (store.storageLoadFailed) {
+        reportStorageLoadFailed(store);
+        return;
+      }
+      if (!Array.isArray(savedList)) {
+        setNotice("danger", "未能保存，已保留编辑内容，请重试。");
+        return;
+      }
+      if (draft.id && !savedList.some(p => p.id === draft.id)) {
+        setNotice("warn", "该提示词已被删除，无法保存修改。");
+        return;
+      }
+      if (state.editingPrompt === draft) {
+        state.editingPrompt = null;
+        notifyAll();
+      }
       setNotice("ok", `已保存提示词「${title}」。`);
     });
     actions.append(cancelBtn, saveBtn);
@@ -173,21 +249,28 @@ export function createPromptCard(doc, item, store) {
   pinBtn.type = "button";
   pinBtn.title = item.pinned ? "取消置顶" : "置顶到输入框快捷菜单";
   pinBtn.appendChild(createIcon(doc, "pin", 13));
+  let pinning = false;
   pinBtn.addEventListener("click", async () => {
+    if (store.disposed || pinning) return;
     if (store.storageLoadFailed) {
-      setNotice("danger", store.storageLoadNotice, 0);
+      reportStorageLoadFailed(store);
       return;
     }
+    pinning = true;
+    pinBtn.disabled = true;
     try {
       await mutatePrompts(list => list.map(p => (p.id === item.id ? { ...p, pinned: !p.pinned } : p)));
+      if (store.disposed) return;
       if (store.storageLoadFailed) {
-        setNotice("danger", store.storageLoadNotice, 0);
-        notifyAll();
+        reportStorageLoadFailed(store);
         return;
       }
-    } catch (err) {
-      setNotice("danger", `保存置顶状态失败：${err?.message || err}`);
-      notifyAll();
+    } catch {
+      if (store.disposed) return;
+      setNotice("danger", "置顶未能保存，请稍后重试。");
+    } finally {
+      pinning = false;
+      if (!store.disposed && pinBtn.isConnected !== false) pinBtn.disabled = false;
     }
   });
   head.appendChild(pinBtn);
@@ -207,7 +290,9 @@ export function createPromptCard(doc, item, store) {
   copyBtn.appendChild(createIcon(doc, "copy", 12));
   copyBtn.appendChild(el(doc, "span", "", "复制"));
   copyBtn.addEventListener("click", async () => {
+    if (store.disposed) return;
     const ok = await copyText(doc, item.body);
+    if (store.disposed) return;
     setNotice(ok ? "ok" : "warn", ok ? "已复制提示词原文。" : "剪贴板写入受限。");
   });
 
@@ -216,6 +301,10 @@ export function createPromptCard(doc, item, store) {
   editBtn.title = "编辑";
   editBtn.appendChild(createIcon(doc, "edit", 13));
   editBtn.addEventListener("click", () => {
+    if (store.disposed) return;
+    if (state.variableFill?.notice && state.notice === state.variableFill.notice) {
+      state.notice = null;
+    }
     state.editingPrompt = {
       id: item.id,
       title: item.title,
@@ -233,23 +322,38 @@ export function createPromptCard(doc, item, store) {
   delBtn.type = "button";
   delBtn.title = "删除";
   delBtn.appendChild(createIcon(doc, "trash", 13));
+  let deleting = false;
   delBtn.addEventListener("click", async () => {
+    if (store.disposed || deleting) return;
     if (store.storageLoadFailed) {
-      setNotice("danger", store.storageLoadNotice, 0);
+      reportStorageLoadFailed(store);
       return;
+    }
+    deleting = true;
+    delBtn.disabled = true;
+    let savedList = null;
+    try {
+      savedList = await mutatePrompts(list => list.filter(p => p.id !== item.id));
+      if (store.disposed) return;
+      if (store.storageLoadFailed) {
+        reportStorageLoadFailed(store);
+        return;
+      }
+      if (!Array.isArray(savedList)) {
+        setNotice("danger", "删除未能完成，请稍后重试。");
+        return;
+      }
+    } catch {
+      if (store.disposed) return;
+      setNotice("danger", "删除未能完成，请稍后重试。");
+      return;
+    } finally {
+      deleting = false;
+      if (!store.disposed && delBtn.isConnected !== false) delBtn.disabled = false;
     }
     if (state.editingPrompt?.id === item.id) {
       state.editingPrompt = null;
-    }
-    try {
-      await mutatePrompts(list => list.filter(p => p.id !== item.id));
-      if (store.storageLoadFailed) {
-        setNotice("danger", store.storageLoadNotice, 0);
-        return;
-      }
-    } catch (err) {
-      setNotice("danger", `删除提示词失败：${err?.message || err}`);
-      return;
+      notifyAll();
     }
     setNotice("ok", `已删除「${item.title}」。`);
   });

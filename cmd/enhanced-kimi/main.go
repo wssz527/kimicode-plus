@@ -91,6 +91,33 @@ func newHTTPServer(handler http.Handler) *http.Server {
 	return &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
 }
 
+// Cancel slow observational requests on shutdown. Mutations retain the normal
+// HTTP drain period so an in-progress save can return its receipt.
+func drainReads(stopping context.Context, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		read := r.Method == http.MethodGet || r.Method == http.MethodHead
+		if r.Method == http.MethodPost {
+			switch r.URL.Path {
+			case "/enhance/v1/plugin-runtime/events.poll", "/enhance/v1/plugin-runtime/sessions.list",
+				"/enhance/v1/plugin-runtime/sessions.view", "/enhance/v1/plugin-runtime/sessions.history",
+				"/enhance/v1/plugin-runtime/agents.pool.get", "/enhance/v1/plugin-runtime/agents.rules.get",
+				"/enhance/v1/plugin-runtime/config.get", "/enhance/v1/plugin-runtime/models.list",
+				"/enhance/v1/plugin-runtime/cache.summary", "/enhance/v1/plugin-runtime/cache.history",
+				"/enhance/v1/plugin-runtime/quota.balances", "/enhance/v1/desktop/actions/events.poll":
+				read = true
+			}
+		}
+		if read {
+			ctx, cancel := context.WithCancel(r.Context())
+			stop := context.AfterFunc(stopping, cancel)
+			defer stop()
+			defer cancel()
+			r = r.WithContext(ctx)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func run() error {
 	return runCore("", nil)
 }
@@ -194,12 +221,14 @@ func runCore(updateAPIBaseURL string, updateHTTPClient *http.Client) error {
 	attachParent, stopAttach := context.WithCancel(ctx)
 	defer stopAttach()
 	restartRequested := make(chan struct{}, 1)
+	autoCheck := os.Getenv("EKD_DISABLE_AUTO_UPDATE_CHECK") != "1"
 	app, err := server.NewWithNative(db, guard, *safe, gatewayToken, server.NativeOptions{
 		Home: effectiveKimiHome, CWD: cwd, DataDir: instance.Dir, Executable: executable,
 		Profile: *hostProfile, CoreURL: "http://" + listener.Addr().String(), PairingToken: guard.PairingToken(),
 		UpdateAPIBaseURL: updateAPIBaseURL, UpdateHTTPClient: updateHTTPClient,
+		SupervisedStartup:     supervised,
 		EnableOSKeyStore:      os.Getenv("EKD_DISABLE_OS_KEYCHAIN") != "1",
-		EnableAutoUpdateCheck: os.Getenv("EKD_DISABLE_AUTO_UPDATE_CHECK") != "1",
+		EnableAutoUpdateCheck: autoCheck,
 		RestartState: func() updater.RestartState {
 			return restartStateForCore(instance.Dir, listener.Addr().(*net.TCPAddr).Port, *hostProfile, *allowDaily)
 		},
@@ -225,7 +254,24 @@ func runCore(updateAPIBaseURL string, updateHTTPClient *http.Client) error {
 	if resume.Port != 0 {
 		updater.ClearRestartState(instance.Dir)
 	}
-	httpServer := newHTTPServer(server.Deadlines{}.Handler(app.Handler))
+	reads, stopReads := context.WithCancel(ctx)
+	defer stopReads()
+	handler := app.Handler
+	var ready chan struct{}
+	if supervised {
+		ready = make(chan struct{})
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet || r.URL.Path != "/enhance/v1/health" {
+				select {
+				case <-ready:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			app.Handler.ServeHTTP(w, r)
+		})
+	}
+	httpServer := newHTTPServer(drainReads(reads, server.Deadlines{}.Handler(handler)))
 	done := make(chan error, 1)
 	go func() {
 		e := httpServer.Serve(listener)
@@ -234,6 +280,16 @@ func runCore(updateAPIBaseURL string, updateHTTPClient *http.Client) error {
 		}
 		done <- e
 	}()
+	if supervised {
+		startupCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+		err = app.FinishSupervisedStartup(startupCtx, instance.Dir, autoCheck)
+		cancel()
+		if err != nil {
+			_ = httpServer.Close()
+			return fmt.Errorf("完成核心更新启动失败：%w", err)
+		}
+		close(ready)
+	}
 	var hostResult *desktop.AttachResult
 	hostError := ""
 	if resume.Reattach || (!*resident && (*hostProfile != "" || *allowDaily)) {
@@ -275,6 +331,7 @@ func runCore(updateAPIBaseURL string, updateHTTPClient *http.Client) error {
 		restarting = true
 	case <-ctx.Done():
 	}
+	stopReads()
 	shutdown, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	// Stop event long-polling before shutting the server down: a pending Poll

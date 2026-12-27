@@ -377,7 +377,17 @@ function deriveRepoName(repoCommonDir, mainPath) {
 }
 
 // plugins/worktree-src/src/model/coverage.js
-var PATH_IDENTITY_LIMIT = "覆盖受限（无法解析符号链接）";
+var PATH_IDENTITY_LIMIT = "部分目录未提供实际位置，同一目录可能被当成两个";
+function hasPathIdentityNotice(snapshot) {
+  const stats = snapshot?.stats || {};
+  if (!stats.pathIdentityLimited || (stats.gitSessionCount || 0) < 2) return false;
+  const worktreeCount = Number.isFinite(stats.worktreeCount) ? stats.worktreeCount : null;
+  if (worktreeCount !== null && worktreeCount <= 1) return false;
+  const worktrees = (snapshot?.repos || []).flatMap((repo) => Array.isArray(repo?.worktrees) ? repo.worktrees : []);
+  if (worktrees.length === 0 || !worktrees.every((tree) => Array.isArray(tree?.sessions))) return true;
+  if (worktrees.filter((tree) => tree.sessions.length > 0).length >= 2) return true;
+  return Boolean(snapshot?.fileConflicts?.length);
+}
 function isCoverageLimited(snapshot) {
   const stats = snapshot?.stats || {};
   return Boolean(snapshot?.conflictsError || snapshot?.coreError || snapshot?.pathErrors?.length || stats.invalidPathCount || stats.truncatedSessionScan || stats.truncatedConflictScan || stats.truncatedWorktreeScan || snapshot?.repos?.some((repo) => repo.worktrees.some((tree) => tree.truncated === true || tree.statusError)));
@@ -781,7 +791,7 @@ function buildMarkdownReport(snapshot) {
   lines.push(`- 巡检时间：${formatIsoLocal(snapshot.lastRefreshedAt || Date.now())}`);
   lines.push(`- 总体状态：${statusText}`);
   lines.push(`- 检查范围：${coverageSummary(stats)}`);
-  if (stats.pathIdentityLimited) lines.push(`- ${PATH_IDENTITY_LIMIT}`);
+  if (hasPathIdentityNotice(snapshot)) lines.push(`- ${PATH_IDENTITY_LIMIT}`);
   lines.push(`- 巡检模式：严格只读（零 Git 写操作）`);
   lines.push("");
   lines.push("## 1. 概览统计");
@@ -1437,7 +1447,7 @@ function createRadar({ doc, state, renderSessionPill, copyTextWithFallback }) {
     const hasShared = state.sharedWorktrees.length > 0;
     const coverageLimited = isCoverageLimited(state);
     const tooFewSessions = state.stats.gitSessionCount < 2;
-    if (state.stats.pathIdentityLimited) section.append(el(doc, "p", {
+    if (hasPathIdentityNotice(state)) section.append(el(doc, "p", {
       className: "wt-banner is-warning",
       text: PATH_IDENTITY_LIMIT
     }));

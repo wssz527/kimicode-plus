@@ -31,7 +31,7 @@ on:
         type: string
         default: ''
       host_ui_min_core:
-        description: 'Minimum core version recorded for the host UI package (0.2.23 or higher: shared DOM/sidebar host bus)'
+        description: 'Minimum core version recorded for the host UI package (0.2.36 or higher: provider form revision checks)'
         required: false
         type: string
         default: ''

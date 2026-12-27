@@ -116,8 +116,8 @@ function normalizeModelItem(raw, knownOutputs = null) {
   const knownCaps = KNOWN_CAPABILITIES.map((c) => c.key).filter((k) => capSet.has(k));
   const customCaps = [...capSet].filter((k) => !knownCapKeys.has(k) && k !== "thinking" && k !== "always_thinking");
   const supportEfforts = cleanEfforts(raw?.support_efforts ?? raw?.supportEfforts);
-  const adaptiveThinking = Boolean(raw?.adaptive_thinking ?? raw?.adaptiveThinking);
-  const thinking = capSet.has("always_thinking") ? "always" : capSet.has("thinking") || adaptiveThinking || supportEfforts.length > 0 ? "toggle" : "none";
+  const legacyThinking = (raw?.adaptive_thinking ?? raw?.adaptiveThinking) === true;
+  const thinking = capSet.has("always_thinking") ? "always" : capSet.has("thinking") || legacyThinking || supportEfforts.length > 0 ? "toggle" : "none";
   const rawDefaultEffort = raw?.default_effort ?? raw?.defaultEffort;
   const defaultEffort = thinking !== "none" && typeof rawDefaultEffort === "string" ? rawDefaultEffort.trim() : "";
   const rawOffEffort = raw?.off_effort ?? raw?.offEffort;
@@ -125,12 +125,15 @@ function normalizeModelItem(raw, knownOutputs = null) {
   const maxContextRaw = Number(raw?.max_context_size ?? raw?.maxContextSize ?? 0);
   const maxContextSize = Number.isSafeInteger(maxContextRaw) && maxContextRaw > 0 ? maxContextRaw : 0;
   let maxOutputSize = readOptionalPositiveInt(raw, "max_output_size", "maxOutputSize");
-  if (maxOutputSize === void 0 && knownOutputs && knownOutputs.has(qualifiedKey)) {
+  if (maxOutputSize === void 0 && !raw?.revision && knownOutputs && knownOutputs.has(qualifiedKey)) {
     maxOutputSize = knownOutputs.get(qualifiedKey);
   }
   const managed = provider.startsWith("managed:");
-  const readonly = managed || !provider;
-  const readonlyReason = managed ? "内置订阅供应商由官方托管，模型能力与输出上限为只读。" : !provider ? "该模型缺少所属供应商信息，无法直接写入配置。" : "";
+  const rawReadonly = typeof raw?.readonly === "boolean" ? raw.readonly : false;
+  const rawReadonlyReason = typeof raw?.readonlyReason === "string" ? raw.readonlyReason.trim() : typeof raw?.readonly_reason === "string" ? raw.readonly_reason.trim() : "";
+  const readonly = managed || !provider || rawReadonly;
+  const readonlyReason = !readonly ? "" : rawReadonlyReason || (managed ? "内置订阅供应商由官方托管，模型能力与输出上限为只读。" : !provider ? "该模型缺少所属供应商信息，无法直接写入配置。" : "该模型由官方托管或来自内置目录（api.json），当前为只读。");
+  const revision = typeof raw?.revision === "string" ? raw.revision.trim() : void 0;
   return {
     id: id || qualifiedKey,
     qualifiedKey,
@@ -140,7 +143,6 @@ function normalizeModelItem(raw, knownOutputs = null) {
     knownCaps,
     customCaps,
     thinking,
-    adaptiveThinking: thinking === "toggle" ? adaptiveThinking : false,
     supportEfforts: thinking === "none" ? [] : supportEfforts,
     defaultEffort,
     offEffort,
@@ -148,7 +150,8 @@ function normalizeModelItem(raw, knownOutputs = null) {
     maxOutputSize,
     managed,
     readonly,
-    readonlyReason
+    readonlyReason,
+    revision
   };
 }
 function summarizeModelCapabilities(model, managed) {
@@ -169,7 +172,7 @@ function summarizeModelCapabilities(model, managed) {
 }
 function hasCustomModelConfig(model) {
   if (!model) return false;
-  return model.knownCaps.length > 0 || model.thinking !== "none" || model.supportEfforts.length > 0 || model.adaptiveThinking || typeof model.maxOutputSize === "number" && model.maxOutputSize > 0;
+  return model.knownCaps.length > 0 || model.thinking !== "none" || model.supportEfforts.length > 0 || typeof model.maxOutputSize === "number" && model.maxOutputSize > 0;
 }
 
 // plugins/model-config-src/src/services/providers.js
@@ -211,15 +214,18 @@ function createProviders(core) {
 }
 function readSavedModels(result, provider, entries) {
   const requested = new Set(entries.map((item) => item.model));
-  const readbacks = Array.isArray(result?.models) ? result.models : result?.model ? [{ key: result.key, model: result.model }] : [];
+  const readbacks = Array.isArray(result?.models) ? result.models : result?.model ? [{ key: result.key, model: result.model, revision: result.revision }] : [];
   const out = /* @__PURE__ */ new Map();
   for (const entry of readbacks) {
     if (!entry?.model || typeof entry.model !== "object") continue;
+    if (entry.model.provider && entry.model.provider !== provider) continue;
     let key = String(entry.key || "");
+    const canonical = entry.model.model && `${provider}/${entry.model.model}`;
+    if (requested.has(canonical)) key = canonical;
     if (!requested.has(key) && requested.has(`${provider}/${key}`)) key = `${provider}/${key}`;
     if (!requested.has(key) && requested.size === 1 && !key) [key] = requested;
     if (!requested.has(key)) continue;
-    out.set(key, { ...entry.model, id: key, provider, model: key.slice(provider.length + 1) });
+    out.set(key, { ...entry.model, ...entry.revision ? { revision: entry.revision } : {}, id: key, provider, model: entry.model.model || key.slice(provider.length + 1) });
   }
   return out;
 }
@@ -472,8 +478,9 @@ function createDraftFromModel(model) {
   return {
     caps: new Set(model.knownCaps),
     thinking: model.thinking,
-    adaptiveThinking: model.thinking === "toggle" ? model.adaptiveThinking : false,
     efforts: new Set(model.supportEfforts),
+    offEffortText: model.offEffort || "",
+    offEffortTouched: false,
     contextText: model.maxContextSize > 0 ? formatTokenSize(model.maxContextSize) : "",
     outputText: typeof model.maxOutputSize === "number" && model.maxOutputSize > 0 ? formatTokenSize(model.maxOutputSize) : "",
     outputTouched: false,
@@ -490,7 +497,7 @@ function sameList(a, b) {
 }
 function computeDraftPatch(model, draft) {
   const edit = {};
-  const errors = { context: "", output: "" };
+  const errors = { context: "", output: "", offEffort: "" };
   const nextCaps = KNOWN_CAPABILITIES.map((c) => c.key).filter((k) => draft.caps.has(k));
   if (!sameList(nextCaps, model.knownCaps)) {
     edit.capabilities = nextCaps;
@@ -498,16 +505,27 @@ function computeDraftPatch(model, draft) {
   if (draft.thinking !== model.thinking) {
     edit.thinking = draft.thinking;
   }
-  if (draft.thinking === "toggle") {
-    const nextAdaptive = Boolean(draft.adaptiveThinking);
-    if (nextAdaptive !== model.adaptiveThinking || model.thinking !== "toggle" && nextAdaptive) {
-      edit.adaptive_thinking = nextAdaptive;
+  if (draft.thinking === "none") {
+    if (model.supportEfforts.length > 0) {
+      edit.support_efforts = [];
+    }
+  } else {
+    const effortOrder = [.../* @__PURE__ */ new Set([...model.supportEfforts, ...STANDARD_EFFORTS, ...draft.efforts])];
+    const nextEfforts = effortOrder.filter((e) => draft.efforts.has(e));
+    if (!sameList(nextEfforts, model.supportEfforts)) {
+      edit.support_efforts = nextEfforts;
     }
   }
-  const effortOrder = [.../* @__PURE__ */ new Set([...STANDARD_EFFORTS, ...model.supportEfforts, ...draft.efforts])];
-  const nextEfforts = effortOrder.filter((e) => draft.efforts.has(e));
-  if (draft.thinking !== "none" && (nextEfforts.length !== model.supportEfforts.length || model.supportEfforts.some((effort) => !draft.efforts.has(effort)))) {
-    edit.support_efforts = nextEfforts;
+  const baseOffEffort = String(model.offEffort ?? "").trim();
+  const nextOffEffort = String(draft.offEffortText ?? "").trim();
+  if (draft.offEffortTouched || nextOffEffort !== baseOffEffort) {
+    if (!nextOffEffort) {
+      if (baseOffEffort) {
+        errors.offEffort = "官方接口不支持清空已有的关闭档位（off_effort），请填入非空值或恢复原值。";
+      }
+    } else if (nextOffEffort !== baseOffEffort) {
+      edit.off_effort = nextOffEffort;
+    }
   }
   const baseContextText = model.maxContextSize > 0 ? formatTokenSize(model.maxContextSize) : "";
   const contextText = draft.contextText.trim();
@@ -515,7 +533,7 @@ function computeDraftPatch(model, draft) {
   let effectiveContext = model.maxContextSize;
   if (contextTextChanged) {
     const parsedContext = parseTokenSize(contextText);
-    if (parsedContext.error || parsedContext.value === null) {
+    if (parsedContext.error || parsedContext.value === null || !Number.isSafeInteger(parsedContext.value) || parsedContext.value <= 0) {
       errors.context = parsedContext.error || "上下文窗口必须为正整数。";
     } else {
       effectiveContext = parsedContext.value;
@@ -537,18 +555,22 @@ function computeDraftPatch(model, draft) {
       if (parsedOutput.error) {
         errors.output = parsedOutput.error;
       } else if (parsedOutput.value !== null) {
-        effectiveOutput = parsedOutput.value;
-        if (effectiveContext > 0 && parsedOutput.value > effectiveContext) {
-          errors.output = "最大输出上限不能超过上下文窗口。";
-        } else if (parsedOutput.value !== model.maxOutputSize) {
-          edit.max_output_size = parsedOutput.value;
+        if (!Number.isSafeInteger(parsedOutput.value) || parsedOutput.value <= 0) {
+          errors.output = "最大输出上限必须为正整数。";
+        } else {
+          effectiveOutput = parsedOutput.value;
+          if (effectiveContext > 0 && parsedOutput.value > effectiveContext) {
+            errors.output = "最大输出上限不能超过上下文窗口。";
+          } else if (parsedOutput.value !== model.maxOutputSize) {
+            edit.max_output_size = parsedOutput.value;
+          }
         }
       }
     }
   } else if (edit.max_context_size !== void 0 && typeof model.maxOutputSize === "number" && model.maxOutputSize > effectiveContext) {
     errors.output = "当前最大输出上限高于新上下文窗口，请同时调整或清除最大输出上限。";
   }
-  const hasError = Boolean(errors.context || errors.output);
+  const hasError = Boolean(errors.context || errors.output || errors.offEffort);
   const hasChanges = Object.keys(edit).length > 0;
   const dirty = hasChanges || hasError;
   return {
@@ -566,21 +588,23 @@ function batchTemplate(draft) {
     capabilities: KNOWN_CAPABILITIES.map((cap) => cap.key).filter((key) => draft.caps.has(key)),
     thinking: draft.thinking
   };
-  if (draft.thinking === "toggle") edit.adaptive_thinking = Boolean(draft.adaptiveThinking);
-  if (draft.thinking !== "none") edit.support_efforts = [...draft.efforts];
-  return { edit, errors: { context: "", output: "" }, hasError: false, hasChanges: true, dirty: false };
+  if (draft.thinking === "none") edit.support_efforts = [];
+  else edit.support_efforts = [...draft.efforts];
+  const offEffort = String(draft.offEffortText ?? "").trim();
+  if (draft.offEffortTouched && offEffort) edit.off_effort = offEffort;
+  return { edit, errors: { context: "", output: "", offEffort: "" }, hasError: false, hasChanges: true, dirty: false };
 }
 function describeChanges(model, edit) {
   const caps = (values) => KNOWN_CAPABILITIES.filter((cap) => values.includes(cap.key)).map((cap) => cap.short).join("、") || "无";
   const modes = { none: "关闭", toggle: "可切换", always: "始终思考" };
-  const switchText = (value) => value ? "开启" : "关闭";
   const count = (value) => value === null ? "默认" : value ? `${value.toLocaleString("zh-CN")} Token` : "未知";
   const efforts = (values) => values.join("、") || "未指定";
+  const effortText = (value) => value || "未设置";
   const fields = {
     capabilities: ["输入与工具", model?.knownCaps, caps],
     thinking: ["思考模式", model?.thinking, (value) => modes[value]],
-    adaptive_thinking: ["自适应思考", model?.adaptiveThinking, switchText],
     support_efforts: ["思考强度", model?.supportEfforts, efforts],
+    off_effort: ["关闭档位", model?.offEffort, effortText],
     max_context_size: ["上下文上限", model?.maxContextSize, count],
     max_output_size: ["输出上限", model?.maxOutputSize, count]
   };
@@ -595,9 +619,10 @@ function describeReadback(model) {
   const output = typeof model.maxOutputSize === "number" ? `${model.maxOutputSize.toLocaleString("zh-CN")} Token` : model.maxOutputSize === null ? "模型默认值" : "未知";
   const capabilities = KNOWN_CAPABILITIES.filter((cap) => model.knownCaps.includes(cap.key)).map((cap) => cap.short).join("、") || "无";
   const mode = { none: "关闭", toggle: "可切换", always: "始终思考" }[model.thinking];
-  const adaptive = model.thinking === "toggle" ? `，自适应${model.adaptiveThinking ? "开启" : "关闭"}` : "";
   const efforts = model.supportEfforts.length ? `，思考强度 ${model.supportEfforts.join("、")}` : "";
-  return `读回：上下文 ${context}，输出上限 ${output}，输入与工具 ${capabilities}，思考${mode}${adaptive}${efforts}。下次使用此模型对话时采用这些设置。`;
+  const defaultEffort = model.defaultEffort ? `，默认档位 ${model.defaultEffort}` : "";
+  const offEffort = model.offEffort ? `，关闭档位 ${model.offEffort}` : "";
+  return `读回：上下文 ${context}，输出上限 ${output}，输入与工具 ${capabilities}，思考${mode}${efforts}${defaultEffort}${offEffort}。下次使用此模型对话时采用这些设置。`;
 }
 
 // plugins/model-config-src/src/services/suggestions.js
@@ -648,14 +673,6 @@ function applySuggestionToDraft(model, draft, suggestion, officialMatch) {
     draft.thinking = effectiveOfficial.thinking;
     applied.push("思考模式");
   }
-  if (draft.thinking !== "toggle") {
-    draft.adaptiveThinking = false;
-  } else if (hasPublic && typeof suggestion.adaptive_thinking === "boolean") {
-    draft.adaptiveThinking = suggestion.adaptive_thinking;
-    if (suggestion.adaptive_thinking) applied.push("自适应思考");
-  } else if (effectiveOfficial?.adaptiveThinking) {
-    draft.adaptiveThinking = true;
-  }
   const suggestedEfforts = hasPublic ? cleanEfforts2(suggestion.support_efforts) : [];
   if (draft.thinking !== "none" && suggestedEfforts.length) {
     draft.efforts = new Set(suggestedEfforts);
@@ -705,14 +722,10 @@ function buildCatalogBackfillEdit(model, suggestion, { overwriteManual = true } 
     edit.capabilities = nextCaps;
   }
   const targetThinking = normalizeThinkingMode(suggestion.thinking, model.thinking === "always");
-  const effectiveThinking = (overwriteManual || model.thinking === "none") && targetThinking ? targetThinking : model.thinking;
+  const hasThinking = model.thinking === "none" || model.thinking === "toggle" || model.thinking === "always";
+  const effectiveThinking = (overwriteManual || !hasThinking) && targetThinking ? targetThinking : model.thinking;
   if (effectiveThinking && effectiveThinking !== model.thinking) {
     edit.thinking = effectiveThinking;
-  }
-  if (effectiveThinking === "toggle" && typeof suggestion.adaptive_thinking === "boolean") {
-    if ((overwriteManual || !model.adaptiveThinking) && suggestion.adaptive_thinking !== model.adaptiveThinking) {
-      edit.adaptive_thinking = suggestion.adaptive_thinking;
-    }
   }
   const suggestedEfforts = cleanEfforts2(suggestion.support_efforts);
   if (effectiveThinking !== "none" && suggestedEfforts.length) {
@@ -756,9 +769,6 @@ function suggestionToPendingEdit(suggestion) {
   if (hasBoolCap) edit.capabilities = caps;
   const thinking = normalizeThinkingMode(suggestion.thinking, false);
   if (thinking) edit.thinking = thinking;
-  if (thinking === "toggle" && typeof suggestion.adaptive_thinking === "boolean") {
-    edit.adaptive_thinking = suggestion.adaptive_thinking;
-  }
   const efforts = cleanEfforts2(suggestion.support_efforts);
   if (thinking !== "none" && efforts.length) {
     edit.support_efforts = efforts;
@@ -926,7 +936,7 @@ function observeTheme(ctx, root, applyScheme = () => {
 }
 
 // plugins/model-config-src/src/styles/models.css
-var models_default = '.ekdp-mc-root {\n  --ekdp-bg: var(--color-bg, #ffffff);\n  --ekdp-bg-secondary: var(--color-bg-secondary, var(--panel, #f5f5f5));\n  --ekdp-surface: var(--color-surface, #ffffff);\n  --ekdp-text: var(--color-text, rgba(0, 0, 0, 0.9));\n  --ekdp-text-secondary: var(--color-text-secondary, #626262);\n  --ekdp-text-muted: var(--color-text-muted, #686868);\n  --ekdp-line: var(--color-line, rgba(0, 0, 0, 0.12));\n  --ekdp-border: var(--color-border, var(--color-line, rgba(0, 0, 0, 0.16)));\n  --ekdp-hover: var(--color-hover, rgba(0, 0, 0, 0.05));\n  --ekdp-accent: var(--color-accent, var(--blue, #1783ff));\n  --ekdp-success: var(--color-success, #27865a);\n  --ekdp-warning: var(--color-warning, #b4761f);\n  --ekdp-danger: var(--color-danger, #c64b52);\n  --ekdp-radius-sm: var(--radius-sm, 6px);\n  --ekdp-radius-md: var(--radius-md, 8px);\n  --ekdp-radius-lg: var(--radius-lg, 12px);\n  --ekdp-font-ui: var(--font-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "PingFang SC", sans-serif);\n  --ekdp-font-mono: var(--font-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace);\n  --ekdp-text-xs: var(--text-xs, 11.5px);\n  --ekdp-text-sm: var(--text-sm, 12.5px);\n  --ekdp-text-md: var(--text-md, 14px);\n  --ekdp-space-1: var(--space-1, 4px);\n  --ekdp-space-2: var(--space-2, 8px);\n  --ekdp-space-3: var(--space-3, 12px);\n  color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: var(--ekdp-text-sm); line-height: 1.5;\n  display: flex; flex-direction: column; gap: var(--ekdp-space-3); box-sizing: border-box; width: 100%;\n  outline: none;\n}\n.ekdp-mc-root:is([data-ekdp-scheme="dark"], [data-color-scheme="dark"]),\n:is(html[data-color-scheme="dark"], [data-color-scheme="dark"], [data-ekdp-scheme="dark"]) .ekdp-mc-root {\n  --ekdp-bg: var(--color-bg, #121212);\n  --ekdp-bg-secondary: var(--color-bg-secondary, var(--panel2, #1a1a1a));\n  --ekdp-surface: var(--color-surface, var(--panel, #1b1b1b));\n  --ekdp-text: var(--color-text, rgba(255, 255, 255, 0.9));\n  --ekdp-text-secondary: var(--color-text-secondary, #b4b4b4);\n  --ekdp-text-muted: var(--color-text-muted, #8f8f8f);\n  --ekdp-line: var(--color-line, rgba(255, 255, 255, 0.12));\n  --ekdp-border: var(--color-border, var(--color-line, rgba(255, 255, 255, 0.16)));\n  --ekdp-hover: var(--color-hover, rgba(255, 255, 255, 0.06));\n  --ekdp-accent: var(--color-accent, var(--blue, #4da3ff));\n  --ekdp-success: var(--color-success, #67ca8c);\n  --ekdp-warning: var(--color-warning, #e3b654);\n  --ekdp-danger: var(--color-danger, #ff8a8c);\n}\n.ekdp-mc-root *, .ekdp-mc-root *::before, .ekdp-mc-root *::after { box-sizing: border-box; }\n.ekdp-mc-root .ekdp-p-btn {\n  display: inline-flex; align-items: center; justify-content: center; gap: 5px;\n  min-height: 28px; padding: 0 10px; border-radius: var(--ekdp-radius-sm, 6px);\n  border: 1px solid var(--ekdp-border); background: var(--ekdp-surface); color: var(--ekdp-text);\n  font-family: var(--ekdp-font-ui); font-size: var(--ekdp-text-xs); font-weight: 500; line-height: 1;\n  white-space: nowrap; flex-shrink: 0; cursor: pointer;\n  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease, opacity 0.12s ease;\n}\n.ekdp-mc-root .ekdp-p-btn:hover:not(:disabled) {\n  background: var(--ekdp-hover);\n  border-color: color-mix(in srgb, var(--ekdp-text) 22%, transparent);\n}\n.ekdp-mc-root .ekdp-p-btn.ekdp-p-btn-primary { border-color: transparent; background: var(--ekdp-accent); color: #ffffff; }\n.ekdp-mc-root .ekdp-p-btn.ekdp-p-btn-primary:hover:not(:disabled) { border-color: transparent; background: color-mix(in srgb, var(--ekdp-accent) 88%, #000000); color: #ffffff; }\n.ekdp-mc-root .ekdp-p-btn.ekdp-p-btn-ghost { border-color: transparent; background: transparent; color: var(--ekdp-text-secondary); }\n.ekdp-mc-root .ekdp-p-btn.ekdp-p-btn-ghost:hover:not(:disabled) { border-color: transparent; background: var(--ekdp-hover); color: var(--ekdp-text); }\n.ekdp-mc-root.is-focused { box-shadow: 0 0 0 2px var(--ekdp-accent); border-radius: var(--ekdp-radius-lg); }\n.ekdp-mc-header { display: flex; align-items: flex-start; gap: var(--ekdp-space-3); }\n.ekdp-mc-header-actions { display: flex; align-items: center; gap: var(--ekdp-space-2); flex-shrink: 0; }\n.ekdp-mc-heading { gap: 3px; min-width: 0; flex: 1 1 220px; }\n.ekdp-mc-title-row { gap: var(--ekdp-space-2); }\n.ekdp-mc-title { margin: 0; font-size: var(--ekdp-text-md); font-weight: 600; color: var(--ekdp-text); }\n.ekdp-mc-subtitle { margin: 0; font-size: var(--ekdp-text-xs); color: var(--ekdp-text-secondary); }\n.ekdp-mc-toolbar { gap: var(--ekdp-space-2); }\n.ekdp-mc-search-wrap { flex: 1 1 200px; min-width: 160px; }\n.ekdp-mc-filter-wrap { flex: 0 1 180px; min-width: 136px; }\n.ekdp-mc-toolbar-actions { gap: var(--ekdp-space-2); flex-shrink: 0; }\n.ekdp-mc-banner { gap: var(--ekdp-space-2); border: 1px solid var(--ekdp-border); font-size: var(--ekdp-text-xs); }\n.ekdp-mc-banner--dirty { border-color: var(--ekdp-warning); }\n.ekdp-mc-banner--error { border-color: var(--ekdp-danger); }\n.ekdp-mc-banner--success { border-color: var(--ekdp-success); }\n.ekdp-mc-banner-copy { gap: var(--ekdp-space-2); min-width: 0; flex: 1 1 200px; }\n.ekdp-mc-banner-actions { gap: var(--ekdp-space-2); flex-shrink: 0; }\n.ekdp-mc-groups { gap: var(--ekdp-space-3); }\n.ekdp-mc-group.ekdp-p-card { overflow: hidden; padding: 0; }\n.ekdp-mc-group-head {\n  gap: var(--ekdp-space-2); padding: 9px 12px; background: var(--ekdp-bg-secondary);\n  border-bottom: 1px solid var(--ekdp-line);\n}\n.ekdp-mc-group-title { gap: var(--ekdp-space-2); min-width: 0; }\n.ekdp-mc-provider-name {\n  font-family: var(--ekdp-font-mono); font-size: var(--ekdp-text-sm); font-weight: 600; color: var(--ekdp-text);\n  word-break: break-all;\n}\n.ekdp-mc-group-meta { gap: 6px; }\n.ekdp-mc-item { border-top: 1px solid var(--ekdp-line); }\n.ekdp-mc-item:first-child { border-top: 0; }\n.ekdp-mc-item.is-expanded > .ekdp-mc-item-row { background: var(--ekdp-bg-secondary); }\n.ekdp-mc-item-row {\n  width: 100%; gap: var(--ekdp-space-2); padding: 10px 12px; border: 0; background: transparent; color: inherit;\n  font: inherit; text-align: left; cursor: pointer; transition: background-color 0.12s ease;\n}\n.ekdp-mc-item-row:hover { background: var(--ekdp-hover); }\n.ekdp-mc-item-row:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: -2px; }\n.ekdp-mc-item-main { gap: 2px; min-width: 0; flex: 1 1 180px; }\n.ekdp-mc-item-name-line { gap: 6px; min-width: 0; }\n.ekdp-mc-item-name { font-weight: 600; color: var(--ekdp-text); word-break: break-word; }\n.ekdp-mc-item-id {\n  font-family: var(--ekdp-font-mono); font-size: var(--ekdp-text-xs); color: var(--ekdp-text-muted);\n  word-break: break-all;\n}\n.ekdp-mc-dirty-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--ekdp-warning); flex-shrink: 0; }\n.ekdp-mc-item-summary { gap: 6px; justify-content: flex-end; flex-shrink: 0; max-width: 55%; }\n.ekdp-mc-tag { line-height: 1.35; border: 1px solid var(--ekdp-line); font-variant-numeric: tabular-nums; white-space: nowrap; }\n.ekdp-mc-tag--accent { border-color: color-mix(in srgb, var(--ekdp-accent) 35%, transparent); }\n.ekdp-mc-chevron {\n  display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px;\n  color: var(--ekdp-text-muted); transition: transform 0.14s ease; flex-shrink: 0;\n}\n.ekdp-mc-item.is-expanded .ekdp-mc-chevron { transform: rotate(180deg); }\n.ekdp-mc-editor { padding: 12px 14px 14px; border-top: 1px dashed var(--ekdp-line); background: var(--ekdp-bg); gap: 12px; }\n.ekdp-mc-quick-card { gap: var(--ekdp-space-3); }\n.ekdp-mc-quick-copy { gap: 2px; min-width: 0; flex: 1 1 200px; }\n.ekdp-mc-quick-title { font-weight: 600; font-size: var(--ekdp-text-sm); color: var(--ekdp-text); }\n.ekdp-mc-quick-meta { font-size: var(--ekdp-text-xs); color: var(--ekdp-text-secondary); }\n\n/* Provider table and shared editor */\n.pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"]) :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n:is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"]) :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n  grid-template-columns: minmax(0, 1.32fr) minmax(0, .66fr) minmax(0, .96fr) 26px 120px;\n  row-gap: 8px;\n  align-items: center;\n}\n.pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"])[data-ekdp-mc-selecting="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n:is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"])[data-ekdp-mc-selecting="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n  grid-template-columns: 22px minmax(0, 1.32fr) minmax(0, .66fr) minmax(0, .96fr) 26px 120px;\n}\n.pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"])[data-ekdp-mc-cols="3"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n:is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"])[data-ekdp-mc-cols="3"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n  grid-template-columns: minmax(0, 1.45fr) minmax(0, .82fr) 26px 120px;\n}\n.pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"])[data-ekdp-mc-cols="3"][data-ekdp-mc-selecting="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n:is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"])[data-ekdp-mc-cols="3"][data-ekdp-mc-selecting="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n  grid-template-columns: 22px minmax(0, 1.45fr) minmax(0, .82fr) 26px 120px;\n}\n@media (max-width: 720px) {\n  .pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"]) :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n  :is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"]) :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n    grid-template-columns: minmax(0, 1.15fr) minmax(0, .6fr) minmax(0, .85fr) 26px 104px;\n  }\n  .pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"])[data-ekdp-mc-selecting="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n  :is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"])[data-ekdp-mc-selecting="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n    grid-template-columns: 22px minmax(0, 1.15fr) minmax(0, .6fr) minmax(0, .85fr) 26px 104px;\n  }\n}\n@media (max-width: 600px) {\n  .pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"]) :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n  :is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"]) :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n    grid-template-columns: minmax(0, 1fr) auto;\n  }\n  .ekdp-mc-head-col, .ekdp-mc-head-sel { display: none !important; }\n}\n[data-ekdp-mc-mount][hidden], [data-ekdp-mc-mount] [hidden] { display: none !important; }\n.ekdp-mc-table-toolbar, .ekdp-mc-drawer, .ekdp-mc-row-btn, .ekdp-mc-row-readonly, .ekdp-mc-head-col, .ekdp-mc-sel, .ekdp-mc-dialog-enhance {\n  --mc-text: var(--color-text, var(--ekdp-text, rgba(0, 0, 0, 0.9)));\n  --mc-muted: var(--color-text-muted, var(--ekdp-text-muted, #666666));\n  --mc-surface: var(--color-surface, var(--ekdp-surface, #f8f9fa));\n  --mc-bg: var(--color-bg, var(--ekdp-bg, #ffffff));\n  --mc-border: var(--color-border, var(--color-line, rgba(0, 0, 0, 0.16)));\n  --mc-border-soft: var(--color-line, rgba(0, 0, 0, 0.1));\n  --mc-hover: var(--color-hover, rgba(0, 0, 0, 0.05));\n  --mc-accent: var(--color-accent, var(--ekdp-accent, #1783ff));\n  --mc-accent-text: var(--color-accent, #1783ff);\n  --mc-accent-soft: color-mix(in srgb, var(--mc-accent) 13%, transparent);\n  --mc-success: var(--color-success, #0e7a38);\n  --mc-warning: var(--color-warning, #b4761f);\n  --mc-warning-bg: color-mix(in srgb, var(--mc-warning) 11%, transparent);\n  --mc-danger: var(--color-danger, #c64b52);\n  --mc-font: var(--font-ui, var(--ekdp-font-ui, system-ui, -apple-system, sans-serif));\n  --mc-mono: var(--font-mono, var(--ekdp-font-mono, ui-monospace, Menlo, monospace));\n  box-sizing: border-box;\n  font-family: var(--mc-font);\n}\n:is(html[data-color-scheme="dark"], [data-color-scheme="dark"], [data-ekdp-scheme="dark"]) :is(.ekdp-mc-table-toolbar, .ekdp-mc-drawer, .ekdp-mc-row-btn, .ekdp-mc-row-readonly, .ekdp-mc-head-col, .ekdp-mc-sel, .ekdp-mc-dialog-enhance),\n:is(.ekdp-mc-table-toolbar, .ekdp-mc-drawer, .ekdp-mc-row-btn, .ekdp-mc-row-readonly, .ekdp-mc-head-col, .ekdp-mc-sel, .ekdp-mc-dialog-enhance):is([data-ekdp-scheme="dark"], [data-color-scheme="dark"]) {\n  --mc-text: var(--color-text, var(--ekdp-text, rgba(255, 255, 255, 0.9)));\n  --mc-muted: var(--color-text-muted, var(--ekdp-text-muted, #9a9a9a));\n  --mc-surface: var(--color-surface, var(--ekdp-surface, #1d1f23));\n  --mc-bg: var(--color-bg, var(--ekdp-bg, #131518));\n  --mc-border: var(--color-border, var(--color-line, rgba(255, 255, 255, 0.16)));\n  --mc-border-soft: var(--color-line, rgba(255, 255, 255, 0.1));\n  --mc-hover: var(--color-hover, rgba(255, 255, 255, 0.07));\n  --mc-accent: var(--color-accent, #2e8eff);\n  --mc-accent-text: #6eb2ff;\n  --mc-accent-soft: color-mix(in srgb, var(--mc-accent) 18%, transparent);\n  --mc-success: var(--color-success, #67ca8c);\n  --mc-warning: var(--color-warning, #e3b654);\n  --mc-warning-bg: color-mix(in srgb, var(--mc-warning) 14%, transparent);\n  --mc-danger: var(--color-danger, #ff8a8c);\n}\n.ekdp-mc-drawer *, .ekdp-mc-drawer *::before, .ekdp-mc-drawer *::after { box-sizing: border-box; }\n.ekdp-mc-head-sel { display: inline-block; width: 22px; height: 1px; pointer-events: none; }\n.ekdp-mc-head-col {\n  display: inline-flex; align-items: center; justify-content: flex-start; min-width: 0;\n  font-size: 11.5px; font-weight: 500; color: var(--mc-muted); white-space: nowrap;\n  overflow: hidden; text-overflow: ellipsis; padding-left: 2px;\n}\n.ekdp-mc-table-toolbar {\n  display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap;\n  margin: 0 0 8px; color: var(--mc-text); -webkit-app-region: no-drag;\n}\n.ekdp-mc-tb-status { margin-right: auto; font-size: 12px; color: var(--mc-muted); min-width: 0; overflow-wrap: anywhere; }\n.ekdp-mc-tb-status[data-tone="ok"] { color: var(--mc-success); }\n.ekdp-mc-tb-status[data-tone="error"] { color: var(--mc-danger); }\n.ekdp-mc-sel { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 28px; cursor: pointer; flex: none; }\n.ekdp-mc-sel[data-empty="1"] { visibility: hidden; pointer-events: none; }\n.ekdp-mc-sel-input {\n  appearance: none; -webkit-appearance: none; width: 16px; height: 16px; margin: 0; padding: 0;\n  border: 1px solid var(--mc-border); border-radius: 5px; background: var(--mc-bg);\n  cursor: pointer; position: relative; flex: none; transition: border-color .12s ease, background .12s ease;\n}\n.ekdp-mc-sel-input:hover:not(:disabled) { border-color: var(--mc-accent); }\n.ekdp-mc-sel-input:checked { border-color: var(--mc-accent); background: var(--mc-accent); }\n.ekdp-mc-sel-input:checked::after {\n  content: ""; position: absolute; left: 4px; top: 1px; width: 5px; height: 9px;\n  border: solid #fff; border-width: 0 1.8px 1.8px 0; transform: rotate(42deg);\n}\n.ekdp-mc-sel-input:focus-visible { outline: 2px solid var(--mc-accent); outline-offset: 2px; }\n.ekdp-mc-tb-btn, .ekdp-mc-row-btn {\n  display: inline-flex; align-items: center; justify-content: center; gap: 4px; flex: none;\n  height: 28px; padding: 0 9px; border: 1px solid var(--mc-border); border-radius: 7px;\n  background: var(--mc-surface); color: var(--mc-text); font-family: var(--mc-font);\n  font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap; cursor: pointer;\n  -webkit-app-region: no-drag; transition: border-color .14s ease, background .14s ease, color .14s ease;\n}\n.ekdp-mc-tb-btn:hover:not(:disabled), .ekdp-mc-row-btn:hover:not(:disabled) {\n  border-color: color-mix(in srgb, var(--mc-accent) 65%, transparent);\n  background: var(--mc-accent-soft); color: var(--mc-accent-text);\n}\n.ekdp-mc-tb-btn[aria-expanded="true"], .ekdp-mc-row-btn[aria-expanded="true"] {\n  border-color: var(--mc-accent); background: var(--mc-accent-soft); color: var(--mc-accent-text);\n}\n.ekdp-mc-tb-btn:disabled, .ekdp-mc-row-btn:disabled { opacity: .48; cursor: not-allowed; }\n.ekdp-mc-tb-btn:focus-visible, .ekdp-mc-row-btn:focus-visible { outline: 2px solid var(--mc-accent); outline-offset: 2px; }\n.ekdp-mc-tb-btn--compact { height: 25px; padding: 0 8px; font-size: 11.5px; }\n.ekdp-mc-row-btn { height: 32px; width: 100%; min-width: 0; padding: 0 8px; overflow: hidden; }\n.ekdp-mc-row-btn-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ekdp-mc-row-dot { width: 6px; height: 6px; border-radius: 999px; background: var(--mc-accent); flex: none; }\n.ekdp-mc-row-caret { display: inline-flex; flex: none; transition: transform .16s ease; }\n.ekdp-mc-row-btn[aria-expanded="true"] .ekdp-mc-row-caret { transform: rotate(180deg); }\n.ekdp-mc-row-readonly {\n  display: inline-flex; align-items: center; justify-content: center; height: 32px; width: 100%;\n  min-width: 0; padding: 0 8px; border: 1px dashed var(--mc-border-soft); border-radius: 7px;\n  background: transparent; color: var(--mc-muted); font-size: 11.5px; white-space: nowrap;\n  overflow: hidden; text-overflow: ellipsis; user-select: none;\n}\n.ekdp-mc-drawer {\n  grid-column: 1 / -1; display: flex; flex-direction: column; gap: 12px;\n  margin: 2px 0 6px; padding: 13px 14px; border: 1px solid var(--mc-border); border-radius: 10px;\n  background: var(--mc-surface); color: var(--mc-text); font-size: 12.5px; line-height: 1.5;\n  cursor: default; -webkit-app-region: no-drag; min-width: 0;\n}\n.ekdp-mc-drawer[data-ekdp-mc-batch="1"] { margin: 0 0 10px; }\n.ekdp-mc-d-head {\n  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;\n  padding-bottom: 9px; border-bottom: 1px solid var(--mc-border-soft);\n}\n.ekdp-mc-d-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }\n.ekdp-mc-d-name { font-size: 12.5px; font-weight: 600; color: var(--mc-text); }\n.ekdp-mc-d-id { font-family: var(--mc-mono); font-size: 11.5px; color: var(--mc-muted); overflow-wrap: anywhere; }\n.ekdp-mc-d-suggest { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }\n.ekdp-mc-d-body { display: flex; flex-direction: column; gap: 12px; min-width: 0; }\n.ekdp-mc-d-top { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr); gap: 12px 18px; align-items: start; }\n@media (max-width: 620px) { .ekdp-mc-d-top { grid-template-columns: 1fr; } }\n.ekdp-mc-d-sec { display: flex; flex-direction: column; gap: 6px; min-width: 0; }\n.ekdp-mc-d-label { font-size: 11.5px; font-weight: 600; color: var(--mc-muted); }\n.ekdp-mc-d-pills { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }\n.ekdp-mc-d-pill {\n  display: inline-flex; align-items: center; gap: 6px; height: 27px; padding: 0 10px;\n  border: 1px solid var(--mc-border); border-radius: 7px; background: var(--mc-bg);\n  color: var(--mc-text); font: inherit; font-size: 12px; font-weight: 500; line-height: 1;\n  white-space: nowrap; flex-shrink: 0; cursor: pointer;\n  transition: border-color .12s ease, background .12s ease, color .12s ease;\n}\n.ekdp-mc-d-pill:hover:not(:disabled) { border-color: color-mix(in srgb, var(--mc-accent) 55%, transparent); background: var(--mc-hover); }\n.ekdp-mc-d-pill[aria-pressed="true"] {\n  border-color: var(--mc-accent); background: var(--mc-accent-soft); color: var(--mc-accent-text); font-weight: 600;\n}\n.ekdp-mc-d-pill[data-kind="mode"][data-mode="none"][aria-pressed="true"] {\n  border-color: var(--mc-border); background: var(--mc-hover); color: var(--mc-text);\n}\n.ekdp-mc-d-pill:disabled { opacity: .45; cursor: not-allowed; }\n.ekdp-mc-d-pill:focus-visible { outline: 2px solid var(--mc-accent); outline-offset: 2px; }\n.ekdp-mc-d-dot { width: 6px; height: 6px; border-radius: 50%; background: color-mix(in srgb, currentColor 32%, transparent); }\n.ekdp-mc-d-pill[aria-pressed="true"] .ekdp-mc-d-dot { background: currentColor; }\n.ekdp-mc-d-div { width: 1px; height: 16px; margin: 0 2px; background: var(--mc-border-soft); }\n.ekdp-mc-d-limits { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }\n@media (max-width: 560px) { .ekdp-mc-d-limits { grid-template-columns: 1fr; } }\n.ekdp-mc-d-input {\n  width: 100%; min-width: 0; height: 30px; padding: 0 10px; border: 1px solid var(--mc-border);\n  border-radius: 7px; background: var(--mc-bg); color: var(--mc-text); font: inherit;\n  font-size: 12.5px; font-variant-numeric: tabular-nums; outline: none;\n  transition: border-color .12s ease, box-shadow .12s ease;\n}\n.ekdp-mc-d-input:focus { border-color: var(--mc-accent); box-shadow: 0 0 0 2px var(--mc-accent-soft); }\n.ekdp-mc-d-input[aria-invalid="true"] { border-color: var(--mc-danger); }\n.ekdp-mc-d-input:disabled { opacity: .5; cursor: not-allowed; }\n.ekdp-mc-d-presets { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }\n.ekdp-mc-d-preset {\n  height: 22px; padding: 0 8px; border: 1px solid var(--mc-border); border-radius: 999px;\n  background: transparent; color: var(--mc-muted); font: inherit; font-size: 11px; font-weight: 500;\n  font-variant-numeric: tabular-nums; white-space: nowrap; flex-shrink: 0; cursor: pointer;\n  transition: border-color .12s ease, background .12s ease, color .12s ease;\n}\n.ekdp-mc-d-preset:hover:not(:disabled) { border-color: var(--mc-accent); color: var(--mc-text); }\n.ekdp-mc-d-preset[aria-pressed="true"] {\n  border-color: var(--mc-accent); background: var(--mc-accent-soft); color: var(--mc-accent-text); font-weight: 600;\n}\n.ekdp-mc-d-preset:disabled { opacity: .45; cursor: not-allowed; }\n.ekdp-mc-d-meta { font-size: 11.5px; line-height: 1.4; margin: 0; color: var(--mc-muted); }\n.ekdp-mc-d-issue { font-size: 11.5px; line-height: 1.4; margin: 0; color: var(--mc-danger); }\n.ekdp-mc-d-notice {\n  padding: 8px 10px; border-radius: 7px; border: 1px solid var(--mc-border);\n  background: var(--mc-bg); color: var(--mc-muted); font-size: 12px; margin: 0;\n}\n.ekdp-mc-d-notice--warn {\n  border-color: color-mix(in srgb, var(--mc-warning) 50%, transparent);\n  background: var(--mc-warning-bg); color: var(--mc-text);\n}\n.ekdp-mc-d-foot {\n  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;\n  padding-top: 9px; border-top: 1px solid var(--mc-border-soft);\n}\n.ekdp-mc-d-status { margin-right: auto; font-size: 12px; color: var(--mc-muted); overflow-wrap: anywhere; }\n.ekdp-mc-d-status[data-tone="ok"] { color: var(--mc-success); }\n.ekdp-mc-d-status[data-tone="error"] { color: var(--mc-danger); }\n.ekdp-mc-d-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }\n.ekdp-mc-d-primary {\n  display: inline-flex; align-items: center; justify-content: center; gap: 4px;\n  height: 28px; padding: 0 13px; border: 0; border-radius: 7px; background: var(--mc-accent);\n  color: #fff; font-family: var(--mc-font); font-size: 12.5px; font-weight: 500;\n  white-space: nowrap; flex-shrink: 0; cursor: pointer;\n}\n.ekdp-mc-d-primary:hover:not(:disabled) { filter: brightness(0.95); }\n.ekdp-mc-d-primary:disabled { opacity: .48; cursor: not-allowed; }\n.ekdp-mc-d-quiet {\n  display: inline-flex; align-items: center; justify-content: center; gap: 4px;\n  height: 28px; padding: 0 11px; border: 1px solid var(--mc-border); border-radius: 7px;\n  background: transparent; color: var(--mc-text); font-family: var(--mc-font);\n  font-size: 12.5px; white-space: nowrap; flex-shrink: 0; cursor: pointer;\n}\n.ekdp-mc-d-quiet:hover:not(:disabled) { background: var(--mc-hover); }\n.ekdp-mc-d-quiet:disabled { opacity: .48; cursor: not-allowed; }\n@media (prefers-reduced-motion: reduce) {\n  .ekdp-mc-tb-btn, .ekdp-mc-row-btn, .ekdp-mc-row-caret, .ekdp-mc-d-pill, .ekdp-mc-d-input, .ekdp-mc-d-preset, .ekdp-mc-sel-input { transition: none; }\n}\n\n.ekdp-mc-root [hidden] { display: none !important; }\n.ekdp-mc-header { flex-wrap: wrap; justify-content: space-between; }\n.ekdp-mc-header-actions, .ekdp-mc-toolbar, .ekdp-mc-quick-card { display: flex; flex-wrap: wrap; align-items: center; }\n.ekdp-mc-header-actions { flex-shrink: 1; }\n.ekdp-mc-toolbar input, .ekdp-mc-toolbar select {\n  min-width: 0; min-height: 29px; padding: 3px 8px; border: 1px solid var(--ekdp-border);\n  border-radius: var(--ekdp-radius-sm); background: var(--ekdp-surface); color: var(--ekdp-text); font: inherit;\n}\n.ekdp-mc-toolbar input { flex: 1 1 170px; }\n.ekdp-mc-toolbar select { flex: 0 1 165px; max-width: 100%; }\n.ekdp-mc-root :is(.ekdp-p-btn, .ekdp-mc-toolbar input, .ekdp-mc-toolbar select):focus-visible {\n  outline: 2px solid var(--ekdp-accent); outline-offset: 2px;\n}\n.ekdp-mc-groups { display: grid; }\n.ekdp-mc-group { border: 1px solid var(--ekdp-line); border-radius: var(--ekdp-radius-md); }\n.ekdp-mc-group-head { margin: 0; }\n.ekdp-mc-item-row { display: flex; align-items: center; justify-content: space-between; }\n.ekdp-mc-item-main { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }\n.ekdp-mc-item-summary { color: var(--ekdp-text-secondary); font-variant-numeric: tabular-nums; text-align: right; }\n.ekdp-mc-quick-meta { margin: 0; }\n.ekdp-mc-subtitle[data-tone="error"] { color: var(--ekdp-danger); }\n.ekdp-mc-editor-form { display: grid; gap: 12px; min-width: 0; }\n.ekdp-mc-change-preview { padding: 7px 0; border-block: 1px solid var(--mc-border-soft); }\n.ekdp-mc-catalog-preview { flex: 1 1 100%; }\n.ekdp-mc-catalog-changes { margin: 0; padding-inline-start: 20px; color: var(--mc-text); overflow-wrap: anywhere; }\n.ekdp-mc-d-status { margin: 0 auto 0 0; }\n.ekdp-mc-d-input, .ekdp-mc-change-preview { font-variant-numeric: tabular-nums; }\n.ekdp-mc-tb-btn--primary {\n  border-color: color-mix(in srgb, var(--mc-accent) 48%, var(--mc-border));\n  background: var(--mc-accent-soft); color: var(--mc-accent-text); font-weight: 600;\n}\n.ekdp-mc-tb-btn--primary:hover:not(:disabled) {\n  border-color: var(--mc-accent);\n  background: color-mix(in srgb, var(--mc-accent) 18%, var(--mc-bg));\n}\n.ekdp-mc-catalog-age {\n  font-size: 11px; color: var(--mc-muted); white-space: nowrap; font-variant-numeric: tabular-nums;\n}\n.ekdp-mc-row-readonly[data-ekdp-mc-pending="1"] {\n  color: var(--mc-accent-text); font-weight: 600;\n}\n.ekdp-mc-source-badge {\n  display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 999px;\n  font-size: 10.5px; font-weight: 600; line-height: 1; white-space: nowrap; flex-shrink: 0;\n  border: 1px solid var(--mc-border); background: var(--mc-bg); color: var(--mc-muted);\n}\n.ekdp-mc-source-badge[data-level="L1_upstream"],\n.ekdp-mc-source-badge[data-level="L2_official_exact"] {\n  border-color: color-mix(in srgb, var(--mc-success) 42%, transparent);\n  background: color-mix(in srgb, var(--mc-success) 12%, transparent);\n  color: var(--mc-success);\n}\n.ekdp-mc-source-badge[data-level="L3_name_match"] {\n  border-color: color-mix(in srgb, var(--mc-accent) 42%, transparent);\n  background: var(--mc-accent-soft);\n  color: var(--mc-accent-text);\n}\n.ekdp-mc-source-badge[data-level="L4_family_heuristic"] {\n  border-color: color-mix(in srgb, var(--mc-warning) 48%, transparent);\n  background: var(--mc-warning-bg);\n  color: var(--mc-text);\n}\n.ekdp-mc-discover-drawer { flex: 1 1 100%; }\n.ekdp-mc-discover-sec { display: flex; flex-direction: column; gap: 8px; min-width: 0; }\n.ekdp-mc-discover-sec + .ekdp-mc-discover-sec {\n  padding-top: 10px; border-top: 1px solid var(--mc-border-soft);\n}\n.ekdp-mc-discover-sec-head {\n  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;\n}\n.ekdp-mc-discover-filter { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n.ekdp-mc-discover-search { flex: 1 1 180px; }\n.ekdp-mc-discover-list {\n  display: flex; flex-direction: column; gap: 4px; max-height: 240px; overflow-y: auto;\n  padding: 6px; border: 1px solid var(--mc-border-soft); border-radius: 8px; background: var(--mc-bg);\n}\n.ekdp-mc-discover-item {\n  display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px; border-radius: 6px;\n  cursor: pointer; transition: background .12s ease;\n}\n.ekdp-mc-discover-item:hover { background: var(--mc-hover); }\n.ekdp-mc-discover-item input[type="checkbox"] { margin-top: 3px; flex-shrink: 0; accent-color: var(--mc-accent); }\n.ekdp-mc-discover-item-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }\n.ekdp-mc-discover-item-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }\n.ekdp-mc-discover-item-id { font-family: var(--mc-mono); font-size: 12px; font-weight: 600; color: var(--mc-text); overflow-wrap: anywhere; }\n.ekdp-mc-discover-item-name { font-size: 11.5px; color: var(--mc-muted); }\n.ekdp-mc-discover-diff-item { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 3px 0; }\n.ekdp-mc-inline-suggest {\n  grid-column: 1 / -1; display: flex; flex-direction: column; gap: 7px;\n  margin: 2px 0 6px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--mc-accent) 34%, var(--mc-border));\n  border-radius: 9px; background: var(--mc-surface); color: var(--mc-text); font-size: 12px;\n  min-width: 0; cursor: default; -webkit-app-region: no-drag;\n}\n.ekdp-mc-inline-candidates { display: flex; flex-wrap: wrap; gap: 5px; }\n.ekdp-mc-inline-chip {\n  height: 22px; padding: 0 8px; border: 1px solid var(--mc-border); border-radius: 999px;\n  background: var(--mc-bg); color: var(--mc-muted); font: inherit; font-size: 11px; cursor: pointer;\n}\n.ekdp-mc-inline-chip.is-active {\n  border-color: var(--mc-accent); background: var(--mc-accent-soft); color: var(--mc-accent-text); font-weight: 600;\n}\n.ekdp-mc-inline-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }\n.ekdp-mc-inline-title-wrap { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n.ekdp-mc-inline-title { font-weight: 600; color: var(--mc-text); font-size: 12px; }\n.ekdp-mc-inline-summary { margin: 0; font-size: 11.5px; color: var(--mc-muted); font-variant-numeric: tabular-nums; }\n.ekdp-mc-inline-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }\n.ekdp-mc-inline-check {\n  display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--mc-muted);\n  cursor: pointer; user-select: none; margin-right: auto;\n}\n.ekdp-mc-inline-check input[type="checkbox"] { accent-color: var(--mc-accent); }\n@media (max-width: 500px) {\n  .ekdp-mc-item-row { align-items: flex-start; flex-direction: column; }\n  .ekdp-mc-item-main, .ekdp-mc-item-summary { flex: initial; max-width: 100%; text-align: left; }\n}\n\n.ekdp-mc-dialog-enhance {\n  display: flex; flex-direction: column; gap: 10px;\n  margin-top: 12px; padding: 12px;\n  border: 1px solid var(--mc-border-soft); border-radius: 10px;\n  background: var(--mc-surface); color: var(--mc-text);\n  font-family: var(--mc-font); font-size: 12.5px;\n  box-sizing: border-box; width: 100%;\n}\n.ekdp-mc-dialog-enhance *, .ekdp-mc-dialog-enhance *::before, .ekdp-mc-dialog-enhance *::after { box-sizing: border-box; }\n.ekdp-mc-de-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }\n.ekdp-mc-de-title { font-weight: 600; font-size: 12.5px; color: var(--mc-text); }\n.ekdp-mc-de-row { display: flex; flex-direction: column; gap: 5px; }\n.ekdp-mc-de-label { font-size: 12px; color: var(--mc-muted); font-weight: 500; }\n.ekdp-mc-de-pills { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }\n.ekdp-mc-de-pill, .ekdp-mc-de-chip {\n  height: 26px; padding: 0 9px; border-radius: 6px; border: 1px solid var(--mc-border);\n  background: var(--mc-bg); color: var(--mc-text); font-family: var(--mc-font); font-size: 12px;\n  cursor: pointer; transition: border-color .12s ease, background-color .12s ease;\n}\n.ekdp-mc-de-pill.is-selected, .ekdp-mc-de-pill[aria-pressed="true"] {\n  border-color: var(--mc-accent); background: var(--mc-accent-soft); color: var(--mc-accent-text); font-weight: 600;\n}\n.ekdp-mc-de-chip:hover:not(:disabled), .ekdp-mc-de-pill:hover:not(:disabled) { background: var(--mc-hover); }\n.ekdp-mc-de-chip:disabled { opacity: .5; cursor: not-allowed; }\n.ekdp-mc-de-chip--token { font-family: var(--mc-mono); font-size: 11.5px; min-width: 38px; }\n.ekdp-mc-de-switch {\n  align-self: flex-start; min-width: 52px; height: 24px; padding: 0 10px; border-radius: 999px;\n  border: 1px solid var(--mc-border); background: var(--mc-bg); color: var(--mc-muted);\n  font-family: var(--mc-font); font-size: 11.5px; cursor: pointer;\n}\n.ekdp-mc-de-switch[aria-checked="true"] { border-color: var(--mc-accent); background: var(--mc-accent-soft); color: var(--mc-accent-text); }\n.ekdp-mc-de-switch:disabled { opacity: .45; cursor: not-allowed; }\n.ekdp-mc-de-grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; }\n.ekdp-mc-de-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }\n.ekdp-mc-de-input {\n  height: 28px; width: 100%; padding: 0 8px; border-radius: 6px; border: 1px solid var(--mc-border);\n  background: var(--mc-bg); color: var(--mc-text); font-family: var(--mc-font); font-size: 12px;\n}\n.ekdp-mc-de-status { margin: 0; font-size: 12px; color: var(--mc-muted); overflow-wrap: anywhere; }\n.ekdp-mc-de-status:empty { display: none; }\n.ekdp-mc-de-status[data-tone="ok"] { color: var(--mc-success); }\n.ekdp-mc-de-status[data-tone="error"] { color: var(--mc-danger); }\n.ekdp-mc-de-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }\n.ekdp-mc-de-hint { font-size: 11.5px; color: var(--mc-muted); }\n';
+var models_default = '.ekdp-mc-root {\n  --ekdp-bg: var(--color-bg, #ffffff);\n  --ekdp-bg-secondary: var(--color-bg-secondary, var(--panel, #f5f5f5));\n  --ekdp-surface: var(--color-surface, #ffffff);\n  --ekdp-text: var(--color-text, rgba(0, 0, 0, 0.9));\n  --ekdp-text-secondary: var(--color-text-secondary, #626262);\n  --ekdp-text-muted: var(--color-text-muted, #686868);\n  --ekdp-line: var(--color-line, rgba(0, 0, 0, 0.12));\n  --ekdp-border: var(--color-border, var(--color-line, rgba(0, 0, 0, 0.16)));\n  --ekdp-hover: var(--color-hover, rgba(0, 0, 0, 0.05));\n  --ekdp-accent: var(--color-accent, var(--blue, #1783ff));\n  --ekdp-success: var(--color-success, #27865a);\n  --ekdp-warning: var(--color-warning, #b4761f);\n  --ekdp-danger: var(--color-danger, #c64b52);\n  --ekdp-radius-sm: var(--radius-sm, 6px);\n  --ekdp-radius-md: var(--radius-md, 8px);\n  --ekdp-radius-lg: var(--radius-lg, 12px);\n  --ekdp-font-ui: var(--font-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "PingFang SC", sans-serif);\n  --ekdp-font-mono: var(--font-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace);\n  --ekdp-text-xs: var(--text-xs, 11.5px);\n  --ekdp-text-sm: var(--text-sm, 12.5px);\n  --ekdp-text-md: var(--text-md, 14px);\n  --ekdp-space-1: var(--space-1, 4px);\n  --ekdp-space-2: var(--space-2, 8px);\n  --ekdp-space-3: var(--space-3, 12px);\n  color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: var(--ekdp-text-sm); line-height: 1.5;\n  display: flex; flex-direction: column; gap: var(--ekdp-space-3); box-sizing: border-box; width: 100%;\n  outline: none;\n}\n.ekdp-mc-root:is([data-ekdp-scheme="dark"], [data-color-scheme="dark"]),\n:is(html[data-color-scheme="dark"], [data-color-scheme="dark"], [data-ekdp-scheme="dark"]) .ekdp-mc-root {\n  --ekdp-bg: var(--color-bg, #121212);\n  --ekdp-bg-secondary: var(--color-bg-secondary, var(--panel2, #1a1a1a));\n  --ekdp-surface: var(--color-surface, var(--panel, #1b1b1b));\n  --ekdp-text: var(--color-text, rgba(255, 255, 255, 0.9));\n  --ekdp-text-secondary: var(--color-text-secondary, #b4b4b4);\n  --ekdp-text-muted: var(--color-text-muted, #8f8f8f);\n  --ekdp-line: var(--color-line, rgba(255, 255, 255, 0.12));\n  --ekdp-border: var(--color-border, var(--color-line, rgba(255, 255, 255, 0.16)));\n  --ekdp-hover: var(--color-hover, rgba(255, 255, 255, 0.06));\n  --ekdp-accent: var(--color-accent, var(--blue, #4da3ff));\n  --ekdp-success: var(--color-success, #67ca8c);\n  --ekdp-warning: var(--color-warning, #e3b654);\n  --ekdp-danger: var(--color-danger, #ff8a8c);\n}\n.ekdp-mc-root *, .ekdp-mc-root *::before, .ekdp-mc-root *::after { box-sizing: border-box; }\n.ekdp-mc-root .ekdp-p-btn {\n  display: inline-flex; align-items: center; justify-content: center; gap: 5px;\n  min-height: 28px; padding: 0 10px; border-radius: var(--ekdp-radius-sm, 6px);\n  border: 1px solid var(--ekdp-border); background: var(--ekdp-surface); color: var(--ekdp-text);\n  font-family: var(--ekdp-font-ui); font-size: var(--ekdp-text-xs); font-weight: 500; line-height: 1;\n  white-space: nowrap; flex-shrink: 0; cursor: pointer;\n  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease, opacity 0.12s ease;\n}\n.ekdp-mc-root .ekdp-p-btn:hover:not(:disabled) {\n  background: var(--ekdp-hover);\n  border-color: color-mix(in srgb, var(--ekdp-text) 22%, transparent);\n}\n.ekdp-mc-root .ekdp-p-btn.ekdp-p-btn-primary { border-color: transparent; background: var(--ekdp-accent); color: #ffffff; }\n.ekdp-mc-root .ekdp-p-btn.ekdp-p-btn-primary:hover:not(:disabled) { border-color: transparent; background: color-mix(in srgb, var(--ekdp-accent) 88%, #000000); color: #ffffff; }\n.ekdp-mc-root .ekdp-p-btn.ekdp-p-btn-ghost { border-color: transparent; background: transparent; color: var(--ekdp-text-secondary); }\n.ekdp-mc-root .ekdp-p-btn.ekdp-p-btn-ghost:hover:not(:disabled) { border-color: transparent; background: var(--ekdp-hover); color: var(--ekdp-text); }\n.ekdp-mc-root.is-focused { box-shadow: 0 0 0 2px var(--ekdp-accent); border-radius: var(--ekdp-radius-lg); }\n.ekdp-mc-header { display: flex; align-items: flex-start; gap: var(--ekdp-space-3); }\n.ekdp-mc-header-actions { display: flex; align-items: center; gap: var(--ekdp-space-2); flex-shrink: 0; }\n.ekdp-mc-heading { gap: 3px; min-width: 0; flex: 1 1 220px; }\n.ekdp-mc-title-row { gap: var(--ekdp-space-2); }\n.ekdp-mc-title { margin: 0; font-size: var(--ekdp-text-md); font-weight: 600; color: var(--ekdp-text); }\n.ekdp-mc-subtitle { margin: 0; font-size: var(--ekdp-text-xs); color: var(--ekdp-text-secondary); }\n.ekdp-mc-toolbar { gap: var(--ekdp-space-2); }\n.ekdp-mc-search-wrap { flex: 1 1 200px; min-width: 160px; }\n.ekdp-mc-filter-wrap { flex: 0 1 180px; min-width: 136px; }\n.ekdp-mc-toolbar-actions { gap: var(--ekdp-space-2); flex-shrink: 0; }\n.ekdp-mc-banner { gap: var(--ekdp-space-2); border: 1px solid var(--ekdp-border); font-size: var(--ekdp-text-xs); }\n.ekdp-mc-banner--dirty { border-color: var(--ekdp-warning); }\n.ekdp-mc-banner--error { border-color: var(--ekdp-danger); }\n.ekdp-mc-banner--success { border-color: var(--ekdp-success); }\n.ekdp-mc-banner-copy { gap: var(--ekdp-space-2); min-width: 0; flex: 1 1 200px; }\n.ekdp-mc-banner-actions { gap: var(--ekdp-space-2); flex-shrink: 0; }\n.ekdp-mc-groups { gap: var(--ekdp-space-3); }\n.ekdp-mc-group.ekdp-p-card { overflow: hidden; padding: 0; }\n.ekdp-mc-group-head {\n  gap: var(--ekdp-space-2); padding: 9px 12px; background: var(--ekdp-bg-secondary);\n  border-bottom: 1px solid var(--ekdp-line);\n}\n.ekdp-mc-group-title { gap: var(--ekdp-space-2); min-width: 0; }\n.ekdp-mc-provider-name {\n  font-family: var(--ekdp-font-mono); font-size: var(--ekdp-text-sm); font-weight: 600; color: var(--ekdp-text);\n  word-break: break-all;\n}\n.ekdp-mc-group-meta { gap: 6px; }\n.ekdp-mc-item { border-top: 1px solid var(--ekdp-line); }\n.ekdp-mc-item:first-child { border-top: 0; }\n.ekdp-mc-item.is-expanded > .ekdp-mc-item-row { background: var(--ekdp-bg-secondary); }\n.ekdp-mc-item-row {\n  width: 100%; gap: var(--ekdp-space-2); padding: 10px 12px; border: 0; background: transparent; color: inherit;\n  font: inherit; text-align: left; cursor: pointer; transition: background-color 0.12s ease;\n}\n.ekdp-mc-item-row:hover { background: var(--ekdp-hover); }\n.ekdp-mc-item-row:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: -2px; }\n.ekdp-mc-item-main { gap: 2px; min-width: 0; flex: 1 1 180px; }\n.ekdp-mc-item-name-line { gap: 6px; min-width: 0; }\n.ekdp-mc-item-name { font-weight: 600; color: var(--ekdp-text); word-break: break-word; }\n.ekdp-mc-item-id {\n  font-family: var(--ekdp-font-mono); font-size: var(--ekdp-text-xs); color: var(--ekdp-text-muted);\n  word-break: break-all;\n}\n.ekdp-mc-dirty-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--ekdp-warning); flex-shrink: 0; }\n.ekdp-mc-item-summary { gap: 6px; justify-content: flex-end; flex-shrink: 0; max-width: 55%; }\n.ekdp-mc-tag { line-height: 1.35; border: 1px solid var(--ekdp-line); font-variant-numeric: tabular-nums; white-space: nowrap; }\n.ekdp-mc-tag--accent { border-color: color-mix(in srgb, var(--ekdp-accent) 35%, transparent); }\n.ekdp-mc-chevron {\n  display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px;\n  color: var(--ekdp-text-muted); transition: transform 0.14s ease; flex-shrink: 0;\n}\n.ekdp-mc-item.is-expanded .ekdp-mc-chevron { transform: rotate(180deg); }\n.ekdp-mc-editor { padding: 12px 14px 14px; border-top: 1px dashed var(--ekdp-line); background: var(--ekdp-bg); gap: 12px; }\n.ekdp-mc-quick-card { gap: var(--ekdp-space-3); }\n.ekdp-mc-quick-copy { gap: 2px; min-width: 0; flex: 1 1 200px; }\n.ekdp-mc-quick-title { font-weight: 600; font-size: var(--ekdp-text-sm); color: var(--ekdp-text); }\n.ekdp-mc-quick-meta { font-size: var(--ekdp-text-xs); color: var(--ekdp-text-secondary); }\n\n/* Provider table and shared editor */\n.pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"]) :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n:is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"]) :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n  grid-template-columns: minmax(0, 1.32fr) minmax(0, .66fr) minmax(0, .96fr) 26px 120px;\n  row-gap: 8px;\n  align-items: center;\n}\n.pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"])[data-ekdp-mc-selecting="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n:is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"])[data-ekdp-mc-selecting="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n  grid-template-columns: 22px minmax(0, 1.32fr) minmax(0, .66fr) minmax(0, .96fr) 26px 120px;\n}\n.pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"])[data-ekdp-mc-cols="3"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n:is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"])[data-ekdp-mc-cols="3"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n  grid-template-columns: minmax(0, 1.45fr) minmax(0, .82fr) 26px 120px;\n}\n.pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"])[data-ekdp-mc-cols="3"][data-ekdp-mc-selecting="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n:is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"])[data-ekdp-mc-cols="3"][data-ekdp-mc-selecting="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n  grid-template-columns: 22px minmax(0, 1.45fr) minmax(0, .82fr) 26px 120px;\n}\n@media (max-width: 720px) {\n  .pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"]) :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n  :is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"]) :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n    grid-template-columns: minmax(0, 1.15fr) minmax(0, .6fr) minmax(0, .85fr) 26px 104px;\n  }\n  .pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"])[data-ekdp-mc-selecting="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n  :is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"])[data-ekdp-mc-selecting="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n    grid-template-columns: 22px minmax(0, 1.15fr) minmax(0, .6fr) minmax(0, .85fr) 26px 104px;\n  }\n}\n@media (max-width: 600px) {\n  .pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"]) :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n  :is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"]) :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n    grid-template-columns: minmax(0, 1fr) auto;\n  }\n  .ekdp-mc-head-col, .ekdp-mc-head-sel { display: none !important; }\n}\n[data-ekdp-mc-mount][hidden], [data-ekdp-mc-mount] [hidden] { display: none !important; }\n.ekdp-mc-table-toolbar, .ekdp-mc-drawer, .ekdp-mc-row-btn, .ekdp-mc-row-readonly, .ekdp-mc-head-col, .ekdp-mc-sel, .ekdp-mc-dialog-enhance {\n  --mc-text: var(--color-text, var(--ekdp-text, rgba(0, 0, 0, 0.9)));\n  --mc-muted: var(--color-text-muted, var(--ekdp-text-muted, #666666));\n  --mc-surface: var(--color-surface, var(--ekdp-surface, #f8f9fa));\n  --mc-bg: var(--color-bg, var(--ekdp-bg, #ffffff));\n  --mc-border: var(--color-border, var(--color-line, rgba(0, 0, 0, 0.16)));\n  --mc-border-soft: var(--color-line, rgba(0, 0, 0, 0.1));\n  --mc-hover: var(--color-hover, rgba(0, 0, 0, 0.05));\n  --mc-accent: var(--color-accent, var(--ekdp-accent, #1783ff));\n  --mc-accent-text: var(--color-accent, #1783ff);\n  --mc-accent-soft: color-mix(in srgb, var(--mc-accent) 13%, transparent);\n  --mc-success: var(--color-success, #0e7a38);\n  --mc-warning: var(--color-warning, #b4761f);\n  --mc-warning-bg: color-mix(in srgb, var(--mc-warning) 11%, transparent);\n  --mc-danger: var(--color-danger, #c64b52);\n  --mc-font: var(--font-ui, var(--ekdp-font-ui, system-ui, -apple-system, sans-serif));\n  --mc-mono: var(--font-mono, var(--ekdp-font-mono, ui-monospace, Menlo, monospace));\n  box-sizing: border-box;\n  font-family: var(--mc-font);\n}\n:is(html[data-color-scheme="dark"], [data-color-scheme="dark"], [data-ekdp-scheme="dark"]) :is(.ekdp-mc-table-toolbar, .ekdp-mc-drawer, .ekdp-mc-row-btn, .ekdp-mc-row-readonly, .ekdp-mc-head-col, .ekdp-mc-sel, .ekdp-mc-dialog-enhance),\n:is(.ekdp-mc-table-toolbar, .ekdp-mc-drawer, .ekdp-mc-row-btn, .ekdp-mc-row-readonly, .ekdp-mc-head-col, .ekdp-mc-sel, .ekdp-mc-dialog-enhance):is([data-ekdp-scheme="dark"], [data-color-scheme="dark"]) {\n  --mc-text: var(--color-text, var(--ekdp-text, rgba(255, 255, 255, 0.9)));\n  --mc-muted: var(--color-text-muted, var(--ekdp-text-muted, #9a9a9a));\n  --mc-surface: var(--color-surface, var(--ekdp-surface, #1d1f23));\n  --mc-bg: var(--color-bg, var(--ekdp-bg, #131518));\n  --mc-border: var(--color-border, var(--color-line, rgba(255, 255, 255, 0.16)));\n  --mc-border-soft: var(--color-line, rgba(255, 255, 255, 0.1));\n  --mc-hover: var(--color-hover, rgba(255, 255, 255, 0.07));\n  --mc-accent: var(--color-accent, #2e8eff);\n  --mc-accent-text: #6eb2ff;\n  --mc-accent-soft: color-mix(in srgb, var(--mc-accent) 18%, transparent);\n  --mc-success: var(--color-success, #67ca8c);\n  --mc-warning: var(--color-warning, #e3b654);\n  --mc-warning-bg: color-mix(in srgb, var(--mc-warning) 14%, transparent);\n  --mc-danger: var(--color-danger, #ff8a8c);\n}\n.ekdp-mc-drawer *, .ekdp-mc-drawer *::before, .ekdp-mc-drawer *::after { box-sizing: border-box; }\n.ekdp-mc-head-sel { display: inline-block; width: 22px; height: 1px; pointer-events: none; }\n.ekdp-mc-head-col {\n  display: inline-flex; align-items: center; justify-content: flex-start; min-width: 0;\n  font-size: 11.5px; font-weight: 500; color: var(--mc-muted); white-space: nowrap;\n  overflow: hidden; text-overflow: ellipsis; padding-left: 2px;\n}\n.ekdp-mc-table-toolbar {\n  display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap;\n  margin: 0 0 8px; color: var(--mc-text); -webkit-app-region: no-drag;\n}\n.ekdp-mc-tb-status { margin-right: auto; font-size: 12px; color: var(--mc-muted); min-width: 0; overflow-wrap: anywhere; }\n.ekdp-mc-tb-status[data-tone="ok"] { color: var(--mc-success); }\n.ekdp-mc-tb-status[data-tone="error"] { color: var(--mc-danger); }\n.ekdp-mc-sel { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 28px; cursor: pointer; flex: none; }\n.ekdp-mc-sel[data-empty="1"] { visibility: hidden; pointer-events: none; }\n.ekdp-mc-sel-input {\n  appearance: none; -webkit-appearance: none; width: 16px; height: 16px; margin: 0; padding: 0;\n  border: 1px solid var(--mc-border); border-radius: 5px; background: var(--mc-bg);\n  cursor: pointer; position: relative; flex: none; transition: border-color .12s ease, background .12s ease;\n}\n.ekdp-mc-sel-input:hover:not(:disabled) { border-color: var(--mc-accent); }\n.ekdp-mc-sel-input:checked { border-color: var(--mc-accent); background: var(--mc-accent); }\n.ekdp-mc-sel-input:checked::after {\n  content: ""; position: absolute; left: 4px; top: 1px; width: 5px; height: 9px;\n  border: solid #fff; border-width: 0 1.8px 1.8px 0; transform: rotate(42deg);\n}\n.ekdp-mc-sel-input:focus-visible { outline: 2px solid var(--mc-accent); outline-offset: 2px; }\n.ekdp-mc-tb-btn, .ekdp-mc-row-btn {\n  display: inline-flex; align-items: center; justify-content: center; gap: 4px; flex: none;\n  height: 28px; padding: 0 9px; border: 1px solid var(--mc-border); border-radius: 7px;\n  background: var(--mc-surface); color: var(--mc-text); font-family: var(--mc-font);\n  font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap; cursor: pointer;\n  -webkit-app-region: no-drag; transition: border-color .14s ease, background .14s ease, color .14s ease;\n}\n.ekdp-mc-tb-btn:hover:not(:disabled), .ekdp-mc-row-btn:hover:not(:disabled) {\n  border-color: color-mix(in srgb, var(--mc-accent) 65%, transparent);\n  background: var(--mc-accent-soft); color: var(--mc-accent-text);\n}\n.ekdp-mc-tb-btn[aria-expanded="true"], .ekdp-mc-row-btn[aria-expanded="true"] {\n  border-color: var(--mc-accent); background: var(--mc-accent-soft); color: var(--mc-accent-text);\n}\n.ekdp-mc-tb-btn:disabled, .ekdp-mc-row-btn:disabled { opacity: .48; cursor: not-allowed; }\n.ekdp-mc-tb-btn:focus-visible, .ekdp-mc-row-btn:focus-visible { outline: 2px solid var(--mc-accent); outline-offset: 2px; }\n.ekdp-mc-tb-btn--compact { height: 25px; padding: 0 8px; font-size: 11.5px; }\n.ekdp-mc-row-btn { height: 32px; width: 100%; min-width: 0; padding: 0 8px; overflow: hidden; }\n.ekdp-mc-row-btn-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ekdp-mc-row-dot { width: 6px; height: 6px; border-radius: 999px; background: var(--mc-accent); flex: none; }\n.ekdp-mc-row-caret { display: inline-flex; flex: none; transition: transform .16s ease; }\n.ekdp-mc-row-btn[aria-expanded="true"] .ekdp-mc-row-caret { transform: rotate(180deg); }\n.ekdp-mc-row-readonly {\n  display: inline-flex; align-items: center; justify-content: center; height: 32px; width: 100%;\n  min-width: 0; padding: 0 8px; border: 1px dashed var(--mc-border-soft); border-radius: 7px;\n  background: transparent; color: var(--mc-muted); font-size: 11.5px; white-space: nowrap;\n  overflow: hidden; text-overflow: ellipsis; user-select: none;\n}\n.ekdp-mc-drawer {\n  grid-column: 1 / -1; display: flex; flex-direction: column; gap: 12px;\n  margin: 2px 0 6px; padding: 13px 14px; border: 1px solid var(--mc-border); border-radius: 10px;\n  background: var(--mc-surface); color: var(--mc-text); font-size: 12.5px; line-height: 1.5;\n  cursor: default; -webkit-app-region: no-drag; min-width: 0;\n}\n.ekdp-mc-drawer[data-ekdp-mc-batch="1"] {\n  margin: 0 0 10px; max-height: min(38vh, 360px); overflow-y: auto;\n  scroll-padding-block: 10px; scrollbar-gutter: stable;\n}\n.ekdp-mc-drawer[data-ekdp-mc-batch="1"] > * { flex-shrink: 0; }\n.ekdp-mc-d-head {\n  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;\n  padding-bottom: 9px; border-bottom: 1px solid var(--mc-border-soft);\n}\n.ekdp-mc-d-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }\n.ekdp-mc-d-name { font-size: 12.5px; font-weight: 600; color: var(--mc-text); }\n.ekdp-mc-d-id { font-family: var(--mc-mono); font-size: 11.5px; color: var(--mc-muted); overflow-wrap: anywhere; }\n.ekdp-mc-d-suggest { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }\n.ekdp-mc-d-body { display: flex; flex-direction: column; gap: 12px; min-width: 0; }\n.ekdp-mc-d-top { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr); gap: 12px 18px; align-items: start; }\n@media (max-width: 620px) { .ekdp-mc-d-top { grid-template-columns: 1fr; } }\n.ekdp-mc-d-sec { display: flex; flex-direction: column; gap: 6px; min-width: 0; }\n.ekdp-mc-d-label { font-size: 11.5px; font-weight: 600; color: var(--mc-muted); }\n.ekdp-mc-d-pills { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }\n.ekdp-mc-d-pill {\n  display: inline-flex; align-items: center; gap: 6px; height: 27px; padding: 0 10px;\n  border: 1px solid var(--mc-border); border-radius: 7px; background: var(--mc-bg);\n  color: var(--mc-text); font: inherit; font-size: 12px; font-weight: 500; line-height: 1;\n  white-space: nowrap; flex-shrink: 0; cursor: pointer;\n  transition: border-color .12s ease, background .12s ease, color .12s ease;\n}\n.ekdp-mc-d-pill:hover:not(:disabled) { border-color: color-mix(in srgb, var(--mc-accent) 55%, transparent); background: var(--mc-hover); }\n.ekdp-mc-d-pill[aria-pressed="true"] {\n  border-color: var(--mc-accent); background: var(--mc-accent-soft); color: var(--mc-accent-text); font-weight: 600;\n}\n.ekdp-mc-d-pill[data-kind="mode"][data-mode="none"][aria-pressed="true"] {\n  border-color: var(--mc-border); background: var(--mc-hover); color: var(--mc-text);\n}\n.ekdp-mc-d-pill:disabled { opacity: .45; cursor: not-allowed; }\n.ekdp-mc-d-pill:focus-visible { outline: 2px solid var(--mc-accent); outline-offset: 2px; }\n.ekdp-mc-d-dot { width: 6px; height: 6px; border-radius: 50%; background: color-mix(in srgb, currentColor 32%, transparent); }\n.ekdp-mc-d-pill[aria-pressed="true"] .ekdp-mc-d-dot { background: currentColor; }\n.ekdp-mc-d-div { width: 1px; height: 16px; margin: 0 2px; background: var(--mc-border-soft); }\n.ekdp-mc-d-limits { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }\n@media (max-width: 560px) { .ekdp-mc-d-limits { grid-template-columns: 1fr; } }\n.ekdp-mc-d-input {\n  width: 100%; min-width: 0; height: 30px; padding: 0 10px; border: 1px solid var(--mc-border);\n  border-radius: 7px; background: var(--mc-bg); color: var(--mc-text); font: inherit;\n  font-size: 12.5px; font-variant-numeric: tabular-nums; outline: none;\n  transition: border-color .12s ease, box-shadow .12s ease;\n}\n.ekdp-mc-d-input:focus { border-color: var(--mc-accent); box-shadow: 0 0 0 2px var(--mc-accent-soft); }\n.ekdp-mc-d-input[aria-invalid="true"] { border-color: var(--mc-danger); }\n.ekdp-mc-d-input:disabled { opacity: .5; cursor: not-allowed; }\n.ekdp-mc-d-presets { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }\n.ekdp-mc-d-preset {\n  height: 22px; padding: 0 8px; border: 1px solid var(--mc-border); border-radius: 999px;\n  background: transparent; color: var(--mc-muted); font: inherit; font-size: 11px; font-weight: 500;\n  font-variant-numeric: tabular-nums; white-space: nowrap; flex-shrink: 0; cursor: pointer;\n  transition: border-color .12s ease, background .12s ease, color .12s ease;\n}\n.ekdp-mc-d-preset:hover:not(:disabled) { border-color: var(--mc-accent); color: var(--mc-text); }\n.ekdp-mc-d-preset[aria-pressed="true"] {\n  border-color: var(--mc-accent); background: var(--mc-accent-soft); color: var(--mc-accent-text); font-weight: 600;\n}\n.ekdp-mc-d-preset:disabled { opacity: .45; cursor: not-allowed; }\n.ekdp-mc-d-meta { font-size: 11.5px; line-height: 1.4; margin: 0; color: var(--mc-muted); }\n.ekdp-mc-d-issue { font-size: 11.5px; line-height: 1.4; margin: 0; color: var(--mc-danger); }\n.ekdp-mc-d-notice {\n  padding: 8px 10px; border-radius: 7px; border: 1px solid var(--mc-border);\n  background: var(--mc-bg); color: var(--mc-muted); font-size: 12px; margin: 0;\n}\n.ekdp-mc-d-notice--warn {\n  border-color: color-mix(in srgb, var(--mc-warning) 50%, transparent);\n  background: var(--mc-warning-bg); color: var(--mc-text);\n}\n.ekdp-mc-d-foot {\n  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;\n  padding-top: 9px; border-top: 1px solid var(--mc-border-soft);\n}\n.ekdp-mc-d-status { margin-right: auto; font-size: 12px; color: var(--mc-muted); overflow-wrap: anywhere; }\n.ekdp-mc-d-status[data-tone="ok"] { color: var(--mc-success); }\n.ekdp-mc-d-status[data-tone="error"] { color: var(--mc-danger); }\n.ekdp-mc-d-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }\n.ekdp-mc-d-primary {\n  display: inline-flex; align-items: center; justify-content: center; gap: 4px;\n  height: 28px; padding: 0 13px; border: 0; border-radius: 7px; background: var(--mc-accent);\n  color: #fff; font-family: var(--mc-font); font-size: 12.5px; font-weight: 500;\n  white-space: nowrap; flex-shrink: 0; cursor: pointer;\n}\n.ekdp-mc-d-primary:hover:not(:disabled) { filter: brightness(0.95); }\n.ekdp-mc-d-primary:disabled { opacity: .48; cursor: not-allowed; }\n.ekdp-mc-d-quiet {\n  display: inline-flex; align-items: center; justify-content: center; gap: 4px;\n  height: 28px; padding: 0 11px; border: 1px solid var(--mc-border); border-radius: 7px;\n  background: transparent; color: var(--mc-text); font-family: var(--mc-font);\n  font-size: 12.5px; white-space: nowrap; flex-shrink: 0; cursor: pointer;\n}\n.ekdp-mc-d-quiet:hover:not(:disabled) { background: var(--mc-hover); }\n.ekdp-mc-d-quiet:disabled { opacity: .48; cursor: not-allowed; }\n@media (prefers-reduced-motion: reduce) {\n  .ekdp-mc-tb-btn, .ekdp-mc-row-btn, .ekdp-mc-row-caret, .ekdp-mc-d-pill, .ekdp-mc-d-input, .ekdp-mc-d-preset, .ekdp-mc-sel-input { transition: none; }\n}\n\n.ekdp-mc-root [hidden] { display: none !important; }\n.ekdp-mc-header { flex-wrap: wrap; justify-content: space-between; }\n.ekdp-mc-header-actions, .ekdp-mc-toolbar, .ekdp-mc-quick-card { display: flex; flex-wrap: wrap; align-items: center; }\n.ekdp-mc-header-actions { flex-shrink: 1; }\n.ekdp-mc-toolbar input, .ekdp-mc-toolbar select {\n  min-width: 0; min-height: 29px; padding: 3px 8px; border: 1px solid var(--ekdp-border);\n  border-radius: var(--ekdp-radius-sm); background: var(--ekdp-surface); color: var(--ekdp-text); font: inherit;\n}\n.ekdp-mc-toolbar input { flex: 1 1 170px; }\n.ekdp-mc-toolbar select { flex: 0 1 165px; max-width: 100%; }\n.ekdp-mc-root :is(.ekdp-p-btn, .ekdp-mc-toolbar input, .ekdp-mc-toolbar select):focus-visible {\n  outline: 2px solid var(--ekdp-accent); outline-offset: 2px;\n}\n.ekdp-mc-groups { display: grid; }\n.ekdp-mc-group { border: 1px solid var(--ekdp-line); border-radius: var(--ekdp-radius-md); }\n.ekdp-mc-group-head { margin: 0; }\n.ekdp-mc-item-row { display: flex; align-items: center; justify-content: space-between; }\n.ekdp-mc-item-main { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }\n.ekdp-mc-item-summary { color: var(--ekdp-text-secondary); font-variant-numeric: tabular-nums; text-align: right; }\n.ekdp-mc-quick-meta { margin: 0; }\n.ekdp-mc-subtitle[data-tone="error"] { color: var(--ekdp-danger); }\n.ekdp-mc-editor-form { display: grid; gap: 12px; min-width: 0; }\n.ekdp-mc-change-preview { padding: 7px 0; border-block: 1px solid var(--mc-border-soft); }\n.ekdp-mc-catalog-preview { flex: 1 1 100%; }\n.ekdp-mc-catalog-changes { margin: 0; padding-inline-start: 20px; color: var(--mc-text); overflow-wrap: anywhere; }\n.ekdp-mc-d-status { margin: 0 auto 0 0; }\n.ekdp-mc-d-input, .ekdp-mc-change-preview { font-variant-numeric: tabular-nums; }\n.ekdp-mc-tb-btn--primary {\n  border-color: color-mix(in srgb, var(--mc-accent) 48%, var(--mc-border));\n  background: var(--mc-accent-soft); color: var(--mc-accent-text); font-weight: 600;\n}\n.ekdp-mc-tb-btn--primary:hover:not(:disabled) {\n  border-color: var(--mc-accent);\n  background: color-mix(in srgb, var(--mc-accent) 18%, var(--mc-bg));\n}\n.ekdp-mc-catalog-age {\n  font-size: 11px; color: var(--mc-muted); white-space: nowrap; font-variant-numeric: tabular-nums;\n}\n.ekdp-mc-row-readonly[data-ekdp-mc-pending="1"] {\n  color: var(--mc-accent-text); font-weight: 600;\n}\n.ekdp-mc-source-badge {\n  display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 999px;\n  font-size: 10.5px; font-weight: 600; line-height: 1; white-space: nowrap; flex-shrink: 0;\n  border: 1px solid var(--mc-border); background: var(--mc-bg); color: var(--mc-muted);\n}\n.ekdp-mc-source-badge[data-level="L1_upstream"],\n.ekdp-mc-source-badge[data-level="L2_official_exact"] {\n  border-color: color-mix(in srgb, var(--mc-success) 42%, transparent);\n  background: color-mix(in srgb, var(--mc-success) 12%, transparent);\n  color: var(--mc-success);\n}\n.ekdp-mc-source-badge[data-level="L3_name_match"] {\n  border-color: color-mix(in srgb, var(--mc-accent) 42%, transparent);\n  background: var(--mc-accent-soft);\n  color: var(--mc-accent-text);\n}\n.ekdp-mc-source-badge[data-level="L4_family_heuristic"] {\n  border-color: color-mix(in srgb, var(--mc-warning) 48%, transparent);\n  background: var(--mc-warning-bg);\n  color: var(--mc-text);\n}\n.ekdp-mc-discover-drawer { flex: 1 1 100%; }\n.ekdp-mc-discover-sec { display: flex; flex-direction: column; gap: 8px; min-width: 0; }\n.ekdp-mc-discover-sec + .ekdp-mc-discover-sec {\n  padding-top: 10px; border-top: 1px solid var(--mc-border-soft);\n}\n.ekdp-mc-discover-sec-head {\n  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;\n}\n.ekdp-mc-discover-filter { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n.ekdp-mc-discover-search { flex: 1 1 180px; }\n.ekdp-mc-discover-list {\n  display: flex; flex-direction: column; gap: 4px; max-height: 240px; overflow-y: auto;\n  padding: 6px; border: 1px solid var(--mc-border-soft); border-radius: 8px; background: var(--mc-bg);\n}\n.ekdp-mc-discover-item {\n  display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px; border-radius: 6px;\n  cursor: pointer; transition: background .12s ease;\n}\n.ekdp-mc-discover-item:hover { background: var(--mc-hover); }\n.ekdp-mc-discover-item input[type="checkbox"] { margin-top: 3px; flex-shrink: 0; accent-color: var(--mc-accent); }\n.ekdp-mc-discover-item-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }\n.ekdp-mc-discover-item-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }\n.ekdp-mc-discover-item-id { font-family: var(--mc-mono); font-size: 12px; font-weight: 600; color: var(--mc-text); overflow-wrap: anywhere; }\n.ekdp-mc-discover-item-name { font-size: 11.5px; color: var(--mc-muted); }\n.ekdp-mc-discover-diff-item { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 3px 0; }\n.ekdp-mc-inline-suggest {\n  grid-column: 1 / -1; display: flex; flex-direction: column; gap: 7px;\n  margin: 2px 0 6px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--mc-accent) 34%, var(--mc-border));\n  border-radius: 9px; background: var(--mc-surface); color: var(--mc-text); font-size: 12px;\n  min-width: 0; cursor: default; -webkit-app-region: no-drag;\n}\n.ekdp-mc-inline-candidates { display: flex; flex-wrap: wrap; gap: 5px; }\n.ekdp-mc-inline-chip {\n  height: 22px; padding: 0 8px; border: 1px solid var(--mc-border); border-radius: 999px;\n  background: var(--mc-bg); color: var(--mc-muted); font: inherit; font-size: 11px; cursor: pointer;\n}\n.ekdp-mc-inline-chip.is-active {\n  border-color: var(--mc-accent); background: var(--mc-accent-soft); color: var(--mc-accent-text); font-weight: 600;\n}\n.ekdp-mc-inline-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }\n.ekdp-mc-inline-title-wrap { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n.ekdp-mc-inline-title { font-weight: 600; color: var(--mc-text); font-size: 12px; }\n.ekdp-mc-inline-summary { margin: 0; font-size: 11.5px; color: var(--mc-muted); font-variant-numeric: tabular-nums; }\n.ekdp-mc-inline-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }\n.ekdp-mc-inline-check {\n  display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--mc-muted);\n  cursor: pointer; user-select: none; margin-right: auto;\n}\n.ekdp-mc-inline-check input[type="checkbox"] { accent-color: var(--mc-accent); }\n@media (max-width: 500px) {\n  .ekdp-mc-item-row { align-items: flex-start; flex-direction: column; }\n  .ekdp-mc-item-main, .ekdp-mc-item-summary { flex: initial; max-width: 100%; text-align: left; }\n}\n\n.ekdp-mc-dialog-enhance {\n  display: flex; flex-direction: column; gap: 10px;\n  margin-top: 12px; padding: 0;\n  color: var(--mc-text);\n  font-family: var(--mc-font); font-size: 12.5px;\n  box-sizing: border-box; width: 100%;\n}\n.ekdp-mc-dialog-enhance *, .ekdp-mc-dialog-enhance *::before, .ekdp-mc-dialog-enhance *::after { box-sizing: border-box; }\n.ekdp-mc-de-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }\n.ekdp-mc-de-title { font-weight: 600; font-size: 12.5px; color: var(--mc-text); }\n.ekdp-mc-de-row { display: flex; flex-direction: column; gap: 5px; }\n.ekdp-mc-de-label { font-size: 12px; color: var(--mc-muted); font-weight: 500; }\n.ekdp-mc-de-pills { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }\n\n.ekdp-mc-de-row:has(> .ekdp-mc-de-switch), .ekdp-mc-de-row:has(> .ekdp-mc-de-modes) {\n  flex-direction: row; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;\n}\n.ekdp-mc-de-row:has(> .ekdp-mc-de-switch) {\n  min-height: 40px; padding: 0 12px; background: var(--mc-hover); border-radius: var(--radius-md, 8px);\n}\n.ekdp-mc-de-row > .ekdp-mc-de-label { font-size: var(--text-sm, 13px); color: var(--mc-text); font-weight: 400; }\n.ekdp-mc-de-modes {\n  gap: 0; padding: 2px; border: 1px solid var(--mc-border); border-radius: var(--radius-md, 8px);\n  background: var(--mc-bg); max-width: 100%;\n}\n.ekdp-mc-de-pill, .ekdp-mc-de-chip {\n  border: 0; color: var(--mc-text); font: 500 var(--text-sm, 13px)/1 var(--mc-font); cursor: pointer;\n}\n.ekdp-mc-de-pill { padding: 5px 12px; background: transparent; border-radius: var(--radius-sm, 6px); }\n.ekdp-mc-de-pill[aria-pressed="true"] { background: var(--color-surface-raised, var(--ekdp-active)); }\n.ekdp-mc-de-chip { min-height: 28px; padding: 0 10px; border-radius: var(--radius-md, 8px); background: var(--mc-hover); }\n.ekdp-mc-de-chip:hover:not(:disabled), .ekdp-mc-de-pill[aria-pressed="false"]:hover:not(:disabled) { background: var(--ekdp-active); }\n.ekdp-mc-de-chip:disabled, .ekdp-mc-de-pill:disabled, .ekdp-mc-de-switch:disabled { opacity: .5; cursor: not-allowed; }\n.ekdp-mc-de-tokens { flex: 1 1 100%; }\n.ekdp-mc-de-chip--token { padding: 0 8px; font-family: var(--mc-mono); font-size: 12px; }\n.ekdp-mc-de-switch {\n  position: relative; flex: none; width: 32px; height: 18px; padding: 0; border-radius: 999px; border: 0;\n  background: color-mix(in srgb, var(--mc-text) 17%, transparent); cursor: pointer; font-size: 0;\n}\n.ekdp-mc-de-switch::after {\n  content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: white;\n}\n.ekdp-mc-de-switch[aria-checked="true"] { background: var(--mc-accent); }\n.ekdp-mc-de-switch[aria-checked="true"]::after { transform: translateX(14px); }\n.ekdp-mc-dialog-enhance button:focus-visible { outline: 2px solid var(--mc-accent); outline-offset: 2px; }\n@media (forced-colors: active) {\n  .ekdp-mc-de-switch { border: 1px solid ButtonText; }\n  .ekdp-mc-de-switch::after { background: ButtonText; top: 1px; left: 1px; }\n}\n.ekdp-mc-de-actions .ekdp-mc-d-primary { height: 32px; padding: 0 10px; border-radius: var(--radius-button, 10px); font-size: var(--text-md, 14px); }\n.ekdp-mc-de-grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; }\n.ekdp-mc-de-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }\n.ekdp-mc-de-input {\n  width: 100%; min-width: 0; height: 32px; padding: 0 10px;\n  border-radius: var(--radius-sm, 6px); border: 1px solid var(--color-line-strong, var(--mc-border));\n  background: var(--color-surface-overlay, var(--mc-hover)); color: var(--mc-text); font: inherit;\n}\n.ekdp-mc-de-input:disabled { opacity: .65; }\n.ekdp-mc-de-input:focus-visible { outline: 2px solid var(--mc-accent); outline-offset: 1px; }\n.ekdp-mc-de-status { margin: 0; font-size: 12px; color: var(--mc-muted); overflow-wrap: anywhere; }\n.ekdp-mc-de-status:empty { display: none; }\n.ekdp-mc-de-status[data-tone="ok"] { color: var(--mc-success); }\n.ekdp-mc-de-status[data-tone="error"] { color: var(--mc-danger); }\n.ekdp-mc-de-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }\n.ekdp-mc-de-hint { font-size: 11.5px; color: var(--mc-muted); }\n';
 
 // plugins/model-config-src/src/styles/styles.js
 var STYLE_ATTR = "data-ekdp-mc-styles";
@@ -987,10 +997,23 @@ function button(doc, className, label, action, click) {
   if (click) node.addEventListener("click", click);
   return node;
 }
-function createEditorForm({ doc, core, store, model, keys, batch = false, valid, onSave, onChange = () => {
+function readExpectedRevision(model) {
+  return typeof model?.revision === "string" && model.revision.trim() ? model.revision.trim() : void 0;
+}
+function createEditorForm({ doc, core, store, model, keys, batch = false, stageOnly = false, valid, onSave, onChange = () => {
 }, onClose }) {
   let base = model;
   let draft = createDraftFromModel(base);
+  if (batch) {
+    draft.offEffortText = "";
+    draft.offEffortTouched = false;
+  }
+  const initialRevisions = /* @__PURE__ */ new Map();
+  for (const key of keys) {
+    const item = !batch && key === model?.qualifiedKey ? model : store?.snapshot?.byKey?.get?.(key);
+    const rev = readExpectedRevision(item);
+    if (rev !== void 0) initialRevisions.set(key, rev);
+  }
   let patch;
   let revision = 0;
   let saving = false;
@@ -1000,6 +1023,9 @@ function createEditorForm({ doc, core, store, model, keys, batch = false, valid,
   let suggestionController;
   const composing = /* @__PURE__ */ new Set();
   const node = createNode(doc, "div", "ekdp-mc-editor-form");
+  const readonlyNotice = createNode(doc, "p", "ekdp-mc-d-meta ekdp-mc-readonly-reason");
+  readonlyNotice.setAttribute("role", "status");
+  node.append(readonlyNotice);
   const status = createNode(doc, "p", "ekdp-mc-d-status");
   status.setAttribute("role", "status");
   const preview = createNode(doc, "p", "ekdp-mc-d-meta ekdp-mc-change-preview");
@@ -1059,20 +1085,9 @@ function createEditorForm({ doc, core, store, model, keys, batch = false, valid,
   for (const mode of THINKING_MODES) {
     const control = pill(modes, mode.label, { kind: "mode", mode: mode.key }, () => draft.thinking === mode.key, () => {
       draft.thinking = mode.key;
-      if (mode.key !== "toggle") draft.adaptiveThinking = false;
     });
     control.title = mode.hint;
   }
-  pill(
-    modes,
-    "自适应思考",
-    { kind: "adaptive" },
-    () => draft.thinking === "toggle" && draft.adaptiveThinking,
-    () => {
-      draft.adaptiveThinking = !draft.adaptiveThinking;
-    },
-    () => draft.thinking === "toggle"
-  );
   const efforts = group("支持的思考强度");
   const effortControls = /* @__PURE__ */ new Set();
   function addEffortControls() {
@@ -1085,12 +1100,50 @@ function createEditorForm({ doc, core, store, model, keys, batch = false, valid,
       }, () => draft.thinking !== "none");
     }
   }
+  const defaultEffortInfo = createNode(doc, "p", "ekdp-mc-d-meta ekdp-mc-default-effort");
+  defaultEffortInfo.setAttribute("data-ekdp-mc-info", "default-effort");
+  const offEffortWrap = createNode(doc, "div", "ekdp-mc-d-off-effort");
+  const offEffortLabel = createNode(doc, "span", "ekdp-mc-d-label", "关闭思考时使用的档位");
+  const offEffortInput = createNode(doc, "input", "ekdp-mc-d-input");
+  offEffortInput.type = "text";
+  offEffortInput.placeholder = batch ? "留空保留各模型原有设置，如 none" : "非空自定义值，如 none";
+  offEffortInput.setAttribute("autocomplete", "off");
+  offEffortInput.setAttribute("spellcheck", "false");
+  offEffortInput.setAttribute("aria-label", "关闭思考时使用的档位");
+  offEffortInput.setAttribute("data-ekdp-mc-field", "off_effort");
+  offEffortInput.addEventListener("compositionstart", () => {
+    composing.add(offEffortInput);
+    revision += 1;
+    render();
+  });
+  offEffortInput.addEventListener("compositionend", () => {
+    composing.delete(offEffortInput);
+    change(() => {
+      draft.offEffortText = offEffortInput.value;
+      draft.offEffortTouched = true;
+    });
+    tryRebase();
+  });
+  offEffortInput.addEventListener("input", (event) => {
+    if (!event.isComposing && !composing.has(offEffortInput)) {
+      change(() => {
+        draft.offEffortText = offEffortInput.value;
+        draft.offEffortTouched = true;
+      });
+    }
+  });
+  const offEffortMeta = createNode(doc, "p", "ekdp-mc-d-meta");
+  const offEffortIssue = createNode(doc, "p", "ekdp-mc-d-issue");
+  offEffortIssue.setAttribute("role", "status");
+  offEffortWrap.append(offEffortLabel, offEffortInput, offEffortMeta, offEffortIssue);
   const thinkSec = createNode(doc, "div", "ekdp-mc-d-sec");
   thinkSec.append(
     createNode(doc, "span", "ekdp-mc-d-label", "思考模式"),
     modes,
     createNode(doc, "p", "ekdp-mc-d-meta", "控制模型是否在回答前思考，以及能选哪些思考强度。"),
-    efforts
+    efforts,
+    defaultEffortInfo,
+    offEffortWrap
   );
   const top = createNode(doc, "div", "ekdp-mc-d-top");
   top.append(capSec, thinkSec);
@@ -1166,7 +1219,7 @@ function createEditorForm({ doc, core, store, model, keys, batch = false, valid,
   });
   discard.hidden = true;
   const close = onClose && button(doc, "ekdp-mc-d-quiet", "收起", "close", () => onClose(false));
-  const save = !readOnly() && button(doc, "ekdp-mc-d-primary", batch ? `保存到 ${keys.length} 个模型` : "保存", "save", () => void saveForm());
+  const save = !readOnly() && button(doc, "ekdp-mc-d-primary", stageOnly ? batch ? `暂存到 ${keys.length} 个模型` : "暂存" : batch ? `保存到 ${keys.length} 个模型` : "保存", "save", () => void saveForm());
   const suggest = !batch && !readOnly() && button(doc, "ekdp-mc-tb-btn", "填入目录建议", "suggest", () => void suggestForm());
   if (suggest) {
     const suggestionBar = createNode(doc, "div", "ekdp-mc-d-suggest");
@@ -1183,6 +1236,9 @@ function createEditorForm({ doc, core, store, model, keys, batch = false, valid,
   function render() {
     const next = project();
     const locked = store.isBusy(keys);
+    const reason = readOnly() ? base.readonlyReason || "当前模型为只读，无法直接写入配置。" : "";
+    readonlyNotice.hidden = !reason;
+    setTextIfChanged(readonlyNotice, reason);
     addEffortControls();
     for (const { control, selected, enabled } of controls) {
       const active = selected();
@@ -1190,6 +1246,25 @@ function createEditorForm({ doc, core, store, model, keys, batch = false, valid,
       control.classList.toggle("is-active", active);
       control.disabled = !editable() || !enabled();
     }
+    if (batch) {
+      defaultEffortInfo.hidden = true;
+    } else {
+      defaultEffortInfo.hidden = false;
+      setTextIfChanged(defaultEffortInfo, `当前官方默认档位：${base.defaultEffort || "未设置"}（只读，官方接口不支持直接修改）`);
+    }
+    const offValue = draft.offEffortText ?? "";
+    if (!composing.has(offEffortInput) && offEffortInput.value !== offValue) {
+      offEffortInput.value = offValue;
+    }
+    offEffortInput.readOnly = !editable();
+    const offError = next.errors.offEffort || "";
+    offEffortInput.setAttribute("aria-invalid", String(Boolean(offError)));
+    setTextIfChanged(offEffortIssue, offError);
+    offEffortIssue.hidden = !offError;
+    setTextIfChanged(
+      offEffortMeta,
+      batch ? "仅非空值会批量写入；留空省略并保留各模型原有设置，不可用于清空已有值。" : `当前值：${base.offEffort || "未设置"}。仅非空值可写，省略保留原值${base.offEffort ? "，不可清空已有值" : ""}。`
+    );
     custom.hidden = !base.customCaps.length;
     setTextIfChanged(custom, base.customCaps.length ? `保留自定义能力：${base.customCaps.join("、")}` : "");
     for (const { key, input, read, shortcuts, meta, issue } of fields) {
@@ -1231,6 +1306,14 @@ function createEditorForm({ doc, core, store, model, keys, batch = false, valid,
     pendingBase = null;
     base = model2;
     draft = createDraftFromModel(model2);
+    if (batch) {
+      draft.offEffortText = "";
+      draft.offEffortTouched = false;
+    } else {
+      initialRevisions.clear();
+      const rev = readExpectedRevision(model2);
+      if (rev !== void 0 && model2?.qualifiedKey) initialRevisions.set(model2.qualifiedKey, rev);
+    }
     revision += 1;
     patch = null;
     setTextIfChanged(source, "");
@@ -1239,7 +1322,14 @@ function createEditorForm({ doc, core, store, model, keys, batch = false, valid,
     onChange();
   }
   function capture() {
-    return { model: base, patch: project(), revision, draft };
+    return {
+      model: base,
+      patch: project(),
+      revision,
+      draft,
+      expectedRevision: readExpectedRevision(base),
+      expectedRevisions: new Map(initialRevisions)
+    };
   }
   function finish(saved, result) {
     if (!isCurrent()) return;
@@ -1261,10 +1351,10 @@ function createEditorForm({ doc, core, store, model, keys, batch = false, valid,
       saving = false;
       return;
     }
-    report("正在保存并核对…");
+    report(stageOnly ? "正在暂存…" : "正在保存并核对…");
     render();
     try {
-      const result = await onSave(saved.patch.edit);
+      const result = await onSave(saved.patch.edit, batch ? new Map(saved.expectedRevisions) : saved.expectedRevision);
       if (!isCurrent()) return;
       if (batch) onClose(true);
       else finish(saved, result);
@@ -1305,8 +1395,8 @@ function createEditorForm({ doc, core, store, model, keys, batch = false, valid,
         ...base,
         knownCaps: [...draft.caps],
         thinking: draft.thinking,
-        adaptiveThinking: draft.adaptiveThinking,
         supportEfforts: [...draft.efforts],
+        offEffort: String(draft.offEffortText ?? "").trim(),
         maxContextSize: parseTokenSize(draft.contextText).value ?? base.maxContextSize,
         maxOutputSize: requested.patch.effectiveOutput
       };
@@ -1475,7 +1565,7 @@ function mountOverview(ctx, container, store) {
       if (!dirty.has(view)) pendingList.append(view.pending);
       dirty.add(view);
       const changes = describeChanges(draft.model, draft.patch.edit);
-      if (draft.patch.hasError) changes.push(draft.patch.errors.context || draft.patch.errors.output);
+      if (draft.patch.hasError) changes.push(draft.patch.errors.context || draft.patch.errors.output || draft.patch.errors.offEffort);
       setTextIfChanged(view.pending, `${view.key}：${changes.join("；")}`);
     } else if (dirty.delete(view)) view.pending.remove();
     view.node.classList.toggle("is-dirty", dirty.has(view));
@@ -1485,10 +1575,14 @@ function mountOverview(ctx, container, store) {
       ...current,
       knownCaps: [...draft.draft.caps],
       thinking: draft.draft.thinking,
+      supportEfforts: draft.draft.thinking === "none" ? [] : [...draft.draft.efforts],
       maxContextSize: draft.patch.effectiveContext,
       maxOutputSize: draft.patch.effectiveOutput
     } : current;
-    setTextIfChanged(view.summary, summarizeModelCapabilities(preview, current.managed));
+    const summaryText = summarizeModelCapabilities(preview, current.managed || current.readonly);
+    setTextIfChanged(view.summary, current.readonly ? `只读 · ${summaryText}` : summaryText);
+    if (current.readonly && current.readonlyReason) view.trigger.title = current.readonlyReason;
+    else view.trigger.removeAttribute("title");
     if (!applyingSnapshot) updateActions();
   }
   function groupFor(provider) {
@@ -1542,7 +1636,6 @@ function mountOverview(ctx, container, store) {
     }
     activeKey = view.key;
     if (!view.editor) {
-      if (view.model.readonly) view.holder.append(createNode(doc, "p", "ekdp-mc-d-meta", view.model.readonlyReason));
       const valid = () => !disposed && rows.get(view.key) === view && store.snapshot.byKey.has(view.key);
       view.editor = createEditorForm({
         doc,
@@ -1552,8 +1645,10 @@ function mountOverview(ctx, container, store) {
         keys: [view.key],
         valid,
         onChange: () => projectRow(view),
-        onSave: async (edit) => {
-          const receipts = await store.save(view.model.provider, [{ model: view.key, edit }]);
+        onSave: async (edit, expectedRevision) => {
+          const entry = expectedRevision !== void 0 ? { model: view.key, edit, expectedRevision } : { model: view.key, edit };
+          const provider = view.editor.capture().model.provider || view.model.provider;
+          const receipts = await store.save(provider, [entry]);
           const refreshed = await sync.saved();
           return { model: receipts.get(view.key) ?? (refreshed ? store.snapshot.byKey.get(view.key) : null) };
         }
@@ -1617,7 +1712,7 @@ function mountOverview(ctx, container, store) {
     if (invalid) {
       const { view, saved } = invalid;
       if (activeKey !== view.key) toggle(view);
-      view.editor.report(saved.patch.errors.context || saved.patch.errors.output || "请确认模型仍存在并完成当前输入后重试。", "error");
+      view.editor.report(saved.patch.errors.context || saved.patch.errors.output || saved.patch.errors.offEffort || "请确认模型仍存在并完成当前输入后重试。", "error");
       return;
     }
     const release = store.lock(views.map((view) => view.key));
@@ -1637,7 +1732,8 @@ function mountOverview(ctx, container, store) {
       for (const [provider, items] of byProvider) {
         if (disposed) break;
         try {
-          const receipts = await store.save(provider, items.map(({ view, saved }) => ({ model: view.key, edit: saved.patch.edit })), true);
+          const entries = items.map(({ view, saved }) => saved.expectedRevision !== void 0 ? { model: view.key, edit: saved.patch.edit, expectedRevision: saved.expectedRevision } : { model: view.key, edit: saved.patch.edit });
+          const receipts = await store.save(provider, entries, true);
           for (const item of items) succeeded.push({ ...item, receipt: receipts.get(item.view.key) });
         } catch (error) {
           failed.push(provider);
@@ -1942,7 +2038,6 @@ function resolveRowModelRecord({
     knownCaps: [],
     customCaps: [],
     thinking: "none",
-    adaptiveThinking: false,
     supportEfforts: [],
     maxContextSize: parseTokenSize(rowContextText).value || 0,
     maxOutputSize: knownOutputs?.get(writeKey),
@@ -2087,6 +2182,54 @@ function createSourceBadge(doc, matchLevel, sourceLabel) {
   if (matchLevel) badge.dataset.level = matchLevel;
   return badge;
 }
+function normalizeRevisionValue(rev) {
+  return typeof rev === "string" && rev.trim().length > 0 ? rev.trim() : void 0;
+}
+function normalizeRevision(model) {
+  return normalizeRevisionValue(model?.revision);
+}
+function readOriginalModelId(model) {
+  const id = typeof model?.modelId === "string" ? model.modelId.trim() : "";
+  return id || void 0;
+}
+function hasPendingMetadataPair(obj) {
+  return Boolean(
+    obj && normalizeRevisionValue(obj.expectedRevision) !== void 0 && typeof obj.originalModelId === "string" && obj.originalModelId.trim().length > 0
+  );
+}
+function hasPendingEditFields(pending) {
+  if (!pending || typeof pending !== "object") return false;
+  return Object.keys(pending).some((key) => key !== "expectedRevision" && key !== "originalModelId");
+}
+function sanitizeModelEdit(rawEdit, model = null, { preserveExistingOffEffort = false } = {}) {
+  if (!rawEdit || typeof rawEdit !== "object") return {};
+  const edit = { ...rawEdit };
+  delete edit.default_effort;
+  delete edit.defaultEffort;
+  if (Object.hasOwn(edit, "offEffort")) {
+    if (!Object.hasOwn(edit, "off_effort")) edit.off_effort = edit.offEffort;
+    delete edit.offEffort;
+  }
+  if (Object.hasOwn(edit, "off_effort")) {
+    const val = edit.off_effort;
+    const trimmed = typeof val === "string" ? val.trim() : "";
+    const hasExistingOff = typeof model?.offEffort === "string" && model.offEffort.trim().length > 0;
+    if (!trimmed || preserveExistingOffEffort && hasExistingOff) delete edit.off_effort;
+    else edit.off_effort = trimmed;
+  }
+  return edit;
+}
+function formatEditChanges(model, edit) {
+  const known = {};
+  for (const key of ["capabilities", "thinking", "support_efforts", "max_context_size", "max_output_size"]) {
+    if (Object.hasOwn(edit, key)) known[key] = edit[key];
+  }
+  const lines = Object.keys(known).length ? describeChanges(model, known) : [];
+  if (Object.hasOwn(edit, "off_effort")) {
+    lines.push(model ? `关闭思考档位 ${model.offEffort || "未设置"} → ${edit.off_effort}` : `关闭思考档位 ${edit.off_effort}`);
+  }
+  return lines;
+}
 function mountProviderFormEntry(ctx, container, store, onOpen) {
   const doc = container.ownerDocument ?? document;
   const win = doc.defaultView ?? globalThis.window;
@@ -2169,6 +2312,79 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
   function canUseSmartTools(ts) {
     return !ts.managed && (!ts.readonly || isNewForm(ts));
   }
+  function isFocused(node) {
+    if (!node) return false;
+    const active = node.getRootNode?.()?.activeElement ?? doc.activeElement;
+    return active === node;
+  }
+  function hasAliasConflict(ts, row) {
+    if (!row?.id) return false;
+    if ((ts.byId.get(row.id)?.size ?? 0) > 1) return true;
+    const alias = rowAlias(row.id);
+    return Boolean(alias && (ts.aliases.get(alias)?.size ?? 0) > 1);
+  }
+  function applyPendingContext(fields, edit) {
+    const contextSize = edit?.max_context_size;
+    if (!Number.isSafeInteger(contextSize) || contextSize <= 0 || !fields?.context) {
+      return { applied: false, skipped: false };
+    }
+    if (officialCompositions.has(fields.context) || isFocused(fields.context)) {
+      return { applied: false, skipped: true };
+    }
+    setNativeInputValue(fields.context, contextSize);
+    return { applied: true, skipped: false };
+  }
+  function stagePendingModel(scopeKey, modelId, rawEdit, { row = null, fields = row?.fields ?? null, model = null, saved = false, expectedRevision, originalModelId, preserveExistingOffEffort = false } = {}) {
+    const cleanId = String(modelId ?? "").trim();
+    if (!cleanId) return { staged: false, pending: null, contextApplied: false, contextSkipped: false };
+    const existingRaw = getPendingModel(scopeKey, cleanId);
+    const existing = existingRaw && typeof existingRaw === "object" ? { ...existingRaw } : {};
+    const existingPair = hasPendingMetadataPair(existing) ? { expectedRevision: normalizeRevisionValue(existing.expectedRevision), originalModelId: existing.originalModelId.trim() } : null;
+    const cleanExisting = sanitizeModelEdit(existing, model, { preserveExistingOffEffort: false });
+    delete cleanExisting.max_context_size;
+    delete cleanExisting.maxContextSize;
+    delete cleanExisting.expectedRevision;
+    delete cleanExisting.originalModelId;
+    const cleanIncoming = sanitizeModelEdit(rawEdit, model, { preserveExistingOffEffort });
+    if (preserveExistingOffEffort && typeof cleanExisting.off_effort === "string" && cleanExisting.off_effort.trim()) {
+      delete cleanIncoming.off_effort;
+    }
+    const contextResult = applyPendingContext(fields, cleanIncoming);
+    delete cleanIncoming.max_context_size;
+    delete cleanIncoming.maxContextSize;
+    delete cleanIncoming.expectedRevision;
+    delete cleanIncoming.originalModelId;
+    const merged = { ...cleanExisting, ...cleanIncoming };
+    if (!hasPendingEditFields(merged)) {
+      if (existingRaw && !hasPendingEditFields(cleanExisting)) {
+        deletePendingModel(scopeKey, cleanId);
+      }
+      return {
+        staged: false,
+        pending: null,
+        contextApplied: contextResult.applied,
+        contextSkipped: contextResult.skipped
+      };
+    }
+    if (existingPair) {
+      merged.expectedRevision = existingPair.expectedRevision;
+      merged.originalModelId = existingPair.originalModelId;
+    } else if (saved) {
+      const rev = expectedRevision !== void 0 ? normalizeRevisionValue(expectedRevision) : normalizeRevision(model);
+      const origId = typeof originalModelId === "string" && originalModelId.trim() ? originalModelId.trim() : readOriginalModelId(model);
+      if (rev !== void 0 && origId) {
+        merged.expectedRevision = rev;
+        merged.originalModelId = origId;
+      }
+    }
+    setPendingModel(scopeKey, cleanId, merged);
+    return {
+      staged: true,
+      pending: merged,
+      contextApplied: contextResult.applied,
+      contextSkipped: contextResult.skipped
+    };
+  }
   function resolution(ts, ids = ts.byId.keys(), identity = providerIdentity(ts.form)) {
     return resolveTableProviderId(ts.form, [], ids, { index: store.snapshot, hostSupportsSlashKey: slashKeys, identity });
   }
@@ -2207,49 +2423,81 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
     if (probed.providerId !== providerId || writable && probed.readonly) return null;
     const records = /* @__PURE__ */ new Map();
     for (const id of ids) {
+      if (!id) return null;
       const item = live.get(id);
       if (!item || !item.node.isConnected) return null;
+      if (byId.get(id)?.size !== 1) return null;
+      const alias = rowAlias(id);
+      if (alias && (aliases.get(alias)?.size ?? 0) > 1) return null;
       const record = recordFor({ providerId, byId, aliases }, item);
-      if (!record.saved) return null;
+      if (!record.saved || writable && record.model?.readonly) return null;
       records.set(id, { ...item, record });
     }
     return records;
   }
-  async function write(ts, providerId, ids, edits, batch) {
-    const targets = liveTargets(ts, providerId, ids);
+  async function write(ts, providerId, ids, edits, batch, expectedRevisions) {
+    if (ts.nativeGrid) throw new Error("原生表单模式仅支持暂存，请点击官方表单「保存」提交。");
+    if (!ids.length) throw new Error(UNKNOWN_TABLE);
+    const targets = liveTargets(ts, providerId, ids, true);
     if (!targets) throw new Error(UNKNOWN_TABLE);
-    const before = new Map([...targets].map(([id, row]) => [id, String(row.fields.context.value ?? "")]));
-    const receipt = await store.save(providerId, ids.map((id) => ({ model: `${providerId}/${id}`, edit: edits.get(id) })), batch);
-    const after = liveTargets(ts, providerId, ids);
+    const entries = [];
+    const sanitizedEdits = /* @__PURE__ */ new Map();
+    for (const id of ids) {
+      const target = targets.get(id);
+      const edit = sanitizeModelEdit(edits.get(id), target.record.model);
+      if (!Object.keys(edit).length) continue;
+      sanitizedEdits.set(id, edit);
+      const entry = { model: `${providerId}/${id}`, edit };
+      const expectedRevision = expectedRevisions instanceof Map && expectedRevisions.has(id) ? expectedRevisions.get(id) : normalizeRevision(target.record.model);
+      if (expectedRevision !== void 0) entry.expectedRevision = expectedRevision;
+      entries.push(entry);
+    }
+    if (!entries.length) {
+      return { receipt: /* @__PURE__ */ new Map(), refreshed: false, validRows: targets };
+    }
+    const writeIds = [...sanitizedEdits.keys()];
+    const before = new Map(writeIds.map((id) => [id, {
+      node: targets.get(id).node,
+      context: String(targets.get(id).fields.context.value ?? "")
+    }]));
+    const receipt = await store.save(providerId, entries, batch);
+    const after = liveTargets(ts, providerId, writeIds, true);
     if (after) {
       for (const [id, row] of after) {
-        const patch = edits.get(id);
-        if (!stillMounted(ts) || !row.node.isConnected || !ts.table.contains(row.node)) continue;
+        const prev = before.get(id);
+        const patch = sanitizedEdits.get(id);
+        if (!prev || !stillMounted(ts) || !row.node.isConnected || !ts.table.contains(row.node)) continue;
         const fields = inspectHostRow(row.node, ts.hasName);
         if (fields?.context !== row.fields.context || String(fields.id.value ?? "").trim() !== id) continue;
-        if (!Object.hasOwn(patch, "max_context_size") || officialCompositions.has(row.fields.context) || String(row.fields.context.value ?? "") !== before.get(id)) continue;
+        if (!Object.hasOwn(patch, "max_context_size") || officialCompositions.has(row.fields.context) || isFocused(row.fields.context) || String(row.fields.context.value ?? "") !== prev.context) continue;
         const actual = receipt.get(row.record.writeKey)?.maxContextSize || patch.max_context_size;
         setNativeInputValue(row.fields.context, actual);
       }
     }
     const refreshed = await sync.saved();
-    return { receipt, refreshed, validRows: liveTargets(ts, providerId, ids) };
+    return { receipt, refreshed, validRows: liveTargets(ts, providerId, writeIds, true) };
   }
   function openEditor(ts, trigger, row, ids, batch = false) {
     const previous = opened?.trigger;
     if (!close() || previous === trigger || !stillMounted(ts)) return;
     const providerId = ts.providerId;
-    const latest = liveTargets(ts, providerId, ids, !ts.managed);
+    const allowReadonlyInspect = !batch && (ts.managed || !ts.readonly && Boolean(row?.record?.model?.readonly));
+    let latest = liveTargets(ts, providerId, ids, !allowReadonlyInspect);
+    if (latest && allowReadonlyInspect && !ts.managed && !latest.get(ids[0])?.record.model?.readonly) {
+      latest = liveTargets(ts, providerId, ids, true);
+    }
     if (!latest) {
       if (row) {
         const pending = getPendingModel(pendingScopeFor(ts.providerId), row.id);
-        const hint = pending ? "已为该未保存模型准备好推荐能力，点击官方表单「保存」即可写入生效。" : row.record?.reason || "请先保存模型并确认模型 ID。也可在模型能力总览中编辑已保存的模型。";
+        const hint = row.record?.model?.readonly ? row.record.model.readonlyReason || "该模型为只读，无法直接写入配置。" : pending ? "已为该未保存模型准备好推荐能力，点击官方表单「保存」即可写入生效。" : row.record?.reason || "请先保存模型并确认模型 ID。也可在模型能力总览中编辑已保存的模型。";
         openInfo(ts, row, hint);
       }
       return;
     }
     const first = latest.get(ids[0]);
     const model = batch ? normalizeModelItem({ id: `${providerId}/${ids[0]}` }) : first.record.model;
+    const expectedRevisions = new Map(ids.map((id) => [id, normalizeRevision(latest.get(id)?.record.model)]));
+    const readonlyInspect = !batch && Boolean(ts.managed || model.readonly);
     const drawer = mountDrawer(ts, trigger, row, batch);
     const title = createNode(doc, "div", "ekdp-mc-d-head");
     title.append(
@@ -2262,7 +2510,7 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
         createNode(doc, "p", "ekdp-mc-d-meta", "套用输入、工具和思考配置，保留各自的上下文及输出上限。"),
         createNode(doc, "p", "ekdp-mc-d-id", ids.join("、"))
       );
-    } else if (model.readonly) drawer.node.append(createNode(doc, "p", "ekdp-mc-d-notice", model.readonlyReason));
+    } else if (model.readonly) drawer.node.append(createNode(doc, "p", "ekdp-mc-d-notice", model.readonlyReason || "该模型为只读，无法直接写入配置。"));
     else if (first.record.slashReadbackLimited) {
       const note = createNode(doc, "p", "ekdp-mc-d-notice ekdp-mc-d-notice--warn", first.record.hasSessionSnapshot ? "当前核心版本无法回显已存值。此处显示本次会话保存时的读回值。" : "当前核心版本无法回显已存值，保存后会直接写入生效。");
       note.setAttribute("data-ekdp-mc-slash-notice", "1");
@@ -2272,6 +2520,11 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
     drawer.providerId = providerId;
     drawer.ids = ids;
     drawer.keys = ids.map((id) => `${providerId}/${id}`);
+    drawer.expectedRevisions = expectedRevisions;
+    drawer.readonlyInspect = readonlyInspect;
+    if (ts.nativeGrid && !model.readonly) {
+      drawer.node.append(createNode(doc, "p", "ekdp-mc-d-meta", "变更将先暂存，点击官方表单「保存」后统一生效。"));
+    }
     drawer.editor = createEditorForm({
       doc,
       core: ctx.core,
@@ -2279,10 +2532,61 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
       model,
       keys: drawer.keys,
       batch,
-      valid: () => opened === drawer && stillMounted(ts) && (!row || row.node.isConnected && ts.rows.get(row.node) === row && String(row.fields.id.value ?? "").trim() === ids[0]) && Boolean(liveTargets(ts, providerId, ids, !ts.managed)),
+      stageOnly: ts.nativeGrid,
+      valid: () => opened === drawer && stillMounted(ts) && (!row || row.node.isConnected && ts.rows.get(row.node) === row && String(row.fields.id.value ?? "").trim() === ids[0]) && Boolean(liveTargets(ts, providerId, ids, !drawer.readonlyInspect)),
       onClose: close,
-      onSave: async (edit) => {
-        const { receipt, refreshed, validRows } = await write(ts, providerId, ids, new Map(ids.map((id) => [id, edit])), batch);
+      onSave: async (edit, ...revisionArgs) => {
+        const hasRevisionArg = revisionArgs.length > 0;
+        const revisionOrMap = revisionArgs[0];
+        const nextExpectedRevisions = batch ? revisionOrMap instanceof Map ? new Map(ids.map((id) => [id, normalizeRevisionValue(revisionOrMap.get(`${providerId}/${id}`))])) : hasRevisionArg ? new Map(ids.map((id) => [id, void 0])) : drawer.expectedRevisions : /* @__PURE__ */ new Map([[ids[0], hasRevisionArg ? normalizeRevisionValue(revisionOrMap) : drawer.expectedRevisions.get(ids[0])]]);
+        if (ts.nativeGrid) {
+          const targets = liveTargets(ts, providerId, ids, true);
+          if (!targets || opened !== drawer) throw new Error(UNKNOWN_TABLE);
+          const scopeKey = pendingScopeFor(isNewForm(ts) ? "" : providerId);
+          if (batch) {
+            let stagedCount = 0;
+            for (const id of ids) {
+              const target2 = targets.get(id);
+              const result2 = stagePendingModel(scopeKey, id, edit, {
+                row: target2,
+                model: target2.record.model,
+                saved: target2.record.saved,
+                expectedRevision: nextExpectedRevisions.get(id),
+                originalModelId: readOriginalModelId(target2.record.model)
+              });
+              if (result2.staged || result2.contextApplied) stagedCount++;
+            }
+            ts.selecting = false;
+            ts.selected.clear();
+            feedback(ts, `已暂存 ${stagedCount} 个模型的修改，点击官方表单「保存」后生效。`, "ok");
+            paintSelection(ts);
+            return {};
+          }
+          const target = targets.get(ids[0]);
+          const result = stagePendingModel(scopeKey, ids[0], edit, {
+            row: target,
+            model: target.record.model,
+            saved: target.record.saved,
+            expectedRevision: nextExpectedRevisions.get(ids[0]),
+            originalModelId: readOriginalModelId(target.record.model)
+          });
+          if (!result.staged && result.contextSkipped) {
+            throw new Error("上下文输入框正在编辑或组合中，请完成后再暂存。");
+          }
+          if (result.contextSkipped) {
+            feedback(ts, "已暂存能力修改，上下文输入框正在编辑未覆盖。请确认后点击官方表单「保存」生效。", "ok");
+          } else if (result.staged) {
+            feedback(ts, `已暂存 ${ids[0]} 的修改，点击官方表单「保存」后生效。`, "ok");
+          } else if (result.contextApplied) {
+            feedback(ts, `已更新 ${ids[0]} 的上下文上限，点击官方表单「保存」后生效。`, "ok");
+          } else {
+            feedback(ts, "没有可暂存的新变更。", "ok");
+          }
+          projectRow(ts, row);
+          close(true);
+          return {};
+        }
+        const { receipt, refreshed, validRows } = await write(ts, providerId, ids, new Map(ids.map((id) => [id, edit])), batch, nextExpectedRevisions);
         if (!validRows || opened !== drawer) return {};
         if (batch) {
           ts.selecting = false;
@@ -2324,7 +2628,7 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
     ts.batchToggle.hidden = newFormMode;
     ts.selectAll.hidden = ts.batchEdit.hidden = !ts.selecting || newFormMode;
     const selected = ts.selected.size;
-    const affected = newFormMode ? nonEmptyRows(ts) : ts.selecting ? [...ts.selected] : [...ts.eligible];
+    const affected = newFormMode ? nonEmptyRows(ts).filter((row) => !hasAliasConflict(ts, row)) : ts.selecting ? [...ts.selected] : [...ts.eligible];
     const busy = ts.selecting ? ts.busySelected : ts.busyEligible;
     const catalogBusy = Boolean(ts.catalog || ts.discovering || ts.refreshingCatalog);
     ts.discoverBtn.disabled = catalogBusy || !canUseSmartTools(ts);
@@ -2387,46 +2691,97 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
     }, delay);
   }
   async function applyInlineCandidate(ts, row, candidate, { updateDisplayName = false, replaceModelId = false } = {}) {
-    if (!stillMounted(ts) || !row.node.isConnected || !candidate?.suggestion) return;
+    if (!stillMounted(ts) || !row.node.isConnected || !candidate?.suggestion || !canUseSmartTools(ts) || row.composingId) return;
+    const providerId = ts.providerId;
     const typedId = String(row.fields.id.value ?? "").trim();
     if (!typedId) return;
+    const initialRecord = recordFor(ts, row);
+    if (initialRecord.model?.readonly || initialRecord.saved && ts.readonly || hasAliasConflict(ts, row)) {
+      feedback(ts, initialRecord.model?.readonlyReason || "当前模型为只读或存在别名冲突，已跳过修改。", "error");
+      removeRowSuggestBar(row);
+      return;
+    }
     let effectiveId = typedId;
-    const scopeKey = pendingScopeFor(ts.providerId);
+    const scopeKey = pendingScopeFor(isNewForm(ts) ? "" : providerId);
     if (replaceModelId && candidate.canonicalId && candidate.canonicalId !== typedId) {
+      const targetAlias = rowAlias(candidate.canonicalId);
+      const idConflict = [...ts.byId.get(candidate.canonicalId) ?? []].some((item) => item !== row);
+      const aliasConflict = targetAlias && [...ts.aliases.get(targetAlias) ?? []].some((item) => item !== row);
+      if (idConflict || aliasConflict) {
+        feedback(ts, `目标模型 ID (${candidate.canonicalId}) 与当前表已有模型冲突，已取消替换。`, "error");
+        return;
+      }
       setNativeInputValue(row.fields.id, candidate.canonicalId);
       renamePendingModel(scopeKey, typedId, candidate.canonicalId);
       effectiveId = candidate.canonicalId;
       handleRowInput(ts, row, true);
     }
-    if (updateDisplayName && row.fields.name && candidate.displayName) {
+    if (updateDisplayName && row.fields.name && candidate.displayName && !isFocused(row.fields.name)) {
       setNativeInputValue(row.fields.name, candidate.displayName);
     }
     const latestRecord = recordFor(ts, row);
-    const canDirectSave = Boolean(latestRecord.saved && !ts.readonly && effectiveId === typedId);
+    if (latestRecord.model?.readonly || hasAliasConflict(ts, row)) {
+      feedback(ts, latestRecord.model?.readonlyReason || "当前模型为只读或存在别名冲突，已跳过修改。", "error");
+      removeRowSuggestBar(row);
+      return;
+    }
+    const canDirectSave = Boolean(!ts.nativeGrid && latestRecord.saved && !ts.readonly && !ts.managed && effectiveId === typedId);
     if (canDirectSave) {
-      const edit = buildCatalogBackfillEdit(latestRecord.model, candidate.suggestion, { overwriteManual: true });
+      const edit = sanitizeModelEdit(
+        buildCatalogBackfillEdit(latestRecord.model, candidate.suggestion, { overwriteManual: true }),
+        latestRecord.model,
+        { preserveExistingOffEffort: true }
+      );
       if (Object.keys(edit).length > 0) {
+        const expectedRevisions = /* @__PURE__ */ new Map([[effectiveId, normalizeRevision(latestRecord.model)]]);
         const release = store.lock([latestRecord.writeKey]);
-        if (release) {
-          try {
-            await write(ts, ts.providerId, [effectiveId], /* @__PURE__ */ new Map([[effectiveId, edit]]), false);
+        if (!release) {
+          feedback(ts, "该模型正在保存中，请稍后再试。", "error");
+          return;
+        }
+        try {
+          await write(ts, providerId, [effectiveId], /* @__PURE__ */ new Map([[effectiveId, edit]]), false, expectedRevisions);
+          if (stillMounted(ts) && ts.providerId === providerId) {
             feedback(ts, `已为 ${effectiveId} 应用推荐能力（${candidate.sourceLabel || "模型库"}）。`, "ok");
-          } catch (err) {
-            feedback(ts, `应用推荐能力失败：${errorMessage(err)}`, "error");
-            return;
-          } finally {
-            release();
           }
+        } catch (err) {
+          if (stillMounted(ts) && ts.providerId === providerId) {
+            feedback(ts, `应用推荐能力失败：${errorMessage(err)}`, "error");
+          }
+          return;
+        } finally {
+          release();
         }
       }
-    } else {
-      const pendingEdit = suggestionToPendingEdit(candidate.suggestion);
-      if (Number.isSafeInteger(pendingEdit.max_context_size) && pendingEdit.max_context_size > 0) {
-        setNativeInputValue(row.fields.context, pendingEdit.max_context_size);
+    } else if (!ts.readonly || isNewForm(ts)) {
+      const renamedFromSaved = Boolean(replaceModelId && effectiveId !== typedId && initialRecord.saved);
+      const baselineRecord = latestRecord.saved ? latestRecord : renamedFromSaved ? initialRecord : null;
+      const rawPending = baselineRecord && latestRecord.saved && effectiveId === typedId ? buildCatalogBackfillEdit(baselineRecord.model, candidate.suggestion, { overwriteManual: true }) : suggestionToPendingEdit(candidate.suggestion);
+      const staged = stagePendingModel(scopeKey, effectiveId, rawPending, {
+        row,
+        model: baselineRecord?.model ?? null,
+        saved: Boolean(baselineRecord?.saved),
+        expectedRevision: baselineRecord ? normalizeRevision(baselineRecord.model) : void 0,
+        originalModelId: baselineRecord ? readOriginalModelId(baselineRecord.model) : void 0,
+        preserveExistingOffEffort: true
+      });
+      if (!staged.staged && !staged.contextApplied) {
+        feedback(
+          ts,
+          staged.contextSkipped ? `上下文输入框正在编辑，未覆盖 ${effectiveId} 的上下文上限。` : `未获取到可写入 ${effectiveId} 的推荐能力。`,
+          staged.contextSkipped ? "error" : "ok"
+        );
+        return;
       }
-      setPendingModel(scopeKey, effectiveId, pendingEdit);
       projectRow(ts, row);
-      feedback(ts, `已为 ${effectiveId} 填入推荐能力，点击官方表单「保存」即可生效。`, "ok");
+      feedback(
+        ts,
+        staged.contextSkipped ? `已为 ${effectiveId} 暂存推荐能力（上下文正在编辑未覆盖），点击官方表单「保存」生效。` : `已为 ${effectiveId} 暂存推荐能力，点击官方表单「保存」生效。`,
+        "ok"
+      );
+    } else {
+      feedback(ts, "当前表单为只读，无法写入推荐能力。", "error");
+      return;
     }
     row.dismissedId = effectiveId;
     removeRowSuggestBar(row);
@@ -2515,10 +2870,11 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
     bar.append(actions);
   }
   async function runRowSuggest(ts, row) {
-    if (!stillMounted(ts) || !row.node.isConnected || !canUseSmartTools(ts)) {
+    if (!stillMounted(ts) || !row.node.isConnected || !canUseSmartTools(ts) || row.record?.model?.readonly || hasAliasConflict(ts, row)) {
       removeRowSuggestBar(row);
       return;
     }
+    const providerId = ts.providerId;
     const typedId = String(row.fields.id.value ?? "").trim();
     if (typedId.length < 2 || typedId === row.dismissedId) {
       removeRowSuggestBar(row);
@@ -2532,13 +2888,17 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
     try {
       const conn = readFormConnectionInfo(ts.form);
       const res = await loadModelPreviewCandidates(ctx.core, {
-        providerId: ts.providerId,
+        providerId,
         baseUrl: conn.baseUrl,
         protocol: conn.type,
         modelId: typedId
       }, controller.signal);
-      if (controller.signal.aborted || !stillMounted(ts) || !row.node.isConnected || row.suggestSeq !== seq) return;
+      if (controller.signal.aborted || !stillMounted(ts) || ts.providerId !== providerId || !row.node.isConnected || row.suggestSeq !== seq) return;
       if (String(row.fields.id.value ?? "").trim() !== typedId) return;
+      if (row.record?.model?.readonly || hasAliasConflict(ts, row)) {
+        removeRowSuggestBar(row);
+        return;
+      }
       if (res.catalogStatus) updateCatalogAge(ts, res.catalogStatus);
       const candidates = res.candidates.filter((c) => c?.suggestion && Object.keys(c.suggestion).length > 0);
       if (!candidates.length) {
@@ -2574,18 +2934,21 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
     return null;
   }
   async function importSelectedDiscoveredModels(ts, selectedItems) {
-    if (!stillMounted(ts) || !selectedItems.length) return;
-    const scopeKey = pendingScopeFor(ts.providerId);
+    if (!stillMounted(ts) || !canUseSmartTools(ts) || !selectedItems.length) return;
+    const providerId = ts.providerId;
+    const scopeKey = pendingScopeFor(isNewForm(ts) ? "" : providerId);
     const addBtn = findAddModelButton(ts.table);
     let imported = 0;
     const fallbackIds = [];
     for (const item of selectedItems) {
-      if (!stillMounted(ts)) break;
+      if (!stillMounted(ts) || ts.providerId !== providerId || !canUseSmartTools(ts)) break;
+      const alias = rowAlias(item.id);
+      if (ts.byId.has(item.id) || alias && ts.aliases.has(alias)) continue;
       const shape = inspectHostTable(ts.table);
       if (!shape) break;
       let targetFields = null;
       for (const [, fields] of shape.fields) {
-        if (!String(fields.id.value ?? "").trim()) {
+        if (!String(fields.id.value ?? "").trim() && !isFocused(fields.id)) {
           targetFields = fields;
           break;
         }
@@ -2598,21 +2961,21 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
         const before = new Set(shape.fields.keys());
         addBtn.click();
         const added = await waitForAddedRow(ts, before);
-        if (!added) {
+        if (!added || !stillMounted(ts) || ts.providerId !== providerId) {
           fallbackIds.push(item.id);
           continue;
         }
         targetFields = added.fields;
       }
       setNativeInputValue(targetFields.id, item.id);
-      const pendingEdit = suggestionToPendingEdit(item.suggestion);
-      if (Number.isSafeInteger(pendingEdit.max_context_size) && pendingEdit.max_context_size > 0) {
-        setNativeInputValue(targetFields.context, pendingEdit.max_context_size);
-      }
-      if (targetFields.name && item.displayName) {
+      if (targetFields.name && item.displayName && !isFocused(targetFields.name)) {
         setNativeInputValue(targetFields.name, item.displayName);
       }
-      setPendingModel(scopeKey, item.id, pendingEdit);
+      stagePendingModel(scopeKey, item.id, suggestionToPendingEdit(item.suggestion), {
+        fields: targetFields,
+        saved: false,
+        preserveExistingOffEffort: true
+      });
       imported++;
     }
     const latestShape = inspectHostTable(ts.table);
@@ -2670,16 +3033,32 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
       sec1.append(secHead);
       const diffList = createNode(doc, "ul", "ekdp-mc-catalog-changes");
       const actionable = [];
+      const providerId = ts.providerId;
       for (const item of existingModels) {
         const rows = [...ts.byId.get(item.id) ?? []];
+        if (rows.length !== 1) continue;
         const row = rows[0];
-        if (!row) continue;
+        if (!row || hasAliasConflict(ts, row)) continue;
         const rec = recordFor(ts, row);
-        const edit = rec.saved && !ts.readonly ? buildCatalogBackfillEdit(rec.model, item.suggestion, { overwriteManual: Boolean(ts.discoverOverwrite) }) : suggestionToPendingEdit(item.suggestion);
+        if (rec.model?.readonly) continue;
+        if (rec.saved && (ts.readonly || ts.managed || ts.nativeReadonly)) continue;
+        if (!rec.saved && ts.readonly && !isNewForm(ts)) continue;
+        const edit = sanitizeModelEdit(
+          rec.saved ? buildCatalogBackfillEdit(rec.model, item.suggestion, { overwriteManual: Boolean(ts.discoverOverwrite) }) : suggestionToPendingEdit(item.suggestion),
+          rec.model,
+          { preserveExistingOffEffort: true }
+        );
         if (!Object.keys(edit).length) continue;
-        actionable.push({ item, row, rec, edit });
+        actionable.push({
+          item,
+          row,
+          rec,
+          edit,
+          expectedRevision: normalizeRevision(rec.model),
+          originalModelId: readOriginalModelId(rec.model)
+        });
         const li = createNode(doc, "li", "ekdp-mc-discover-diff-item");
-        const desc = rec.saved && !ts.readonly ? describeChanges(rec.model, edit).join("、") : formatSuggestionSummary(item.suggestion);
+        const desc = rec.saved ? formatEditChanges(rec.model, edit).join("、") : formatSuggestionSummary(item.suggestion);
         li.append(
           createNode(doc, "strong", "", item.id),
           createSourceBadge(doc, item.matchLevel, item.sourceLabel),
@@ -2690,41 +3069,63 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
       if (actionable.length > 0) {
         sec1.append(diffList);
         const applyBtn = button(doc, "ekdp-mc-d-primary", `应用到当前模型（${actionable.length}）`, "discover-apply-existing", async () => {
+          if (!stillMounted(ts) || ts.providerId !== providerId || ts.discoverData !== data || !canUseSmartTools(ts)) return;
           const savedEdits = /* @__PURE__ */ new Map();
-          const scopeKey = pendingScopeFor(ts.providerId);
-          let stagedCount = 0;
-          for (const { item, row, rec, edit } of actionable) {
-            if (rec.saved && !ts.readonly) {
-              savedEdits.set(item.id, edit);
-            } else {
-              if (Number.isSafeInteger(edit.max_context_size) && edit.max_context_size > 0) {
-                setNativeInputValue(row.fields.context, edit.max_context_size);
-              }
-              setPendingModel(scopeKey, item.id, edit);
-              projectRow(ts, row);
-              stagedCount++;
+          const expectedRevisions = /* @__PURE__ */ new Map();
+          const stagedEntries = [];
+          const scopeKey = pendingScopeFor(isNewForm(ts) ? "" : providerId);
+          for (const entry of actionable) {
+            if (!ts.nativeGrid && entry.rec.saved && !ts.readonly && !ts.managed && !ts.nativeReadonly) {
+              savedEdits.set(entry.item.id, entry.edit);
+              expectedRevisions.set(entry.item.id, entry.expectedRevision);
+            } else if (ts.nativeGrid && entry.rec.saved && !ts.readonly && !ts.managed && !ts.nativeReadonly || !entry.rec.saved && (!ts.readonly || isNewForm(ts))) {
+              stagedEntries.push(entry);
             }
           }
           if (savedEdits.size > 0) {
             const ids = [...savedEdits.keys()];
-            const release = store.lock(ids.map((id) => `${ts.providerId}/${id}`));
-            if (release) {
-              try {
-                await write(ts, ts.providerId, ids, savedEdits, true);
-              } catch (err) {
+            const release = store.lock(ids.map((id) => `${providerId}/${id}`));
+            if (!release) {
+              feedback(ts, "所选模型正在保存中，请稍后再试。", "error");
+              return;
+            }
+            try {
+              await write(ts, providerId, ids, savedEdits, true, expectedRevisions);
+            } catch (err) {
+              if (stillMounted(ts) && ts.providerId === providerId) {
                 feedback(ts, `补全已有模型失败：${errorMessage(err)}`, "error");
-                return;
-              } finally {
-                release();
               }
+              return;
+            } finally {
+              release();
             }
           }
+          let stagedCount = 0;
+          let contextSkippedCount = 0;
+          if (stillMounted(ts) && ts.providerId === providerId && canUseSmartTools(ts)) {
+            for (const { item, row, rec, edit, expectedRevision, originalModelId } of stagedEntries) {
+              if (!row.node.isConnected || String(row.fields.id.value ?? "").trim() !== item.id || hasAliasConflict(ts, row)) continue;
+              const staged = stagePendingModel(scopeKey, item.id, edit, {
+                row,
+                model: rec.model,
+                saved: rec.saved,
+                expectedRevision,
+                originalModelId,
+                preserveExistingOffEffort: true
+              });
+              if (staged.contextSkipped) contextSkippedCount++;
+              projectRow(ts, row);
+              if (staged.staged || staged.contextApplied) stagedCount++;
+            }
+          }
+          if (!stillMounted(ts) || ts.providerId !== providerId) return;
+          const skipNote = contextSkippedCount ? `（${contextSkippedCount} 个上下文输入框正在编辑未覆盖）` : "";
           feedback(
             ts,
-            savedEdits.size && stagedCount ? `已更新 ${savedEdits.size} 个已保存模型，并为 ${stagedCount} 个未保存模型备好能力（点保存生效）。` : savedEdits.size ? `已按上游拉取与模型库更新 ${savedEdits.size} 个模型的配置。` : `已为 ${stagedCount} 个模型填入推荐能力，点击官方表单「保存」生效。`,
+            savedEdits.size && stagedCount ? `已更新 ${savedEdits.size} 个已保存模型，并为 ${stagedCount} 个模型暂存能力${skipNote}（点保存生效）。` : savedEdits.size ? `已按上游拉取与模型库更新 ${savedEdits.size} 个模型的配置。` : `已为 ${stagedCount} 个模型暂存推荐能力${skipNote}，点击官方表单「保存」生效。`,
             "ok"
           );
-          renderDiscoverDrawer(ts);
+          if (ts.discoverData === data) renderDiscoverDrawer(ts);
         });
         const actRow = createNode(doc, "div", "ekdp-mc-d-actions");
         actRow.append(applyBtn);
@@ -2823,6 +3224,7 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
   async function runDiscoverModels(ts) {
     if (!stillMounted(ts) || ts.discovering || !canUseSmartTools(ts)) return;
     if (!close()) return;
+    const providerId = ts.providerId;
     setCatalogPreview(ts, null);
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 18e3);
@@ -2833,12 +3235,12 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
     try {
       const conn = readFormConnectionInfo(ts.form);
       const result = await discoverUpstreamModels(ctx.core, {
-        providerId: ts.providerId,
+        providerId,
         type: conn.type,
         baseUrl: conn.baseUrl,
         apiKey: conn.apiKey
       }, controller.signal);
-      if (!stillMounted(ts) || controller.signal.aborted) return;
+      if (!stillMounted(ts) || ts.providerId !== providerId || controller.signal.aborted) return;
       if (result?.catalogStatus) updateCatalogAge(ts, result.catalogStatus);
       const models = Array.isArray(result?.models) ? result.models : [];
       if (!models.length) {
@@ -2886,22 +3288,26 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
     }
   }
   async function catalogBackfill(ts, previewOnly = false, plan = null) {
-    if (!stillMounted(ts) || ts.catalog || !close()) return;
+    if (!stillMounted(ts) || ts.catalog || !canUseSmartTools(ts) || !close()) return;
     const newFormMode = isNewForm(ts);
-    const rows = newFormMode ? nonEmptyRows(ts) : [...ts.selecting ? ts.selected : ts.eligible];
+    const stageOnly = newFormMode || Boolean(ts.nativeGrid);
+    const rows = (newFormMode ? nonEmptyRows(ts) : [...ts.selecting ? ts.selected : ts.eligible]).filter((row) => !hasAliasConflict(ts, row) && !row.record?.model?.readonly && (newFormMode || ts.eligible.has(row)));
     const ids = rows.map((row) => row.id);
     const requested = new Set(ids);
     const providerId = ts.providerId;
-    if (!newFormMode && plan && (plan.generation !== store.snapshot.generation || plan.providerId !== providerId || plan.ids.length !== ids.length || plan.ids.some((id) => !requested.has(id)))) {
+    if (plan && (!newFormMode && plan.generation !== store.snapshot.generation || plan.providerId !== providerId || plan.ids.length !== ids.length || plan.ids.some((id) => !requested.has(id)))) {
       setCatalogPreview(ts, null);
       feedback(ts, "模型或所选范围已变化。请重新预览目录建议。", "error");
       return;
     }
     if (!ids.length) return;
-    if (!newFormMode && !liveTargets(ts, providerId, ids)) return;
-    const release = newFormMode ? () => {
+    if (!newFormMode && !liveTargets(ts, providerId, ids, true)) return;
+    const release = stageOnly ? () => {
     } : store.lock(ids.map((id) => `${providerId}/${id}`));
-    if (!release) return;
+    if (!release) {
+      feedback(ts, "所选模型正在保存中，请稍后再试。", "error");
+      return;
+    }
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 12e3);
     ts.catalog = controller;
@@ -2911,6 +3317,9 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
     if (!plan) feedback(ts, "正在匹配公共模型库建议…");
     try {
       let edits = plan?.edits;
+      let expectedRevisions = plan?.expectedRevisions;
+      let originalModelIds = plan?.originalModelIds;
+      let models = plan?.models;
       if (!edits) {
         const conn = readFormConnectionInfo(ts.form);
         const suggestions = await loadCatalogSuggestions(
@@ -2920,32 +3329,42 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
           controller.signal,
           conn
         );
-        if (!stillMounted(ts) || controller.signal.aborted) return;
+        if (!stillMounted(ts) || ts.providerId !== providerId || controller.signal.aborted) return;
         edits = /* @__PURE__ */ new Map();
+        expectedRevisions = /* @__PURE__ */ new Map();
+        originalModelIds = /* @__PURE__ */ new Map();
+        models = /* @__PURE__ */ new Map();
         const changes = [];
         if (newFormMode) {
           for (const row of rows) {
             const suggestion = suggestions[row.id];
-            const edit = suggestionToPendingEdit(suggestion);
+            const edit = sanitizeModelEdit(suggestionToPendingEdit(suggestion), null, { preserveExistingOffEffort: true });
             if (Object.keys(edit).length) {
               edits.set(row.id, edit);
               changes.push(`${row.id}：${formatSuggestionSummary(suggestion)}`);
             }
           }
         } else {
-          const current = liveTargets(ts, providerId, ids);
+          const current = liveTargets(ts, providerId, ids, true);
           if (!current) return;
           for (const [id, { record }] of current) {
             const suggestion = Object.hasOwn(suggestions, id) ? suggestions[id] : suggestions[record.writeKey];
-            const edit = buildCatalogBackfillEdit(record.model, suggestion);
+            const edit = sanitizeModelEdit(
+              buildCatalogBackfillEdit(record.model, suggestion),
+              record.model,
+              { preserveExistingOffEffort: true }
+            );
             if (Object.keys(edit).length) {
               edits.set(id, edit);
-              changes.push(`${id}：${describeChanges(record.model, edit).join("、")}`);
+              expectedRevisions.set(id, normalizeRevision(record.model));
+              originalModelIds.set(id, readOriginalModelId(record.model));
+              models.set(id, record.model);
+              changes.push(`${id}：${formatEditChanges(record.model, edit).join("、")}`);
             }
           }
         }
         if (previewOnly && edits.size) {
-          setCatalogPreview(ts, { ids, providerId, edits, changes, generation: store.snapshot.generation });
+          setCatalogPreview(ts, { ids, providerId, edits, expectedRevisions, originalModelIds, models, changes, generation: store.snapshot.generation });
           feedback(ts, `可预览 ${edits.size} 个模型的目录建议。`);
           return;
         }
@@ -2954,23 +3373,36 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
         feedback(ts, "公共模型库没有可套用的新建议。", "ok");
         return;
       }
-      if (newFormMode) {
-        const scopeKey = pendingScopeFor("");
+      if (stageOnly) {
+        const scopeKey = pendingScopeFor(newFormMode ? "" : providerId);
+        let stagedCount = 0;
+        let contextSkippedCount = 0;
         for (const row of rows) {
+          if (!row.node.isConnected || String(row.fields.id.value ?? "").trim() !== row.id || hasAliasConflict(ts, row)) continue;
           const edit = edits.get(row.id);
           if (!edit) continue;
-          if (Number.isSafeInteger(edit.max_context_size) && edit.max_context_size > 0) {
-            setNativeInputValue(row.fields.context, edit.max_context_size);
-          }
-          setPendingModel(scopeKey, row.id, edit);
+          const targetModel = newFormMode ? null : models?.get(row.id) ?? row.record?.model ?? null;
+          const staged = stagePendingModel(scopeKey, row.id, edit, {
+            row,
+            model: targetModel,
+            saved: !newFormMode,
+            expectedRevision: newFormMode ? void 0 : expectedRevisions?.get(row.id),
+            originalModelId: newFormMode ? void 0 : originalModelIds?.get(row.id) ?? readOriginalModelId(targetModel),
+            preserveExistingOffEffort: true
+          });
+          if (staged.contextSkipped) contextSkippedCount++;
           projectRow(ts, row);
+          if (staged.staged || staged.contextApplied) stagedCount++;
         }
+        ts.selecting = false;
+        ts.selected.clear();
         setCatalogPreview(ts, null);
-        feedback(ts, `已为 ${edits.size} 个未保存模型填入推荐能力，点击官方表单「保存」生效。`, "ok");
+        const skipNote = contextSkippedCount ? `（${contextSkippedCount} 个上下文输入框正在编辑未覆盖）` : "";
+        feedback(ts, `已为 ${stagedCount} 个模型暂存推荐能力${skipNote}，点击官方表单「保存」生效。`, "ok");
         return;
       }
       feedback(ts, `来源：models.dev 公共模型目录。正在套用 ${edits.size} 个模型的建议。`);
-      const result = await write(ts, providerId, [...edits.keys()], edits, true);
+      const result = await write(ts, providerId, [...edits.keys()], edits, true, expectedRevisions);
       if (!result.validRows) return;
       const summaries = [...result.validRows].slice(0, 3).map(([id, { record }]) => {
         const saved = result.receipt.get(record.writeKey) ?? (result.refreshed ? record.model : null);
@@ -3017,7 +3449,8 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
     });
     ts.batchEdit = button(doc, "ekdp-mc-d-primary", "编辑能力模板", "batch-edit", () => {
       if (!ts.selecting || !ts.selected.size) return;
-      const ids = [...ts.selected].map((row) => row.id);
+      const ids = [...ts.selected].filter((row) => ts.eligible.has(row) && !row.record?.model?.readonly && !hasAliasConflict(ts, row)).map((row) => row.id);
+      if (!ids.length) return;
       openEditor(ts, ts.batchEdit, null, ids, true);
     });
     ts.batchEdit.setAttribute("aria-expanded", "false");
@@ -3088,10 +3521,16 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
   function projectRow(ts, row) {
     if (ts.nativeGrid) {
       row.record = recordFor(ts, row);
-      if (row.record.saved && !ts.readonly && !ts.managed) ts.eligible.add(row);
+      const readonlyRow2 = Boolean(ts.managed || row.record.model?.readonly);
+      const conflict2 = hasAliasConflict(ts, row);
+      if (row.record.saved && !ts.readonly && !readonlyRow2 && !conflict2) ts.eligible.add(row);
       else {
         ts.eligible.delete(row);
         ts.selected.delete(row);
+      }
+      if (readonlyRow2 || conflict2 || !canUseSmartTools(ts)) {
+        cancelRowSuggest(row);
+        removeRowSuggestBar(row);
       }
       paintCheckbox(ts, row);
       return;
@@ -3103,10 +3542,16 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
       createTail(ts, row, passive);
     }
     row.record = recordFor(ts, row);
-    if (row.record.saved && !ts.readonly) ts.eligible.add(row);
+    const readonlyRow = Boolean(ts.managed || row.record.model?.readonly);
+    const conflict = hasAliasConflict(ts, row);
+    if (row.record.saved && !ts.readonly && !readonlyRow && !conflict) ts.eligible.add(row);
     else {
       ts.eligible.delete(row);
       ts.selected.delete(row);
+    }
+    if (readonlyRow || conflict || !canUseSmartTools(ts)) {
+      cancelRowSuggest(row);
+      removeRowSuggestBar(row);
     }
     const pending = row.id ? getPendingModel(pendingScopeFor(ts.providerId), row.id) : null;
     if (passive) {
@@ -3121,12 +3566,12 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
       }
       row.tail.setAttribute("data-ekdp-mc-readonly-status", ts.statusCode);
     } else {
-      const summary = !row.record.saved && pending ? `待随保存写入：${formatSuggestionSummary(pending)}` : row.record.reason || (row.record.slashReadbackLimited ? "含 / 模型（可写入）" : summarizeModelCapabilities(row.record.model, ts.managed));
-      setTextIfChanged(row.label, ts.managed ? "只读" : !row.record.saved && pending ? "已配 · 待保存" : "能力与限制");
+      const summary = !row.record.saved && pending ? `待随保存写入：${formatSuggestionSummary(pending)}` : row.record.reason || (readonlyRow && row.record.model?.readonlyReason ? row.record.model.readonlyReason : row.record.slashReadbackLimited ? "含 / 模型（可写入）" : summarizeModelCapabilities(row.record.model, readonlyRow));
+      setTextIfChanged(row.label, readonlyRow ? "只读" : !row.record.saved && pending ? "已配 · 待保存" : "能力与限制");
       row.tail.setAttribute("data-ekdp-mc-summary", summary);
       row.tail.setAttribute("aria-label", `${row.id || "新模型"}的能力与限制，${summary}`);
       row.tail.title = summary;
-      row.dot.hidden = ts.managed || !pending && !hasCustomModelConfig(row.record.model);
+      row.dot.hidden = readonlyRow || !pending && !hasCustomModelConfig(row.record.model);
     }
     row.select.setAttribute("aria-label", `选择模型 ${row.id}`);
     paintCheckbox(ts, row);
@@ -3139,6 +3584,22 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
     }
     const id = String(row.fields.id.value ?? "").trim();
     if (id === row.id) return;
+    const scope2 = pendingScopeFor(isNewForm(ts) ? "" : ts.providerId);
+    if (row.id && !hasAliasConflict(ts, row)) {
+      const draft = getPendingModel(scope2, row.id);
+      if (draft) {
+        row.renamedDraft = draft;
+        deletePendingModel(scope2, row.id);
+      }
+    }
+    if (id && row.renamedDraft && !ts.byId.has(id) && !getPendingModel(scope2, id)) {
+      const targetAlias = rowAlias(id);
+      const aliasConflict = targetAlias && [...ts.aliases.get(targetAlias) ?? []].some((item) => item !== row);
+      if (!aliasConflict) {
+        setPendingModel(scope2, id, row.renamedDraft);
+        row.renamedDraft = null;
+      }
+    }
     const priorAlias = rowAlias(row.id);
     const nextAlias = rowAlias(id);
     if (opened?.row === row || opened?.ids?.includes(row.id)) close(true);
@@ -3155,10 +3616,14 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
   }
   function addRow(ts, node, fields) {
     if (ts.nativeGrid) {
+      let projectAfterIdentityChange2 = function(event) {
+        idInput2(event);
+        if (stillMounted(ts)) projectTable(ts);
+      };
       node.setAttribute("data-ekdp-mc-row", "1");
       const rowClick = (event) => {
         if (!ts.selecting || isNewForm(ts) || ts.catalog) return;
-        if (event.target?.closest?.("input, button, [data-ekdp-mc-mount]")) return;
+        if (event.target?.closest?.("input, button, select, textarea, label, a, [data-ekdp-mc-mount]")) return;
         const targetRow = ts.rows.get(node);
         if (!targetRow || !ts.eligible.has(targetRow)) return;
         event.preventDefault?.();
@@ -3185,10 +3650,20 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
         candidates: [],
         activeCandidateIdx: 0
       };
+      const startIdComposition2 = () => {
+        row2.composingId = true;
+      };
+      const endIdComposition2 = () => {
+        row2.composingId = false;
+        handleRowInput(ts, row2, true);
+        if (canUseSmartTools(ts) && !row2.record?.model?.readonly && !hasAliasConflict(ts, row2)) {
+          scheduleRowSuggest(ts, row2, INLINE_SUGGEST_DEBOUNCE_MS);
+        }
+      };
       const idInput2 = (event) => {
         if (event.isComposing || row2.composingId) return;
         handleRowInput(ts, row2, true);
-        if (canUseSmartTools(ts)) {
+        if (canUseSmartTools(ts) && !row2.record?.model?.readonly && !hasAliasConflict(ts, row2)) {
           const nextId = String(row2.fields.id.value ?? "").trim();
           if (nextId.length < 2) {
             cancelRowSuggest(row2);
@@ -3196,10 +3671,13 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
           } else if (nextId !== row2.dismissedId) {
             scheduleRowSuggest(ts, row2, INLINE_SUGGEST_DEBOUNCE_MS);
           }
+        } else {
+          cancelRowSuggest(row2);
+          removeRowSuggestBar(row2);
         }
       };
       const idBlur2 = () => {
-        if (row2.composingId || !canUseSmartTools(ts)) return;
+        if (row2.composingId || !canUseSmartTools(ts) || row2.record?.model?.readonly || hasAliasConflict(ts, row2)) return;
         const nextId = String(row2.fields.id.value ?? "").trim();
         if (nextId.length >= 2 && nextId !== row2.lastQueriedId && nextId !== row2.dismissedId) void runRowSuggest(ts, row2);
       };
@@ -3212,7 +3690,10 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
         contextInput2(event);
       };
       fields.id.addEventListener("input", idInput2);
+      fields.id.addEventListener("compositionstart", startIdComposition2);
+      fields.id.addEventListener("compositionend", endIdComposition2);
       fields.id.addEventListener("blur", idBlur2);
+      fields.id.addEventListener("change", projectAfterIdentityChange2);
       fields.context.addEventListener("input", contextInput2);
       fields.context.addEventListener("compositionstart", startComposition2);
       fields.context.addEventListener("compositionend", endComposition2);
@@ -3221,7 +3702,10 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
         removeRowSuggestBar(row2);
         node.removeEventListener("click", rowClick);
         fields.id.removeEventListener("input", idInput2);
+        fields.id.removeEventListener("compositionstart", startIdComposition2);
+        fields.id.removeEventListener("compositionend", endIdComposition2);
         fields.id.removeEventListener("blur", idBlur2);
+        fields.id.removeEventListener("change", projectAfterIdentityChange2);
         fields.context.removeEventListener("input", contextInput2);
         fields.context.removeEventListener("compositionstart", startComposition2);
         fields.context.removeEventListener("compositionend", endComposition2);
@@ -3263,13 +3747,15 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
     const endIdComposition = (event) => {
       row.composingId = false;
       handleRowInput(ts, row, true);
-      if (canUseSmartTools(ts)) scheduleRowSuggest(ts, row, INLINE_SUGGEST_DEBOUNCE_MS);
+      if (canUseSmartTools(ts) && !row.record?.model?.readonly && !hasAliasConflict(ts, row)) {
+        scheduleRowSuggest(ts, row, INLINE_SUGGEST_DEBOUNCE_MS);
+      }
       void event;
     };
     const idInput = (event) => {
       if (event.isComposing || row.composingId) return;
       handleRowInput(ts, row, true);
-      if (canUseSmartTools(ts)) {
+      if (canUseSmartTools(ts) && !row.record?.model?.readonly && !hasAliasConflict(ts, row)) {
         const nextId = String(row.fields.id.value ?? "").trim();
         if (nextId.length < 2) {
           cancelRowSuggest(row);
@@ -3277,10 +3763,13 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
         } else if (nextId !== row.dismissedId) {
           scheduleRowSuggest(ts, row, INLINE_SUGGEST_DEBOUNCE_MS);
         }
+      } else {
+        cancelRowSuggest(row);
+        removeRowSuggestBar(row);
       }
     };
     const idBlur = () => {
-      if (row.composingId || !canUseSmartTools(ts)) return;
+      if (row.composingId || !canUseSmartTools(ts) || row.record?.model?.readonly || hasAliasConflict(ts, row)) return;
       const nextId = String(row.fields.id.value ?? "").trim();
       if (nextId.length >= 2 && nextId !== row.lastQueriedId && nextId !== row.dismissedId) {
         void runRowSuggest(ts, row);
@@ -3345,6 +3834,9 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
       ts.selected.delete(row);
       ts.busyEligible.delete(row);
       ts.busySelected.delete(row);
+      if (row.id && ![...shape.fields.values()].some((fields) => String(fields.id.value ?? "").trim() === row.id)) {
+        deletePendingModel(pendingScopeFor(isNewForm(ts) ? "" : ts.providerId), row.id);
+      }
       row.dispose();
       ts.rows.delete(node);
     }
@@ -3363,8 +3855,18 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
     if (ts.providerId !== next.providerId) {
       close(true);
       closeDiscoverDrawer(ts);
+      setCatalogPreview(ts, null);
+      ts.catalog?.abort();
+      ts.discovering?.abort();
       ts.selecting = false;
       ts.selected.clear();
+      for (const row of ts.rows.values()) {
+        cancelRowSuggest(row);
+        removeRowSuggestBar(row);
+        row.renamedDraft = null;
+        row.dismissedId = "";
+        row.lastQueriedId = "";
+      }
     }
     Object.assign(ts, {
       providerId: next.providerId,
@@ -3706,6 +4208,65 @@ function writeOfficialCapabilities(dialog, targets) {
     });
   }
 }
+function readModelRevision(model) {
+  return typeof model?.revision === "string" && model.revision.trim() ? model.revision : void 0;
+}
+function hasInvalidExplicitRevision(model) {
+  if (!model) return false;
+  return model.revision === null || typeof model.revision === "string" && !model.revision.trim();
+}
+function readModelRevisionPair(model) {
+  const expectedRevision = readModelRevision(model);
+  const originalModelId = typeof model?.modelId === "string" && model.modelId.trim() ? model.modelId.trim() : void 0;
+  return expectedRevision !== void 0 && originalModelId ? { expectedRevision, originalModelId } : null;
+}
+function readPendingRevisionPair(pending) {
+  if (!pending || typeof pending !== "object") return null;
+  const expectedRevision = typeof pending.expectedRevision === "string" && pending.expectedRevision.trim() ? pending.expectedRevision : void 0;
+  const originalModelId = typeof pending.originalModelId === "string" && pending.originalModelId.trim() ? pending.originalModelId.trim() : void 0;
+  return expectedRevision !== void 0 && originalModelId ? { expectedRevision, originalModelId } : null;
+}
+function readPendingOutputSize(pending) {
+  if (!pending || typeof pending !== "object" || !Object.hasOwn(pending, "max_output_size")) return void 0;
+  const val = pending.max_output_size;
+  if (val === null) return null;
+  if (typeof val === "number" && Number.isSafeInteger(val) && val > 0) return val;
+  return void 0;
+}
+function isOfficialCancelButton(node) {
+  if (!node || inOwnPanel(node)) return false;
+  if (node.classList?.contains?.("ui-dialog__close")) return true;
+  if (node.classList?.contains?.("ui-button--primary")) return false;
+  return Boolean(node.closest?.(".ui-dialog__foot")) && /^(取消|关闭|Cancel|Close)$/i.test(String(node.textContent || "").trim());
+}
+function isOfficialCancelTarget(dialogEl, target) {
+  if (!target || inOwnPanel(target)) return false;
+  const closeBtn = dialogEl.querySelector?.(".ui-dialog__close");
+  if (closeBtn && (target === closeBtn || target.closest?.(".ui-dialog__close") === closeBtn)) return true;
+  const btn = target.closest?.("button") || (target.tagName === "BUTTON" ? target : null);
+  return Boolean(btn && isOfficialCancelButton(btn));
+}
+function findOfficialCancelButtons(dialogEl) {
+  const buttons = [];
+  const closeBtn = dialogEl.querySelector?.(".ui-dialog__close");
+  if (closeBtn && !inOwnPanel(closeBtn)) buttons.push(closeBtn);
+  const foot = dialogEl.querySelector?.(".ui-dialog__foot");
+  for (const btn of foot?.querySelectorAll?.("button") ?? []) {
+    if (isOfficialCancelButton(btn) && !buttons.includes(btn)) buttons.push(btn);
+  }
+  return buttons;
+}
+function nativeFieldsSignature(vals) {
+  return JSON.stringify({
+    model: vals.model,
+    contextText: vals.contextText,
+    outputText: vals.outputText,
+    efforts: vals.efforts,
+    image_in: vals.capStates.image_in,
+    video_in: vals.capStates.video_in,
+    dynamically_loaded_tools: vals.capStates.dynamically_loaded_tools
+  });
+}
 function mountOfficialDialogPanel(ctx, dialogEl, options = {}) {
   const doc = dialogEl?.ownerDocument || globalThis.document;
   const store = options.store;
@@ -3715,19 +4276,61 @@ function mountOfficialDialogPanel(ctx, dialogEl, options = {}) {
   const managed = Boolean(options.managed) || options.readonlyReason === "managed";
   if (!managed && options.providerId && String(options.providerId).startsWith("managed:")) return null;
   const providerId = managed ? "" : String(options.providerId || "").trim();
-  const scopeKey = managed ? "" : options.newForm ? pendingScopeFor("") : pendingScopeFor(providerId);
+  const optionsReadonly = managed || Boolean(options.readonly) || options.readonlyReason === "registry" || Boolean(options.readonlyReason);
+  const scopeKey = optionsReadonly ? "" : options.newForm ? pendingScopeFor("") : pendingScopeFor(providerId);
   const disposers = [];
   const releaseStyles = acquireStyles(dialogEl, "dialog");
   disposers.push(releaseStyles);
   let disposed = false;
   let saving = false;
+  let recovering = false;
+  let refreshingBaseline = false;
+  let autoRetriedBaseline = false;
+  let baselineLoadFailed = false;
+  let needsBaselineRecovery = false;
+  let hadInitialPending = false;
+  let hasSavedBaseline = false;
+  let refreshEpoch = 0;
   let replayingOfficialConfirm = false;
   let effortWrite = Promise.resolve();
   let effortError = null;
+  let lateReadonly = false;
+  let lateReadonlyReason = "";
+  let nativeTouched = false;
+  let outputTouched = false;
+  let pendingRevisionPair = null;
+  let basePendingMaxOutput;
+  let boundConfirm = null;
+  let boundCancelButtons = [];
+  const handledClickEvents = /* @__PURE__ */ new WeakSet();
+  const initialNativeSig = nativeFieldsSignature(initial);
   const sync = connectSync(doc.defaultView, store);
   disposers.push(sync.release);
   const root = createNode(doc, "section", "ekdp-mc-dialog-enhance");
-  const live = () => !disposed && root.isConnected && isVisible(dialogEl);
+  const live = () => !disposed && root.isConnected && dialogEl.isConnected !== false && dialogEl.querySelector?.(`[${PANEL_ATTR}]`) === root && isVisible(dialogEl);
+  const rowValid = (modelId) => {
+    if (options.rowContextInput && options.rowContextInput.isConnected === false) return false;
+    if (typeof options.validateRow === "function" && !options.validateRow(modelId)) return false;
+    return true;
+  };
+  let openingModel = null;
+  let openingRevision;
+  let openingHasInvalidRevision = false;
+  let openingBaselineLimits = null;
+  const currentReadonly = () => optionsReadonly || lateReadonly || Boolean(openingModel?.managed || openingModel?.readonly);
+  const currentReadonlyText = () => {
+    if (managed || openingModel?.managed || options.readonlyReason === "managed") {
+      return "内置订阅供应商由官方托管，能力只读";
+    }
+    if (options.readonlyReason === "registry") {
+      return "注册表（api.json）模型为只读，无法直接修改";
+    }
+    if (options.readonlyReason) return String(options.readonlyReason);
+    if (lateReadonlyReason) return lateReadonlyReason;
+    if (openingModel?.readonlyReason) return openingModel.readonlyReason;
+    if (openingModel?.readonly || options.readonly) return "该模型为只读，无法直接修改";
+    return "";
+  };
   root.setAttribute(PANEL_ATTR, "1");
   root.setAttribute("aria-label", "扩展模型能力");
   const theme = ctx.ui?.theme?.()?.scheme === "dark" ? "dark" : "light";
@@ -3740,12 +4343,13 @@ function mountOfficialDialogPanel(ctx, dialogEl, options = {}) {
   const thinkingRow = createNode(doc, "div", "ekdp-mc-de-row");
   thinkingRow.append(createNode(doc, "span", "ekdp-mc-de-label", "思考模式"));
   const thinkingPills = createNode(doc, "div", "ekdp-mc-de-pills");
+  thinkingPills.classList.add("ekdp-mc-de-modes");
   thinkingPills.setAttribute("role", "group");
   thinkingPills.setAttribute("aria-label", "思考模式");
   const thinkingButtons = {};
   for (const [mode, label] of [["none", "关闭思考"], ["toggle", "可切换"], ["always", "始终思考"]]) {
     const btn = button(doc, "ekdp-mc-de-pill", label, `thinking-${mode}`, () => {
-      if (managed) return;
+      if (currentReadonly() || saving || recovering) return;
       state.thinking = mode;
       state.dirty = true;
       if (mode !== "none" && state.currentEfforts().length === 0) {
@@ -3758,69 +4362,65 @@ function mountOfficialDialogPanel(ctx, dialogEl, options = {}) {
     thinkingPills.append(btn);
   }
   thinkingRow.append(thinkingPills);
-  const adaptiveRow = createNode(doc, "div", "ekdp-mc-de-row");
-  adaptiveRow.append(createNode(doc, "span", "ekdp-mc-de-label", "自适应思考"));
-  const adaptiveBtn = button(doc, "ekdp-mc-de-switch", "", "adaptive-toggle", () => {
-    if (managed) return;
-    state.adaptiveThinking = !state.adaptiveThinking;
-    state.dirty = true;
-    renderState();
-  });
-  adaptiveBtn.setAttribute("role", "switch");
-  adaptiveBtn.setAttribute("data-ekdp-mc-adaptive", "1");
-  adaptiveRow.append(adaptiveBtn);
   const effortRow = createNode(doc, "div", "ekdp-mc-de-row");
   effortRow.append(createNode(doc, "span", "ekdp-mc-de-label", "思考等级快捷预设"));
   const presetRow = createNode(doc, "div", "ekdp-mc-de-pills");
   for (const preset of EFFORT_PRESETS) {
     presetRow.append(button(doc, "ekdp-mc-de-chip", preset.label, `effort-preset-${preset.label}`, () => {
-      if (!managed) void applyEfforts(preset.values);
+      if (!currentReadonly()) void applyEfforts(preset.values);
     }));
   }
+  const tokenRow = createNode(doc, "div", "ekdp-mc-de-pills ekdp-mc-de-tokens");
+  tokenRow.setAttribute("role", "group");
+  tokenRow.setAttribute("aria-label", "逐项增减思考档位");
+  presetRow.append(tokenRow);
   for (const token of STANDARD_EFFORTS) {
     const chip = button(doc, "ekdp-mc-de-chip ekdp-mc-de-chip--token", token, `effort-token-${token}`, () => {
-      if (managed) return;
+      if (currentReadonly()) return;
       const cur = state.currentEfforts();
       const next = cur.includes(token) ? cur.filter((v) => v !== token) : [...cur, token];
       void applyEfforts(next);
     });
     chip.setAttribute("data-ekdp-mc-effort-token", token);
-    presetRow.append(chip);
+    tokenRow.append(chip);
   }
   effortRow.append(presetRow);
   const effortInputsGrid = createNode(doc, "div", "ekdp-mc-de-grid2");
   const defaultWrap = createNode(doc, "div", "ekdp-mc-de-field");
-  const defaultLabel = createNode(doc, "label", "ekdp-mc-de-label", "默认思考强度");
+  const defaultLabel = createNode(doc, "label", "ekdp-mc-de-label", "默认思考强度（只读）");
   const defaultInput = createNode(doc, "input", "ui-input ekdp-mc-de-input");
   defaultInput.type = "text";
-  defaultInput.placeholder = "可选，例如 high";
+  defaultInput.readOnly = true;
+  defaultInput.disabled = true;
+  defaultInput.setAttribute("aria-readonly", "true");
+  defaultInput.placeholder = "未设置";
+  defaultInput.setAttribute("aria-label", defaultLabel.textContent);
   defaultInput.setAttribute("data-ekdp-mc-default-effort", "1");
-  defaultInput.addEventListener("input", () => {
-    state.defaultEffort = defaultInput.value;
-    state.dirty = true;
-  });
   defaultWrap.append(defaultLabel, defaultInput);
   const offWrap = createNode(doc, "div", "ekdp-mc-de-field");
   const offLabel = createNode(doc, "label", "ekdp-mc-de-label", "关闭思考强度值");
   const offInput = createNode(doc, "input", "ui-input ekdp-mc-de-input");
   offInput.type = "text";
+  offInput.setAttribute("aria-label", offLabel.textContent);
   offInput.placeholder = "可选，例如 none / minimal";
   offInput.setAttribute("data-ekdp-mc-off-effort", "1");
   offInput.addEventListener("input", () => {
+    if (currentReadonly() || saving || recovering) return;
     state.offEffort = offInput.value;
     state.dirty = true;
   });
   offWrap.append(offLabel, offInput);
   effortInputsGrid.append(defaultWrap, offWrap);
   const toolRow = createNode(doc, "div", "ekdp-mc-de-row");
-  toolRow.append(createNode(doc, "span", "ekdp-mc-de-label", "工具调用 tool_use"));
+  toolRow.append(createNode(doc, "span", "ekdp-mc-de-label", "工具调用"));
   const toolBtn = button(doc, "ekdp-mc-de-switch", "", "tool-use-toggle", () => {
-    if (managed) return;
+    if (currentReadonly() || saving || recovering) return;
     state.toolUse = !state.toolUse;
     state.dirty = true;
     renderState();
   });
   toolBtn.setAttribute("role", "switch");
+  toolBtn.setAttribute("aria-label", "工具调用");
   toolBtn.setAttribute("data-ekdp-mc-tool-use", "1");
   toolRow.append(toolBtn);
   const statusEl = createNode(doc, "p", "ekdp-mc-de-status");
@@ -3828,14 +4428,16 @@ function mountOfficialDialogPanel(ctx, dialogEl, options = {}) {
   statusEl.setAttribute("data-ekdp-mc-dialog-status", "1");
   const actions = createNode(doc, "div", "ekdp-mc-de-actions");
   const saveBtn = button(doc, "ekdp-mc-d-primary", "保存能力并关闭弹窗", "save-dialog", () => void save({ closeAfter: true }));
+  const recoverBtn = button(doc, "ekdp-mc-de-chip", "重新读取配置", "recover-baseline", () => void recoverBaseline());
+  recoverBtn.hidden = true;
+  recoverBtn.setAttribute("data-ekdp-mc-recover-baseline", "1");
   const hintEl = createNode(doc, "span", "ekdp-mc-de-hint", "点下方「保存」或官方「确定」会一并写入扩展字段");
-  actions.append(saveBtn, hintEl);
-  root.append(titleRow, thinkingRow, adaptiveRow, effortRow, effortInputsGrid, toolRow, statusEl, actions);
+  actions.append(saveBtn, recoverBtn, hintEl);
+  root.append(titleRow, thinkingRow, effortRow, effortInputsGrid, toolRow, statusEl, actions);
   const body = dialogEl.querySelector?.(".ui-dialog__body") || initial.pmadRoot;
   body.append(root);
   const state = {
     thinking: "toggle",
-    adaptiveThinking: false,
     defaultEffort: "",
     offEffort: "",
     toolUse: true,
@@ -3856,39 +4458,92 @@ function mountOfficialDialogPanel(ctx, dialogEl, options = {}) {
     const key = `${providerId}/${modelId}`;
     return store.receipts?.get?.(key) || store.snapshot?.byKey?.get?.(key) || null;
   }
-  let openingModel;
-  function seedFromRecord(model) {
+  function snapshotHasRevisions() {
+    const byKey = store.snapshot?.byKey;
+    if (byKey && typeof byKey.values === "function") {
+      for (const item of byKey.values()) {
+        if (readModelRevision(item) !== void 0 || hasInvalidExplicitRevision(item)) return true;
+      }
+    }
+    if (store.receipts && typeof store.receipts.values === "function") {
+      for (const item of store.receipts.values()) {
+        if (readModelRevision(item) !== void 0 || hasInvalidExplicitRevision(item)) return true;
+      }
+    }
+    return false;
+  }
+  function isMissingRevision(model) {
+    if (!model) return false;
+    return readModelRevision(model) === void 0 && (hasInvalidExplicitRevision(model) || snapshotHasRevisions());
+  }
+  function hasWriteBaseline() {
+    if (hasSavedBaseline || hadInitialPending) return true;
+    if (openingRevision !== void 0 || pendingRevisionPair !== null) return true;
+    if (openingModel && !openingHasInvalidRevision && !snapshotHasRevisions()) return true;
+    return false;
+  }
+  function hasStartedEditing() {
+    if (state.dirty || nativeTouched || outputTouched || state.effortsOverride !== null) return true;
+    if (String(offInput.value ?? "") !== state.offEffort) return true;
+    const vals = readOfficialDialogValues(dialogEl);
+    if (vals.model !== initial.model) return true;
+    if (nativeFieldsSignature(vals) !== initialNativeSig) return true;
+    return false;
+  }
+  function canAutoRetryBaseline() {
+    return !autoRetriedBaseline && !optionsReadonly && !options.newForm && Boolean(providerId) && typeof store.refresh === "function" && live() && !saving && !recovering && !currentReadonly() && !hasWriteBaseline() && !hasStartedEditing() && rowValid(initial.model);
+  }
+  function canOfferRecovery() {
+    return needsBaselineRecovery && !optionsReadonly && !options.newForm && Boolean(providerId) && typeof store.refresh === "function" && !currentReadonly() && !hasWriteBaseline() && readOfficialDialogValues(dialogEl).model === initial.model;
+  }
+  function seedFromRecord(model, { isLate = false } = {}) {
     openingModel = model;
     const pending = scopeKey ? getPendingModel(scopeKey, currentModelId()) : null;
+    const pendingPair = readPendingRevisionPair(pending);
+    const sameOriginalPendingPair = pendingPair && pendingPair.originalModelId === initial.model ? pendingPair : null;
+    const modelRevision = readModelRevision(model);
+    openingRevision = sameOriginalPendingPair ? sameOriginalPendingPair.expectedRevision : modelRevision;
+    openingHasInvalidRevision = sameOriginalPendingPair ? false : hasInvalidExplicitRevision(model);
+    openingBaselineLimits = model ? {
+      max_context_size: model.maxContextSize || void 0,
+      max_output_size: model.maxOutputSize ?? null
+    } : null;
+    pendingRevisionPair = pendingPair || readModelRevisionPair(model);
+    basePendingMaxOutput = readPendingOutputSize(pending);
     const base = model || {};
+    const nativeEffortsNow = readOfficialDialogValues(dialogEl).efforts;
     state.thinking = base.thinking || "toggle";
-    state.adaptiveThinking = Boolean(base.adaptiveThinking);
+    if (isLate && nativeEffortsNow.length > 0 && state.thinking === "none") {
+      state.thinking = "toggle";
+    }
     state.defaultEffort = typeof base.defaultEffort === "string" ? base.defaultEffort : "";
-    state.offEffort = typeof base.offEffort === "string" ? base.offEffort : "";
+    const baseOff = typeof base.offEffort === "string" ? base.offEffort.trim() : "";
+    state.offEffort = baseOff;
     state.toolUse = base.knownCaps ? base.knownCaps.includes("tool_use") : true;
     if (pending) {
       if (pending.thinking) state.thinking = pending.thinking;
-      if (typeof pending.adaptive_thinking === "boolean") state.adaptiveThinking = pending.adaptive_thinking;
-      if (typeof pending.default_effort === "string") state.defaultEffort = pending.default_effort;
-      if (typeof pending.off_effort === "string") state.offEffort = pending.off_effort;
+      if (typeof pending.off_effort === "string" && pending.off_effort.trim()) state.offEffort = pending.off_effort.trim();
       if (Array.isArray(pending.capabilities)) state.toolUse = pending.capabilities.includes("tool_use");
     }
     defaultInput.value = state.defaultEffort;
     offInput.value = state.offEffort;
+    offInput.title = baseOff ? "已有关闭思考强度值不支持清空，仅可修改为非空值" : "";
   }
+  hadInitialPending = Boolean(scopeKey ? getPendingModel(scopeKey, initial.model) : null);
   seedFromRecord(findModel());
   function applyEfforts(values) {
-    if (disposed || saving || managed) return;
+    if (disposed || saving || recovering || currentReadonly()) return;
     const clean = [...new Set(values.map((v) => String(v).trim().toLowerCase()).filter((v) => v && v !== "no"))];
     if (clean.length && state.thinking === "none") state.thinking = "toggle";
     state.effortsOverride = clean;
     state.dirty = true;
     renderState();
+    const isActiveWrite = () => live() && !currentReadonly();
     effortWrite = effortWrite.then(async () => {
-      if (!live() || state.effortsOverride !== clean) return;
+      if (!isActiveWrite() || state.effortsOverride !== clean) return;
       effortError = null;
       try {
-        await writeOfficialEfforts(dialogEl, clean, live);
+        await writeOfficialEfforts(dialogEl, clean, isActiveWrite);
       } catch (error) {
         effortError = error;
         if (live()) {
@@ -3905,34 +4560,60 @@ function mountOfficialDialogPanel(ctx, dialogEl, options = {}) {
   const onEffortInput = (event) => {
     if (!state.effortsOverride && !saving && event.target?.closest?.(".pmad-efforts")) effortError = null;
   };
+  const onNativeFieldChange = (event) => {
+    if (inOwnPanel(event?.target) || saving || recovering || state.effortsOverride) return;
+    if (event?.target?.closest?.("input.ui-input, .pmad-efforts")) {
+      nativeTouched = true;
+      const currentInputs = officialInputList(dialogEl.querySelector?.(".pmad") || dialogEl);
+      if (currentInputs[2] && event.target === currentInputs[2]) outputTouched = true;
+      if (needsBaselineRecovery) renderState();
+    }
+  };
+  const onNativeControlClick = (event) => {
+    if (inOwnPanel(event?.target) || saving || recovering || state.effortsOverride) return;
+    if (event?.target?.closest?.(".pmad-cap, [role=switch], .pmad-effort-remove, .pmad-efforts button")) {
+      nativeTouched = true;
+    }
+  };
   initial.pmadRoot.addEventListener("input", onEffortInput);
-  disposers.push(() => initial.pmadRoot.removeEventListener("input", onEffortInput));
+  initial.pmadRoot.addEventListener("input", onNativeFieldChange, true);
+  initial.pmadRoot.addEventListener("change", onNativeFieldChange, true);
+  initial.pmadRoot.addEventListener("click", onNativeControlClick, true);
+  disposers.push(() => {
+    initial.pmadRoot.removeEventListener("input", onEffortInput);
+    initial.pmadRoot.removeEventListener("input", onNativeFieldChange, true);
+    initial.pmadRoot.removeEventListener("change", onNativeFieldChange, true);
+    initial.pmadRoot.removeEventListener("click", onNativeControlClick, true);
+  });
   function renderState() {
+    const readOnly = currentReadonly();
+    const busy = saving || recovering;
     for (const [mode, btn] of Object.entries(thinkingButtons)) {
       const selected = state.thinking === mode;
       btn.classList.toggle("is-selected", selected);
       btn.setAttribute("aria-pressed", String(selected));
-      btn.disabled = managed || saving;
+      btn.disabled = readOnly || busy;
     }
-    adaptiveBtn.setAttribute("aria-checked", String(Boolean(state.adaptiveThinking)));
-    adaptiveBtn.classList.toggle("is-on", Boolean(state.adaptiveThinking));
-    adaptiveBtn.textContent = state.adaptiveThinking ? "开启" : "关闭";
-    const adaptiveEnabled = !managed && state.thinking === "toggle";
-    adaptiveBtn.disabled = !adaptiveEnabled || saving;
-    adaptiveBtn.classList.toggle("is-disabled", !adaptiveEnabled);
-    defaultInput.disabled = managed || saving;
-    offInput.disabled = managed || saving;
+    defaultInput.readOnly = true;
+    defaultInput.disabled = true;
+    offInput.disabled = readOnly || busy;
     toolBtn.setAttribute("aria-checked", String(Boolean(state.toolUse)));
     toolBtn.classList.toggle("is-on", Boolean(state.toolUse));
     toolBtn.textContent = state.toolUse ? "开启" : "关闭";
-    toolBtn.disabled = managed || saving;
-    presetBtn.disabled = managed || saving;
-    for (const chip of presetRow.querySelectorAll("button")) chip.disabled = managed || saving;
-    saveBtn.disabled = saving;
-    saveBtn.textContent = saving ? "保存中…" : managed ? "官方托管模型仅作预览" : findModel() ? "保存能力并关闭弹窗" : "暂存能力并关闭弹窗（随表单保存）";
-    saveBtn.hidden = managed;
-    if (managed) {
-      hintEl.textContent = "内置订阅供应商由官方托管，能力只读";
+    toolBtn.disabled = readOnly || busy;
+    presetBtn.disabled = readOnly || busy;
+    for (const chip of presetRow.querySelectorAll("button")) chip.disabled = readOnly || busy;
+    const isKnownSaved = !options.pendingOnly && !options.newForm && currentModelId() === initial.model && Boolean(openingModel || findModel());
+    const showRecover = canOfferRecovery();
+    recoverBtn.hidden = !showRecover;
+    recoverBtn.disabled = !showRecover || busy || refreshingBaseline;
+    recoverBtn.textContent = recovering ? "读取中…" : "重新读取配置";
+    saveBtn.disabled = busy || readOnly;
+    saveBtn.textContent = saving ? "保存中…" : readOnly ? "只读模型仅作预览" : isKnownSaved ? "保存能力并关闭弹窗" : "暂存并关闭";
+    saveBtn.hidden = readOnly;
+    if (!readOnly) setTextIfChanged(hintEl, showRecover ? "先点重新读取配置，再保存当前修改" : isKnownSaved ? "确认后保存模型能力。" : "点「暂存并关闭」或「确定」后，还需在供应商表单中点「保存」。");
+    if (readOnly) {
+      hintEl.textContent = currentReadonlyText() || "该模型为只读，能力只读";
       setTextIfChanged(statusEl, hintEl.textContent);
     }
   }
@@ -3940,7 +4621,7 @@ function mountOfficialDialogPanel(ctx, dialogEl, options = {}) {
     const vals = readOfficialDialogValues(dialogEl);
     const modelId = vals.model;
     if (!modelId) return { error: "模型 ID 不能为空。" };
-    if (options.validateRow && !options.validateRow(modelId) || modelId !== initial.model && findModel(modelId)) {
+    if (!rowValid(modelId) || modelId !== initial.model && findModel(modelId)) {
       return { error: "模型 ID 重复或原表格行已变化，请重新核对。" };
     }
     const ctxParsed = parseTokenSize(vals.contextText);
@@ -3948,15 +4629,31 @@ function mountOfficialDialogPanel(ctx, dialogEl, options = {}) {
       return { error: ctxParsed.error || "上下文长度需要为正整数。" };
     }
     const context = ctxParsed.value;
-    let output = null;
-    if (vals.outputText) {
-      const outParsed = parseTokenSize(vals.outputText);
+    const outputTrimmed = vals.outputText;
+    const outputEdited = outputTouched || outputTrimmed !== initial.outputText;
+    let output;
+    if (outputEdited) {
+      if (!outputTrimmed) {
+        output = null;
+      } else {
+        const outParsed = parseTokenSize(outputTrimmed);
+        if (outParsed.error || outParsed.value === null || !Number.isSafeInteger(outParsed.value) || outParsed.value <= 0) {
+          return { error: outParsed.error || "最大输出长度需要为正整数，或留空。" };
+        }
+        output = outParsed.value;
+      }
+    } else if (outputTrimmed) {
+      const outParsed = parseTokenSize(outputTrimmed);
       if (outParsed.error || outParsed.value === null || !Number.isSafeInteger(outParsed.value) || outParsed.value <= 0) {
         return { error: outParsed.error || "最大输出长度需要为正整数，或留空。" };
       }
       output = outParsed.value;
+    } else if (basePendingMaxOutput !== void 0) {
+      output = basePendingMaxOutput;
+    } else if (openingModel?.maxOutputSize !== void 0) {
+      output = openingModel.maxOutputSize;
     }
-    if (output !== null && output > context) {
+    if (typeof output === "number" && output > context) {
       return { error: "最大输出长度不能超过上下文长度。" };
     }
     const efforts = state.thinking === "none" ? [] : [...new Set(state.currentEfforts().map((v) => v.trim().toLowerCase()).filter((v) => v && v !== "no"))];
@@ -3970,38 +4667,41 @@ function mountOfficialDialogPanel(ctx, dialogEl, options = {}) {
     if (state.toolUse) caps.push("tool_use");
     if (state.thinking === "toggle") caps.push("thinking");
     if (state.thinking === "always") caps.push("always_thinking");
-    const defaultEffort = state.thinking === "none" ? "" : state.defaultEffort.trim().toLowerCase();
-    if (defaultEffort && !efforts.includes(defaultEffort)) {
-      efforts.push(defaultEffort);
+    const sameModelRecord = modelId === initial.model ? openingModel : null;
+    const baseOffEffort = typeof sameModelRecord?.offEffort === "string" ? sameModelRecord.offEffort.trim() : "";
+    const offEffort = state.offEffort.trim();
+    if (baseOffEffort && !offEffort) {
+      return { error: "已有的关闭思考强度值不支持清空，请保留或填写新的非空值。" };
     }
     const edit = {
       capabilities: [.../* @__PURE__ */ new Set([...caps, ...customCaps])],
       thinking: state.thinking,
       support_efforts: efforts,
-      max_context_size: context,
-      max_output_size: output,
-      default_effort: defaultEffort,
-      off_effort: state.offEffort.trim()
+      max_context_size: context
     };
-    if (state.thinking === "toggle") edit.adaptive_thinking = Boolean(state.adaptiveThinking);
+    if (output !== void 0) edit.max_output_size = output;
+    if (offEffort) edit.off_effort = offEffort;
     return { modelId, edit };
   }
   function findOfficialConfirm() {
     const foot = dialogEl.querySelector?.(".ui-dialog__foot");
     if (!foot) return null;
     const buttons = [...foot.querySelectorAll?.("button") ?? []];
-    return buttons.find((btn) => btn.classList?.contains?.("ui-button--primary")) || buttons.find((btn) => /^(确定|确认|保存|Confirm|OK)$/i.test(String(btn.textContent || "").trim())) || buttons[buttons.length - 1] || null;
+    return buttons.find((btn) => btn.classList?.contains?.("ui-button--primary")) || buttons.find((btn) => /^(确定|确认|保存|Confirm|OK)$/i.test(String(btn.textContent || "").trim())) || (() => {
+      const last = buttons[buttons.length - 1];
+      return last && !/^(取消|关闭|Cancel|Close)$/i.test(String(last.textContent || "").trim()) ? last : null;
+    })() || null;
   }
   function closeDialog({ syncOfficial = true } = {}) {
     if (typeof options.closeDialog === "function") {
       options.closeDialog({ syncOfficial });
       return;
     }
-    const officialConfirm2 = syncOfficial ? findOfficialConfirm() : null;
-    if (officialConfirm2) {
+    const officialConfirm = syncOfficial ? findOfficialConfirm() : null;
+    if (officialConfirm) {
       replayingOfficialConfirm = true;
       try {
-        officialConfirm2.click?.();
+        officialConfirm.click?.();
       } finally {
         replayingOfficialConfirm = false;
       }
@@ -4015,7 +4715,7 @@ function mountOfficialDialogPanel(ctx, dialogEl, options = {}) {
     }
   }
   async function save({ closeAfter = false } = {}) {
-    if (saving || !live() || managed) return false;
+    if (saving || recovering || !live() || currentReadonly()) return false;
     saving = true;
     renderState();
     setTextIfChanged(statusEl, "");
@@ -4023,44 +4723,133 @@ function mountOfficialDialogPanel(ctx, dialogEl, options = {}) {
     let release;
     try {
       await effortWrite;
-      if (!live()) return false;
+      if (!live() || currentReadonly()) return false;
       if (effortError && state.thinking !== "none") throw effortError;
       const built = buildEditFromDialog();
       if (built.error) throw new Error(built.error);
       const { modelId, edit } = built;
-      const known = modelId === initial.model && openingModel;
-      const direct = !options.pendingOnly && !options.newForm && known && !known.readonly;
+      const sameModel = modelId === initial.model;
+      const known = sameModel ? openingModel : null;
+      const latest = findModel(modelId);
+      if (sameModel && (known?.readonly || known?.managed || latest?.readonly || latest?.managed)) {
+        if (latest?.readonly || latest?.managed) {
+          lateReadonly = true;
+          lateReadonlyReason = latest.readonlyReason || (latest.managed ? "内置订阅供应商由官方托管，能力只读" : "该模型为只读，无法直接修改");
+        }
+        throw new Error(currentReadonlyText() || "该模型为只读，无法直接修改。");
+      }
+      const allowDirectFlow = !options.pendingOnly && !options.newForm && Boolean(providerId) && sameModel;
+      const directMissingLateRevision = allowDirectFlow && !known && latest && (readModelRevision(latest) !== void 0 || hasInvalidExplicitRevision(latest) || snapshotHasRevisions());
+      const directMissingInitialLoad = allowDirectFlow && !known && !latest && (baselineLoadFailed || refreshingBaseline && !store.snapshot?.loaded);
+      const direct = allowDirectFlow && Boolean(known) && !known.readonly && !known.managed;
+      const requiresRevision = direct && (openingHasInvalidRevision || readModelRevision(latest) !== void 0 || hasInvalidExplicitRevision(latest) || snapshotHasRevisions());
+      const directMissingOpeningRevision = direct && requiresRevision && openingRevision === void 0;
+      if (directMissingLateRevision || directMissingInitialLoad || directMissingOpeningRevision) {
+        if (!hasWriteBaseline()) {
+          needsBaselineRecovery = true;
+          setTextIfChanged(
+            statusEl,
+            typeof store.refresh === "function" ? "暂未读到当前配置，内容已保留，请先点重新读取配置再保存" : "暂未读到当前配置，内容已保留，请刷新后再试"
+          );
+        } else {
+          setTextIfChanged(
+            statusEl,
+            hadInitialPending ? "已有旧修改记录，不能直接覆盖，请核对后再保存" : "当前配置状态不完整，内容已保留，请刷新后再试"
+          );
+        }
+        statusEl.dataset.tone = "error";
+        return false;
+      }
       const key = `${providerId}/${modelId}`;
       if (direct && store.lock) {
         release = store.lock([key]);
         if (!release) throw new Error("该模型正在保存，请稍后重试。");
       }
       const vals = readOfficialDialogValues(dialogEl);
+      const outputEdited = outputTouched || vals.outputText !== initial.outputText;
       setNativeInputValue(vals.inputs[1], edit.max_context_size);
-      setNativeInputValue(vals.inputs[2], edit.max_output_size ?? "");
-      await writeOfficialEfforts(dialogEl, edit.support_efforts, live);
-      if (!live()) return false;
+      if (edit.max_output_size !== void 0 && (outputEdited || initial.outputText)) {
+        setNativeInputValue(vals.inputs[2], edit.max_output_size ?? "");
+      }
+      await writeOfficialEfforts(dialogEl, edit.support_efforts, () => live() && !currentReadonly());
+      if (!live() || currentReadonly()) return false;
+      if (!rowValid(modelId)) throw new Error("原表格行已变化，请重新核对。");
       const unchanged = () => {
         const current = buildEditFromDialog();
-        return current.modelId === modelId && JSON.stringify(current.edit) === JSON.stringify(edit);
+        return !current.error && current.modelId === modelId && JSON.stringify(current.edit) === JSON.stringify(edit);
       };
       if (!unchanged()) throw new Error("模型信息已变化，请重新确认。");
       if (direct) {
+        const latestAfterWrite = findModel(modelId);
+        if (latestAfterWrite?.readonly || latestAfterWrite?.managed) {
+          lateReadonly = true;
+          lateReadonlyReason = latestAfterWrite.readonlyReason || "该模型为只读，无法直接修改";
+          throw new Error(currentReadonlyText());
+        }
         const directEdit = { ...edit, dynamic_tools: edit.capabilities.includes("dynamically_loaded_tools") };
-        const expectedLimits = {
+        const expectedLimits = openingBaselineLimits || {
           max_context_size: openingModel?.maxContextSize || void 0,
           max_output_size: openingModel?.maxOutputSize ?? null
         };
-        const saved = await store.save(providerId, [{ model: key, edit: directEdit, expectedLimits }], false);
-        openingModel = saved?.get(key) ?? openingModel;
+        const entry = { model: key, edit: directEdit, expectedLimits };
+        if (openingRevision !== void 0) entry.expectedRevision = openingRevision;
+        const saved = await store.save(providerId, [entry], false);
+        const savedRecord = saved?.get?.(key);
+        if (!savedRecord) {
+          throw new Error("未读回已保存的模型记录，请刷新核对后重试。");
+        }
+        if (!live()) {
+          if (store.refresh) void sync.saved();
+          return false;
+        }
+        openingModel = savedRecord;
+        const nextRevision = readModelRevision(savedRecord);
+        if (nextRevision !== void 0) {
+          openingRevision = nextRevision;
+          openingHasInvalidRevision = false;
+        } else if (openingRevision !== void 0 || hasInvalidExplicitRevision(savedRecord)) {
+          openingRevision = void 0;
+          openingHasInvalidRevision = true;
+        }
+        openingBaselineLimits = {
+          max_context_size: savedRecord.maxContextSize || void 0,
+          max_output_size: savedRecord.maxOutputSize ?? null
+        };
+        pendingRevisionPair = readModelRevisionPair(savedRecord);
+        basePendingMaxOutput = void 0;
+        hasSavedBaseline = true;
+        baselineLoadFailed = false;
+        needsBaselineRecovery = false;
         deletePendingModel(scopeKey, modelId);
         if (store.refresh) void sync.saved();
-        if (!live()) return false;
-        if (!unchanged()) throw new Error("保存时表单已变化，请重新确认。");
+        if (!rowValid(modelId) || !unchanged()) throw new Error("保存时表单已变化，请重新确认。");
         setTextIfChanged(statusEl, "已保存并读回核对，下次使用此模型对话时生效。");
       } else {
         if (modelId !== initial.model) deletePendingModel(scopeKey, initial.model);
-        setPendingModel(scopeKey, modelId, edit);
+        const pending = { ...edit };
+        delete pending.max_context_size;
+        if (outputEdited) {
+          if (vals.outputText) delete pending.max_output_size;
+          else pending.max_output_size = null;
+        } else if (initial.outputText) {
+          delete pending.max_output_size;
+        } else if (basePendingMaxOutput !== void 0) {
+          pending.max_output_size = basePendingMaxOutput;
+        } else {
+          delete pending.max_output_size;
+        }
+        if (pendingRevisionPair) {
+          pending.expectedRevision = pendingRevisionPair.expectedRevision;
+          pending.originalModelId = pendingRevisionPair.originalModelId;
+        } else {
+          delete pending.expectedRevision;
+          delete pending.originalModelId;
+        }
+        if (!initial.efforts.length && !edit.support_efforts.length && !state.dirty && !openingModel?.supportEfforts?.length) delete pending.support_efforts;
+        setPendingModel(scopeKey, modelId, pending);
+        hasSavedBaseline = true;
+        baselineLoadFailed = false;
+        needsBaselineRecovery = false;
         options.onPendingApplied?.(edit, modelId);
         setTextIfChanged(statusEl, "已备好该模型能力，将随供应商表单「保存」一并生效。");
       }
@@ -4082,7 +4871,7 @@ function mountOfficialDialogPanel(ctx, dialogEl, options = {}) {
     }
   }
   async function fillSuggestion() {
-    if (saving || disposed || managed) return;
+    if (saving || recovering || disposed || currentReadonly()) return;
     const modelId = currentModelId();
     if (!modelId) return;
     presetBtn.disabled = true;
@@ -4094,20 +4883,20 @@ function mountOfficialDialogPanel(ctx, dialogEl, options = {}) {
         modelId,
         qualifiedKey: providerId ? `${providerId}/${modelId}` : modelId
       });
-      if (!live() || saving || modelId !== currentModelId()) return;
+      if (!live() || saving || recovering || currentReadonly() || modelId !== currentModelId() || !rowValid(modelId)) return;
       if (!suggestion || Object.keys(suggestion).length === 0) {
         setTextIfChanged(statusEl, "模型库暂未收录该模型，可手动选择下方思考等级或能力。");
         return;
       }
       const patch = suggestionToPendingEdit(suggestion);
-      if (patch.max_context_size && initial.inputs[1]) setNativeInputValue(initial.inputs[1], patch.max_context_size);
-      if (patch.max_output_size !== void 0 && initial.inputs[2]) setNativeInputValue(initial.inputs[2], patch.max_output_size || "");
-      if (patch.thinking) state.thinking = patch.thinking;
-      if (patch.adaptive_thinking !== void 0) state.adaptiveThinking = Boolean(patch.adaptive_thinking);
-      if (typeof patch.default_effort === "string") {
-        state.defaultEffort = patch.default_effort;
-        defaultInput.value = patch.default_effort;
+      const currentVals = readOfficialDialogValues(dialogEl);
+      if (patch.max_context_size && currentVals.inputs[1]) setNativeInputValue(currentVals.inputs[1], patch.max_context_size);
+      if (patch.max_output_size !== void 0 && currentVals.inputs[2]) {
+        const nextOutput = patch.max_output_size || "";
+        if (String(currentVals.inputs[2].value ?? "") !== String(nextOutput)) outputTouched = true;
+        setNativeInputValue(currentVals.inputs[2], nextOutput);
       }
+      if (patch.thinking) state.thinking = patch.thinking;
       if (typeof suggestion.image_in === "boolean" || typeof suggestion.video_in === "boolean" || typeof suggestion.dynamically_loaded_tools === "boolean") {
         const currentCaps = readOfficialCapabilities(dialogEl);
         writeOfficialCapabilities(dialogEl, {
@@ -4124,10 +4913,10 @@ function mountOfficialDialogPanel(ctx, dialogEl, options = {}) {
       } else if (state.thinking === "none") {
         await applyEfforts([]);
       }
-      if (!live() || effortError || saving) return;
+      if (!live() || currentReadonly() || effortError || saving || recovering || modelId !== currentModelId() || !rowValid(modelId)) return;
       state.dirty = true;
       renderState();
-      setTextIfChanged(statusEl, `已按推荐填入（${suggestion._sourceLabel || "模型库"}），点「保存」或官方「确定」即可生效。`);
+      setTextIfChanged(statusEl, `已填入${suggestion._sourceLabel || "模型库"}的建议，请核对后确认。`);
       statusEl.dataset.tone = "ok";
     } catch (cause) {
       if (!disposed) {
@@ -4135,52 +4924,303 @@ function mountOfficialDialogPanel(ctx, dialogEl, options = {}) {
         statusEl.dataset.tone = "error";
       }
     } finally {
-      if (!disposed) presetBtn.disabled = false;
+      if (!disposed) presetBtn.disabled = currentReadonly() || saving || recovering;
     }
   }
-  const officialConfirm = findOfficialConfirm();
-  const onOfficialConfirm = (event) => {
-    if (replayingOfficialConfirm || !live() || managed) return;
-    if (!saving && !state.dirty && state.effortsOverride === null) return;
+  async function runInitialBaselineLoad({ isRetry = false } = {}) {
+    if (refreshingBaseline || recovering || !live() || saving || currentReadonly()) return;
+    const epoch = ++refreshEpoch;
+    refreshingBaseline = true;
+    renderState();
+    let failed = false;
+    try {
+      failed = await store.refresh() === false || Boolean(store.snapshot?.error);
+    } catch {
+      failed = true;
+    } finally {
+      if (epoch === refreshEpoch) refreshingBaseline = false;
+    }
+    if (disposed || epoch !== refreshEpoch || !live() || saving || currentReadonly()) return;
+    if (readOfficialDialogValues(dialogEl).model !== initial.model || !rowValid(initial.model)) {
+      renderState();
+      return;
+    }
+    const refreshed = findModel(initial.model);
+    if (refreshed?.readonly || refreshed?.managed) {
+      lateReadonly = true;
+      lateReadonlyReason = refreshed.readonlyReason || (refreshed.managed ? "内置订阅供应商由官方托管，能力只读" : "该模型为只读，无法直接修改");
+      baselineLoadFailed = false;
+      needsBaselineRecovery = false;
+      renderState();
+      return;
+    }
+    const missingRev = isMissingRevision(refreshed);
+    const unresolvedSnapshot = failed || !store.snapshot?.loaded;
+    const missingDirectModel = !refreshed && !options.pendingOnly;
+    const incomplete = unresolvedSnapshot || missingRev || missingDirectModel;
+    if (!incomplete && refreshed) {
+      baselineLoadFailed = false;
+      if (!hasWriteBaseline() && !hasStartedEditing()) {
+        seedFromRecord(refreshed, { isLate: true });
+        needsBaselineRecovery = false;
+        renderState();
+        return;
+      }
+      if (!hasWriteBaseline() && (readModelRevision(refreshed) !== void 0 || hasInvalidExplicitRevision(refreshed) || snapshotHasRevisions())) {
+        needsBaselineRecovery = true;
+      }
+      renderState();
+      return;
+    }
+    if (!incomplete && !refreshed) {
+      baselineLoadFailed = false;
+      needsBaselineRecovery = false;
+      renderState();
+      return;
+    }
+    if (!isRetry && canAutoRetryBaseline()) {
+      autoRetriedBaseline = true;
+      void runInitialBaselineLoad({ isRetry: true });
+      return;
+    }
+    if (unresolvedSnapshot) {
+      baselineLoadFailed = true;
+      if (!hasWriteBaseline()) needsBaselineRecovery = true;
+    } else if (missingRev) {
+      if (!hasWriteBaseline()) needsBaselineRecovery = true;
+    } else {
+      baselineLoadFailed = false;
+      needsBaselineRecovery = false;
+    }
+    if (canOfferRecovery() && !statusEl.textContent) {
+      setTextIfChanged(statusEl, "暂未读到当前配置，内容已保留，点重新读取配置后再保存");
+      statusEl.dataset.tone = "error";
+    }
+    renderState();
+  }
+  async function recoverBaseline() {
+    if (recovering || refreshingBaseline || saving || !live() || currentReadonly()) return false;
+    if (!canOfferRecovery()) return false;
+    const epoch = ++refreshEpoch;
+    recovering = true;
+    renderState();
+    setTextIfChanged(statusEl, "正在重新读取配置…");
+    statusEl.dataset.tone = "neutral";
+    let failed = false;
+    try {
+      failed = await store.refresh() === false || Boolean(store.snapshot?.error);
+    } catch {
+      failed = true;
+    } finally {
+      if (epoch === refreshEpoch) recovering = false;
+    }
+    if (disposed || epoch !== refreshEpoch || !live() || saving || currentReadonly()) return false;
+    if (readOfficialDialogValues(dialogEl).model !== initial.model || !rowValid(initial.model)) {
+      renderState();
+      return false;
+    }
+    if (hasWriteBaseline()) {
+      needsBaselineRecovery = false;
+      renderState();
+      return false;
+    }
+    if (failed) {
+      baselineLoadFailed = true;
+      needsBaselineRecovery = true;
+      setTextIfChanged(statusEl, "重新读取失败，编辑内容已保留，请稍后再试");
+      statusEl.dataset.tone = "error";
+      renderState();
+      return false;
+    }
+    const refreshed = findModel(initial.model);
+    if (!refreshed) {
+      if (!store.snapshot?.loaded) {
+        baselineLoadFailed = true;
+        needsBaselineRecovery = true;
+        setTextIfChanged(statusEl, "仍未读到当前配置，编辑内容已保留，请稍后再试");
+        statusEl.dataset.tone = "error";
+      } else {
+        baselineLoadFailed = false;
+        needsBaselineRecovery = false;
+        setTextIfChanged(statusEl, "当前模型尚未保存，编辑内容已保留，可继续暂存");
+        statusEl.dataset.tone = "neutral";
+      }
+      renderState();
+      return false;
+    }
+    if (refreshed.readonly || refreshed.managed) {
+      lateReadonly = true;
+      lateReadonlyReason = refreshed.readonlyReason || (refreshed.managed ? "内置订阅供应商由官方托管，能力只读" : "该模型为只读，无法直接修改");
+      baselineLoadFailed = false;
+      needsBaselineRecovery = false;
+      renderState();
+      return false;
+    }
+    const nextRevision = readModelRevision(refreshed);
+    if (nextRevision === void 0 && (hasInvalidExplicitRevision(refreshed) || snapshotHasRevisions())) {
+      needsBaselineRecovery = true;
+      setTextIfChanged(statusEl, "仍未读到最新配置，编辑内容已保留，请稍后再试");
+      statusEl.dataset.tone = "error";
+      renderState();
+      return false;
+    }
+    const edited = hasStartedEditing();
+    if (!edited) {
+      seedFromRecord(refreshed, { isLate: true });
+    } else {
+      openingModel = refreshed;
+      openingRevision = nextRevision;
+      openingHasInvalidRevision = hasInvalidExplicitRevision(refreshed);
+      openingBaselineLimits = {
+        max_context_size: refreshed.maxContextSize || void 0,
+        max_output_size: refreshed.maxOutputSize ?? null
+      };
+      if (!pendingRevisionPair && !hadInitialPending) {
+        pendingRevisionPair = readModelRevisionPair(refreshed);
+      }
+      state.defaultEffort = typeof refreshed.defaultEffort === "string" ? refreshed.defaultEffort : "";
+      defaultInput.value = state.defaultEffort;
+      const baseOff = typeof refreshed.offEffort === "string" ? refreshed.offEffort.trim() : "";
+      offInput.title = baseOff ? "已有关闭思考强度值不支持清空，仅可修改为非空值" : "";
+    }
+    baselineLoadFailed = false;
+    needsBaselineRecovery = false;
+    setTextIfChanged(
+      statusEl,
+      edited ? "已读回当前配置，编辑内容已保留，核对后再点保存" : "已读回当前配置，可继续编辑并保存"
+    );
+    statusEl.dataset.tone = "ok";
+    renderState();
+    return true;
+  }
+  function markEventHandled(event) {
+    if (!event || typeof event !== "object") return false;
+    if (handledClickEvents.has(event)) return true;
+    handledClickEvents.add(event);
+    return false;
+  }
+  function disposePanel() {
+    if (disposed) return;
+    disposed = true;
+    refreshEpoch += 1;
+    recovering = false;
+    refreshingBaseline = false;
+    autoRetriedBaseline = false;
+    baselineLoadFailed = false;
+    needsBaselineRecovery = false;
+    hadInitialPending = false;
+    hasSavedBaseline = false;
+    state.dirty = false;
+    state.effortsOverride = null;
+    effortError = null;
+    openingModel = null;
+    openingRevision = void 0;
+    openingHasInvalidRevision = false;
+    openingBaselineLimits = null;
+    pendingRevisionPair = null;
+    basePendingMaxOutput = void 0;
+    outputTouched = false;
+    nativeTouched = false;
+    lateReadonly = false;
+    lateReadonlyReason = "";
+    if (boundConfirm) {
+      boundConfirm.removeEventListener?.("click", onOfficialConfirm, true);
+      boundConfirm = null;
+    }
+    for (const btn of boundCancelButtons.splice(0)) {
+      btn.removeEventListener?.("click", onOfficialCancel, true);
+    }
+    for (const dispose of disposers.splice(0)) {
+      try {
+        dispose?.();
+      } catch {
+      }
+    }
+    root.remove();
+  }
+  function onOfficialCancel() {
+    if (replayingOfficialConfirm || disposed) return;
+    disposePanel();
+  }
+  function onOfficialConfirm(event) {
+    if (replayingOfficialConfirm || !live() || currentReadonly()) return;
+    if (markEventHandled(event)) return;
+    const currentVals = readOfficialDialogValues(dialogEl);
+    const renamed = currentVals.model !== initial.model;
+    const changedNative = options.pendingOnly && nativeFieldsSignature(currentVals) !== initialNativeSig;
+    if (!saving && !recovering && !state.dirty && state.effortsOverride === null && !changedNative && !renamed) return;
     event.preventDefault?.();
     event.stopImmediatePropagation?.();
     void save({ closeAfter: true });
-  };
-  if (officialConfirm) {
-    officialConfirm.addEventListener("click", onOfficialConfirm, true);
-    disposers.push(() => officialConfirm.removeEventListener("click", onOfficialConfirm, true));
   }
+  function syncFooterBindings() {
+    const nextConfirm = findOfficialConfirm();
+    if (nextConfirm !== boundConfirm) {
+      boundConfirm?.removeEventListener?.("click", onOfficialConfirm, true);
+      boundConfirm = nextConfirm;
+      boundConfirm?.addEventListener?.("click", onOfficialConfirm, true);
+    }
+    const nextCancelButtons = findOfficialCancelButtons(dialogEl);
+    for (const btn of boundCancelButtons) {
+      if (!nextCancelButtons.includes(btn)) btn.removeEventListener?.("click", onOfficialCancel, true);
+    }
+    for (const btn of nextCancelButtons) {
+      if (!boundCancelButtons.includes(btn)) btn.addEventListener?.("click", onOfficialCancel, true);
+    }
+    boundCancelButtons = nextCancelButtons;
+  }
+  const onDialogClickCapture = (event) => {
+    if (replayingOfficialConfirm || disposed || inOwnPanel(event?.target)) return;
+    if (isOfficialCancelTarget(dialogEl, event?.target)) {
+      onOfficialCancel();
+      return;
+    }
+    const confirmBtn = findOfficialConfirm();
+    if (confirmBtn && (event?.target === confirmBtn || event?.target?.closest?.("button") === confirmBtn)) {
+      onOfficialConfirm(event);
+    }
+  };
+  dialogEl.addEventListener?.("click", onDialogClickCapture, true);
+  disposers.push(() => dialogEl.removeEventListener?.("click", onDialogClickCapture, true));
+  syncFooterBindings();
   renderState();
-  if (!managed && !store.snapshot?.loaded && typeof store.refresh === "function") {
-    void store.refresh().then(() => {
-      if (!disposed && !state.dirty) {
-        seedFromRecord(findModel());
-        renderState();
-      }
-    }).catch(() => {
-    });
+  const canBaselineRefresh = !optionsReadonly && !options.newForm && Boolean(providerId) && typeof store.refresh === "function";
+  if (canBaselineRefresh) {
+    if (!store.snapshot?.loaded) {
+      void runInitialBaselineLoad({ isRetry: false });
+    } else if (isMissingRevision(openingModel) && canAutoRetryBaseline()) {
+      autoRetriedBaseline = true;
+      void runInitialBaselineLoad({ isRetry: true });
+    }
   }
   return {
     node: root,
+    providerId,
+    managed,
+    readonly: optionsReadonly,
+    readonlyReason: String(options.readonlyReason || ""),
+    newForm: Boolean(options.newForm),
+    rowContextInput: options.rowContextInput || null,
+    get disposed() {
+      return disposed;
+    },
+    get isRenamed() {
+      return readOfficialDialogValues(dialogEl).model !== initial.model;
+    },
     get dirty() {
       return state.dirty;
     },
     get isSaving() {
       return saving;
     },
+    get isRecovering() {
+      return recovering;
+    },
+    syncFooterBindings,
     buildEdit: buildEditFromDialog,
+    recoverBaseline,
     save,
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      for (const dispose of disposers.splice(0)) {
-        try {
-          dispose?.();
-        } catch {
-        }
-      }
-      root.remove();
-    }
+    dispose: disposePanel
   };
 }
 function isOfficialModelDialog(node) {
@@ -4206,9 +5246,26 @@ function mountModelDialogWatcher(ctx, store, resolveProviderIdForDialog) {
       panels.add(dialogEl);
     }
     for (const [el, handle] of [...active.entries()]) {
-      if (!panels.has(el) || !handle.node.isConnected) {
+      const baseStale = !panels.has(el) || handle.disposed || !handle.node.isConnected || Boolean(handle.rowContextInput && handle.rowContextInput.isConnected === false);
+      if (baseStale) {
         handle.dispose();
         active.delete(el);
+        continue;
+      }
+      if (handle.isRenamed) {
+        handle.syncFooterBindings?.();
+        continue;
+      }
+      const info = resolveProviderIdForDialog?.(el);
+      const infoManaged = info ? Boolean(info.managed) || info.readonlyReason === "managed" : false;
+      const infoProviderId = infoManaged ? "" : String(info?.providerId || "").trim();
+      const infoReadonly = info ? infoManaged || Boolean(info.readonly) || info.readonlyReason === "registry" || Boolean(info.readonlyReason) : false;
+      const stale = !info || info.skip || infoProviderId !== handle.providerId || infoManaged !== handle.managed || infoReadonly !== handle.readonly || String(info.readonlyReason || "") !== handle.readonlyReason || Boolean(info.newForm) !== handle.newForm || info.rowContextInput && handle.rowContextInput && info.rowContextInput !== handle.rowContextInput;
+      if (stale) {
+        handle.dispose();
+        active.delete(el);
+      } else {
+        handle.syncFooterBindings?.();
       }
     }
     for (const el of panels) {
@@ -4366,7 +5423,7 @@ async function activate(ctx) {
       return { ...row, providerId: "", pendingOnly: true, newForm: true };
     }
     if (resolved.providerId && resolved.status === "ready") {
-      return { ...row, providerId: resolved.providerId };
+      return { ...row, providerId: resolved.providerId, pendingOnly: true };
     }
     const draftIdentity = providerIdentity(matched.form);
     const draftProviderId = String(draftIdentity.name || "").trim();

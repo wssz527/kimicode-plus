@@ -8,7 +8,10 @@ import (
 	"strings"
 )
 
-const sysProxyBackupFileName = "sysproxy-backup.json"
+const (
+	sysProxyBackupFileName      = "sysproxy-backup.json"
+	sysProxyBackupSchemaVersion = 2
+)
 
 type darwinServicePACBackup struct {
 	Service         string `json:"service"`
@@ -16,10 +19,54 @@ type darwinServicePACBackup struct {
 	PreviousEnabled bool   `json:"previousEnabled"`
 }
 
+type sysProxyOwnership struct {
+	AppID          string `json:"appId,omitempty"`
+	PACURL         string `json:"pacUrl,omitempty"`
+	Port           int    `json:"port,omitempty"`
+	StateDir       string `json:"stateDir,omitempty"`
+	LeasePID       int    `json:"leasePid,omitempty"`
+	LeaseUpdatedAt int64  `json:"leaseUpdatedAt,omitempty"`
+}
+
 type sysProxyBackup struct {
+	SchemaVersion  int                      `json:"schemaVersion,omitempty"`
+	TakenOver      bool                     `json:"takenOver,omitempty"`
+	Ownership      *sysProxyOwnership       `json:"ownership,omitempty"`
 	DarwinServices []darwinServicePACBackup `json:"darwinServices,omitempty"`
 	WinHadURL      bool                     `json:"winHadUrl,omitempty"`
 	WinPreviousURL string                   `json:"winPreviousUrl,omitempty"`
+}
+
+func normalizeStateDir(stateDir string) string {
+	trimmed := strings.TrimSpace(stateDir)
+	if trimmed == "" {
+		return ""
+	}
+	cleaned := filepath.Clean(trimmed)
+	if abs, err := filepath.Abs(cleaned); err == nil {
+		cleaned = abs
+	}
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil {
+		return filepath.Clean(resolved)
+	}
+	var tail []string
+	cur := cleaned
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return cleaned
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			parts := make([]string, 0, len(tail)+1)
+			parts = append(parts, resolved)
+			for i := len(tail) - 1; i >= 0; i-- {
+				parts = append(parts, tail[i])
+			}
+			return filepath.Clean(filepath.Join(parts...))
+		}
+	}
 }
 
 func sysProxyBackupPath(stateDir string) string {

@@ -2,9 +2,11 @@ import { createNode, observeTheme as bindTheme } from "../../../build/shared/dom
 export { createNode, bindTheme };
 import stylesheet from "../styles/accounts.css";
 import {
+  describeQuotaFreshness,
   quotaDisplayWindows,
   formatQuotaSummary,
   formatResetTooltip,
+  formatShortResetTime,
   formatWalletStatusLabel,
 } from "../model/quota.js";
 import { isSafeAvatarUrl } from "../services/accounts.js";
@@ -101,27 +103,55 @@ export function createAvatarEl(doc, name, avatarUrl) {
 }
 
 export function createQuotaNode(doc, account) {
-  const needsRelogin = account.status === "relogin_required" || account.quota?.status === "auth_rejected";
+  const needsRelogin = account?.status === "relogin_required" || account?.quota?.status === "auth_rejected";
   if (needsRelogin) {
-    const sub = createNode(doc, "div", "ekdp-acc-sub ekdp-acc-sub--warn", account.statusReason || "令牌已失效，请先重新登录后再切换");
+    const sub = createNode(doc, "div", "ekdp-acc-sub ekdp-acc-sub--warn", account.statusReason || "登录已失效，请先重新登录");
     return sub;
   }
 
-  const quota = account.quota;
-  const meters = quotaDisplayWindows(quota).filter(row => row.meter);
-  const walletLabel = formatWalletStatusLabel(quota?.wallet);
+  const now = Date.now();
+  const quota = account?.quota;
+  const rows = quotaDisplayWindows(quota);
+  const freshness = describeQuotaFreshness(quota, now);
+  const walletLabel = formatWalletStatusLabel(quota?.wallet, now);
+  const hasMeters = rows.some(row => row.meter);
+  const reasonText = freshness.reasons.join("、");
+  const checkedSuffix = freshness.checkedAtState === "future" && freshness.checkedAtText
+    ? `读取时间 ${freshness.checkedAtText}（未来时间）`
+    : freshness.checkedAtState === "invalid"
+      ? "读取时间异常"
+      : freshness.checkedAtText
+        ? `读取于 ${freshness.checkedAtText}`
+        : "";
 
-  if (!meters.length) {
-    return createNode(doc, "div", "ekdp-acc-sub", formatQuotaSummary(quota));
+  if (!hasMeters) {
+    const cls = freshness.reasons.length ? "ekdp-acc-sub ekdp-acc-sub--warn" : "ekdp-acc-sub";
+    const node = createNode(doc, "div", cls, formatQuotaSummary(quota, now));
+    const tipParts = [];
+    if (!quota || typeof quota !== "object") tipParts.push("尚未读取额度");
+    else if (reasonText) tipParts.push(reasonText);
+    if (checkedSuffix) tipParts.push(checkedSuffix);
+    if (tipParts.length) node.title = tipParts.join(" · ");
+    return node;
   }
 
   const wrap = createNode(doc, "div", "ekdp-acc-quota-group ekdp-p-row ekdp-p-wrap");
+  const staleLabel = freshness.stale
+    ? (reasonText ? `上次读数（${reasonText}）` : "上次读数")
+    : "";
+
+  if (staleLabel) {
+    const tag = createNode(doc, "span", "ekdp-acc-quota-item ekdp-acc-sub--warn", staleLabel);
+    tag.title = [staleLabel, checkedSuffix].filter(Boolean).join(" · ");
+    wrap.append(tag);
+  }
 
   const appendMeter = (prefix, win) => {
     const item = createNode(doc, "span", "ekdp-acc-quota-item");
     const summaryText = `${prefix} 剩余 ${win.remaining}%（已用 ${win.used}%）`;
-    item.title = formatResetTooltip(summaryText, win.resetAt);
-    item.setAttribute("aria-label", summaryText);
+    const resetTip = formatResetTooltip(summaryText, win.resetAt, now);
+    item.title = [staleLabel, resetTip, checkedSuffix].filter(Boolean).join(" · ");
+    item.setAttribute("aria-label", staleLabel ? `${staleLabel} · ${summaryText}` : summaryText);
 
     const lbl = doc.createElement("span");
     lbl.textContent = `${prefix} 剩余 `;
@@ -140,9 +170,25 @@ export function createQuotaNode(doc, account) {
     wrap.append(item);
   };
 
-  for (const { label, meter } of meters) appendMeter(label, meter);
+  for (const { label, meter } of rows) {
+    if (!meter) {
+      const unknownText = `${label} 未知`;
+      const item = createNode(doc, "span", "ekdp-acc-quota-item", unknownText);
+      item.setAttribute("aria-label", staleLabel ? `${staleLabel} · ${unknownText}` : unknownText);
+      item.title = [staleLabel, unknownText, checkedSuffix].filter(Boolean).join(" · ");
+      wrap.append(item);
+      continue;
+    }
+    appendMeter(label, meter);
+  }
   if (walletLabel) {
-    wrap.append(createNode(doc, "span", "ekdp-acc-quota-item ekdp-acc-sub--warn", walletLabel));
+    const walletEl = createNode(doc, "span", "ekdp-acc-quota-item ekdp-acc-sub--warn", walletLabel);
+    if (quota?.wallet?.observedAt && typeof quota.wallet.observedAt === "string") {
+      const wTime = formatShortResetTime(quota.wallet.observedAt);
+      if (wTime && walletLabel.includes("（上次读数）")) walletEl.title = `${walletLabel} · 读取于 ${wTime}`;
+      else if (wTime && walletLabel.includes("（时间异常）")) walletEl.title = `${walletLabel} · 读取时间 ${wTime}`;
+    }
+    wrap.append(walletEl);
   }
 
   return wrap;
@@ -166,15 +212,15 @@ export function createVaultLockedNotice(doc, kit, ctx, track, opts = {}) {
   banner.dataset.ekdpAccVaultLocked = "true";
 
   const copy = createNode(doc, "div", "ekdp-acc-banner-copy ekdp-p-col");
-  const titleLine = createNode(doc, "div", "ekdp-acc-banner-title", compact ? "加密凭据库已锁定" : "本地加密凭据库当前已锁定");
+  const titleLine = createNode(doc, "div", "ekdp-acc-banner-title", compact ? "已锁定" : "账号保存已锁定");
   const desc = createNode(doc, "div", "ekdp-acc-banner-desc");
   const fallbackText = compact
-    ? "请从左侧设置进入「KimiCode+」→「安全与凭据保险库」解锁或迁移后再切换账号。"
-    : "请从左侧设置进入「KimiCode+」→「安全与凭据保险库」解锁或完成迁移后，再执行保存账号、刷新额度或安全切号。";
+    ? "请在设置中进入 KimiCode+ 解锁后再切换。"
+    : "请在设置中进入 KimiCode+ 解锁后再保存或切换账号。";
   desc.textContent = openSettings
     ? (compact
-        ? "请先在 KimiCode+「安全与凭据保险库」中解锁后再切换账号。"
-        : "请先在 KimiCode+「安全与凭据保险库」中解锁凭据库后，再执行保存账号、刷新额度或安全切号。")
+        ? "请先在 KimiCode+ 解锁后再切换。"
+        : "请先在 KimiCode+ 解锁后再保存或切换账号。")
     : fallbackText;
   copy.append(titleLine, desc);
   banner.append(copy);
@@ -183,7 +229,7 @@ export function createVaultLockedNotice(doc, kit, ctx, track, opts = {}) {
     const actions = createNode(doc, "div", "ekdp-acc-banner-actions");
     actions.append(
       track(kit.createButton({
-        label: "前往 KimiCode+ 解锁保险库",
+        label: "前往解锁",
         variant: "secondary",
         size: "sm",
         onClick: async () => {
@@ -191,7 +237,7 @@ export function createVaultLockedNotice(doc, kit, ctx, track, opts = {}) {
             await openSettings("kimicode-plus");
             onAfterNavigate?.();
           } catch {
-            desc.textContent = `无法自动跳转，${fallbackText}`;
+            desc.textContent = `无法自动打开，${fallbackText}`;
           }
         },
       })),
@@ -208,6 +254,7 @@ export function buildPreflightBody(doc, ctx, preflight, opts) {
     busyKind,
     error,
     showBack,
+    hideVaultLockedNotice = false,
     onBack,
     onConfirm,
     onForceConfirm,
@@ -241,7 +288,7 @@ export function buildPreflightBody(doc, ctx, preflight, opts) {
   const strong = doc.createElement("strong");
   strong.textContent = `切换到「${target.label || target.nickname || target.userId}」`;
   const small = doc.createElement("small");
-  small.textContent = target.plan ? `套餐：${target.plan}` : (target.nickname || target.userId || "");
+  small.textContent = target.plan ? `套餐 ${target.plan}` : (target.nickname || target.userId || "");
   meta.append(strong, small);
   head.append(meta);
   body.append(head);
@@ -249,11 +296,11 @@ export function buildPreflightBody(doc, ctx, preflight, opts) {
   if (preflight.requiresLogin) {
     const warn = createNode(doc, "p", "ekdp-acc-alert ekdp-acc-alert--warning");
     warn.setAttribute("role", "alert");
-    warn.textContent = "该账号保存的令牌已失效，无法直接切换。请先重新登录后再切换。";
+    warn.textContent = "该账号登录已失效，请先重新登录后再切换。";
     body.append(warn);
   }
 
-  if (!preflight.vaultUnlocked) {
+  if (!preflight.vaultUnlocked && !hideVaultLockedNotice) {
     body.append(createVaultLockedNotice(doc, kit, ctx, track, {
       compact: true,
       role: "alert",
@@ -263,7 +310,7 @@ export function buildPreflightBody(doc, ctx, preflight, opts) {
 
   if (hasBusy) {
     const box = createNode(doc, "div", "ekdp-acc-busy-box ekdp-p-col");
-    const boxTitle = createNode(doc, "div", "ekdp-acc-busy-head", `以下 ${busySessions.length} 个会话仍在运行中：`);
+    const boxTitle = createNode(doc, "div", "ekdp-acc-busy-head", `有 ${busySessions.length} 个会话正在运行`);
     box.append(boxTitle);
 
     const ul = createNode(doc, "ul", "ekdp-acc-busy-list ekdp-p-col");
@@ -278,21 +325,21 @@ export function buildPreflightBody(doc, ctx, preflight, opts) {
     }
     box.append(ul);
 
-    const tip = createNode(doc, "p", "ekdp-acc-note", "建议选择「排队等待空闲后切号」，待当前回合与待审批操作完成后自动切换；也可选择立即切换，受影响运行中会话后续步骤将改用新账号（首次不命中缓存），进行中的流式请求不保证不受影响，待处理官方审批不会被预先批准。");
+    const tip = createNode(doc, "p", "ekdp-acc-note", "建议空闲后自动切换。立即切换可能影响正在进行的回复，待确认操作不会自动通过。");
     box.append(tip);
     body.append(box);
   }
 
   if (extraImpactItems.length > 0) {
     const impactBox = createNode(doc, "div", "ekdp-acc-busy-box ekdp-p-col");
-    impactBox.append(createNode(doc, "div", "ekdp-acc-busy-head", `以下 ${extraImpactItems.length} 个会话可能受切号影响：`));
+    impactBox.append(createNode(doc, "div", "ekdp-acc-busy-head", `以下 ${extraImpactItems.length} 个会话可能受影响`));
     const ul = createNode(doc, "ul", "ekdp-acc-busy-list ekdp-p-col");
     for (const item of extraImpactItems) {
       const li = createNode(doc, "li", "ekdp-acc-busy-item ekdp-p-between");
       const titleSpan = createNode(doc, "span", "ekdp-acc-busy-title");
       titleSpan.title = item.title || item.id || "";
       titleSpan.textContent = item.title || item.id || "未命名会话";
-      const reasonSpan = createNode(doc, "span", "ekdp-acc-busy-reason", `${item.reason || "受影响"}${item.impactOnly ? "（仅影响提示）" : ""}`);
+      const reasonSpan = createNode(doc, "span", "ekdp-acc-busy-reason", `${item.reason || "可能受影响"}${item.impactOnly ? "（仅提醒）" : ""}`);
       li.append(titleSpan, reasonSpan);
       ul.append(li);
     }
@@ -355,7 +402,7 @@ export function buildPreflightBody(doc, ctx, preflight, opts) {
   } else if (hasBusy) {
     actions.append(
       track(kit.createButton({
-        label: busyKind === "force" ? "正在切换…" : "仍然立即切换",
+        label: busyKind === "force" ? "切换中…" : "仍然立即切换",
         variant: "secondary",
         size: "sm",
         disabled: busy || !canForce,
@@ -363,7 +410,7 @@ export function buildPreflightBody(doc, ctx, preflight, opts) {
         onClick: onForceConfirm,
       })),
       track(kit.createButton({
-        label: busyKind === "wait" ? "正在排队…" : "排队等待空闲后切号",
+        label: busyKind === "wait" ? "排队中…" : "空闲后自动切换",
         variant: "primary",
         size: "sm",
         disabled: busy || !canForce,
@@ -374,7 +421,7 @@ export function buildPreflightBody(doc, ctx, preflight, opts) {
   } else {
     actions.append(
       track(kit.createButton({
-        label: busyKind === "confirm" ? "正在切换…" : "确认切换",
+        label: busyKind === "confirm" ? "切换中…" : "确认切换",
         variant: "primary",
         size: "sm",
         disabled: busy || !preflight.canSwitch,

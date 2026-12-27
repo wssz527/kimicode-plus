@@ -1,6 +1,6 @@
 # 任务接力维护交接
 
-- `kimicode-plus.relay` 1.0.7 是支持独立签名热更的按需安装插件。`apiVersion: 2`，清单缺省 `executionMode` 表示 `inline`，`minCoreVersion: 0.2.15`，`hostVersions: ["1.*"]`。
+- `kimicode-plus.relay` 1.0.8 是支持独立签名热更的按需安装插件。`apiVersion: 2`，清单缺省 `executionMode` 表示 `inline`，`minCoreVersion: 0.2.15`，`hostVersions: ["1.*"]`。
 - 运行时文件为 `plugin.json`、`renderer.js`、`LICENSE`。`relay-nav` 打开主区，`relay-panel` 打开右侧面板，`kimicode-plus.relay.open` 打开主区。维护源码在 [`../relay-src/`](../relay-src/)。Host UI、核心及其他插件由各自所有者维护。
 - 目录元数据与 `CurrentOfficialDigests` 按[五项同步](../AGENTS.md#插件改版的五项同步)交给核心所有者。`AGENTS.md` 与 `RELEASE_NOTES.md` 由归档规则排除，发布工具另外读取发布说明。
 
@@ -32,3 +32,7 @@ node plugins/relay-src/build/bundle.mjs --check
 (cd web && npm run typecheck && npm run test:build && node --test .test-build/web/tests/plugin-relay-v2.test.js)
 (cd web && node --test --test-name-pattern='^relay ' .test-build/web/tests/plugin-pet-relay-cockpit.test.js)
 ```
+
+## 1.0.8 维护要点
+
+右栏新增「交给新会话」。可填写或粘贴交接正文，按需读取来源标题和目录，预览并确认后才发送。保留原多阶段接力。 新会话采用 `normal`，正文、字节数、来源与目录须在确认前复核。

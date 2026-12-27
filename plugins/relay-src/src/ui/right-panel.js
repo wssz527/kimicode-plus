@@ -2,6 +2,7 @@ import css from "../styles/relay.css";
 import { EXAMPLE_GOALS, RUN_STATUS_META } from "../model/templates.js";
 import { truncateText } from "../model/text.js";
 import { RELAY_ICON, PLAY_ICON, CLOSE_ICON, SPARKLE_ICON, el, makeSvg, formatDateTime, shortDirLabel, renderTemplateChainPreview, replacePreservingView } from "./dom.js";
+import { createQuickHandoff } from "./quick-handoff.js";
 
 export function createRightPanel({ ctx, state, surfaceDraws, surfaceHosts, applyThemeToHost, getViewedRun, openMainArea, startNewRelay, setGuideDismissed, notify, resolveSessionCwd, persistDraft, flushDraft, renderRunControls, renderStageTimeline, runnerShape, updateStageProgress, selectTemplate, loadRunDetail, refreshEnvironment }) {
   function renderRightPanel(element) {
@@ -19,6 +20,7 @@ export function createRightPanel({ ctx, state, surfaceDraws, surfaceHosts, apply
     applyThemeToHost(host);
 
     const feedback = el(doc, "div", { class: "rl-banner error", role: "alert" });
+    const quickHandoff = createQuickHandoff({ ctx });
     let lastRunnerShape = "";
     const draw = (scope = "all") => {
       if (scope === "notice") {
@@ -183,6 +185,8 @@ export function createRightPanel({ ctx, state, surfaceDraws, surfaceHosts, apply
         ]),
       ]));
 
+      bodyItems.push(quickHandoff.render(doc));
+
       const recent = state.historyIndex.slice(0, 5);
       bodyItems.push(el(doc, "section", { class: "rl-section" }, [
         el(doc, "div", { class: "rl-section-head" }, [
@@ -232,6 +236,7 @@ export function createRightPanel({ ctx, state, surfaceDraws, surfaceHosts, apply
     void refreshEnvironment();
 
     return () => {
+      quickHandoff.dispose();
       void flushDraft();
       surfaceDraws.delete(draw);
       surfaceHosts.delete(host);

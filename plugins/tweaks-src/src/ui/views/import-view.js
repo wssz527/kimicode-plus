@@ -2,6 +2,7 @@ import {
   OFFICIAL_SKIN_ID,
   buildAiSkinPromptTemplate,
   decodeSkinShareCode,
+  summarizeSkinExportAssets,
 } from "../../model/skin-schema.js";
 import { copyTextToClipboard, el } from "../../utils/dom.js";
 import { formatBytes } from "../../utils/encoding.js";
@@ -89,12 +90,12 @@ export function createImportView({ doc, runtime, onBack, onToast, onShareSkin, o
     onClick: async () => {
       if (!parsedResult?.ok) return;
       try {
-        const saved = await runtime.saveCustomSkin(parsedResult.skin, { activate: true });
+        const saved = await runtime.saveCustomSkin(parsedResult.skin, { activate: true, imported: true });
         pasteArea.value = "";
         parsedResult = null;
         resetParseUi();
         onToast(`已导入并启用「${saved.name}」`);
-        onBack();
+        onBack({ imported: true });
       } catch (err) {
         onToast(err?.message || "导入失败", true);
       }
@@ -150,22 +151,37 @@ export function createImportView({ doc, runtime, onBack, onToast, onShareSkin, o
       onShareSkin(skin);
     },
   });
+  const exportSummary = el(doc, "small", {
+    class: "ekds-muted",
+    text: "本次 ZIP 仅打包当前启用的素材；已关闭或未启用的素材不会导出。",
+  });
   const exportZipBtn = el(doc, "button", {
     type: "button",
     class: "ekds-btn ekds-btn-sm",
     text: "导出完整皮肤包 (.zip)",
-    onClick: () => {
+    onClick: async () => {
       const skin = runtime.getSnapshot().effectiveSkin;
       if (skin.id === OFFICIAL_SKIN_ID) {
         onToast("当前是官方原版，切换任意皮肤后即可导出");
         return;
       }
-      onExportSkin(skin);
+      const info = summarizeSkinExportAssets(skin);
+      exportSummary.textContent = info.summaryText;
+      if (info.missingLabels.length > 0) {
+        onToast(`无法导出：已开启的${info.missingLabels.join("、")}素材缺失，请重新上传或关闭后再试`, true);
+        return;
+      }
+      try {
+        await onExportSkin(skin);
+      } catch (err) {
+        onToast(err?.message || "导出失败", true);
+      }
     },
   });
   const exportCard = el(doc, "section", { class: "ekds-panel-card" },
     el(doc, "strong", { text: "分享与导出当前皮肤" }),
-    el(doc, "p", { class: "ekds-muted", text: "分享码适合聊天快速传配色；ZIP 整包会同时打包壁纸、立绘与提示音素材。" }),
+    el(doc, "p", { class: "ekds-muted", text: "分享码仅含配色与参数，不含本地标识、文件名和图片/声音；ZIP 仅打包实际启用的素材。" }),
+    exportSummary,
     el(doc, "div", { class: "ekds-inline-btns" }, copyShareBtn, exportZipBtn),
   );
 
@@ -260,6 +276,7 @@ export function createImportView({ doc, runtime, onBack, onToast, onShareSkin, o
   function sync(snap) {
     const q = snap.blobQuota || { totalBytes: 0, quotaBytes: 32 * 1024 * 1024, count: 0 };
     quotaText.textContent = `素材占用：${formatBytes(q.totalBytes)} / ${formatBytes(q.quotaBytes)}（${q.count} 个文件）`;
+    exportSummary.textContent = summarizeSkinExportAssets(snap.effectiveSkin).summaryText;
 
     const regions = snap.anchorReport?.regions || [];
     const matchedCount = regions.filter((r) => r.matched).length;

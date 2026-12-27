@@ -46,6 +46,7 @@ type PACClassification struct {
 
 // LeaseOwner identifies the active holder of the shared browser-extension lease.
 type LeaseOwner struct {
+	Scoped      bool   `json:"scoped,omitempty"`
 	AppID       string `json:"appId"`
 	AppName     string `json:"appName"`
 	Port        int    `json:"port"`

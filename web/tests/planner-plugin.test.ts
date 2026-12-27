@@ -942,8 +942,16 @@ test("mounted planner panel invalidates preview confirmation across all 6 fields
       assert.equal(commitBtn.disabled, false, "commit button must be enabled after preview");
     };
 
+    const download = previewRoot.querySelector(".ekd-export")!;
+    assert.equal(download.tagName, "A");
+    assert.equal(download.getAttribute("download"), "handoff.md");
+    assert.equal(download.hasAttribute("href"), false, "empty drafts cannot be downloaded");
     textEl.value = "initial handoff";
     textEl.dispatchEvent({ type: "input" });
+    assert.equal(download.hasAttribute("href"), true);
+    download.click(); // The minimal document lacks a.download. Fallback must never submit the draft.
+    assert.equal(commits.length, 0);
+    assert.equal(textEl.value, "initial handoff");
     await confirmFresh();
     assert.equal(commitBtn.textContent, "创建会话并交接");
 

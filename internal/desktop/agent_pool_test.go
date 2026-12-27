@@ -35,6 +35,7 @@ type agentConfigStore struct {
 	configPath         string
 	lastTOML           []byte
 	ignoreReload       bool
+	replaceModelValues bool
 	kapSubagentDefault bool
 	failPostFn         func(body string) bool
 	failGetFn          func(getCount int) bool
@@ -125,7 +126,11 @@ func (s *agentConfigStore) handler() http.Handler {
 				return
 			}
 			s.posts = append(s.posts, string(encoded))
-			s.applyPatch(encoded)
+			if s.replaceModelValues {
+				s.applyDesktop18Patch(encoded)
+			} else {
+				s.applyPatch(encoded)
+			}
 			writeNativeTestEnvelope(w, json.RawMessage(s.state))
 		default:
 			http.NotFound(w, r)
@@ -319,8 +324,14 @@ func applyTOMLSecondaryReloadWithOptions(currentState json.RawMessage, tomlBytes
 				if eq < 0 {
 					continue
 				}
-				if val, ok := parseMockTOMLQuotedValue(line[eq+1:]); ok {
+				models, _ := doc["secondary_model"].(map[string]any)["models"].(map[string]any)
+				switch val := models[path[0]].(type) {
+				case string:
 					modelsEntries = append(modelsEntries, agentPoolEntry{Key: path[0], Desc: val})
+				case map[string]any:
+					desc, _ := val["description"].(string)
+					effort, _ := val["effort"].(string)
+					modelsEntries = append(modelsEntries, agentPoolEntry{Key: path[0], Desc: desc, Effort: effort})
 				}
 			}
 		}
@@ -349,7 +360,14 @@ func applyTOMLSecondaryReloadWithOptions(currentState json.RawMessage, tomlBytes
 			write(f.Key, f.Value)
 		}
 		if len(modelsEntries) > 0 {
-			write("models", orderedJSONObject(modelsEntries, nil))
+			var raw bytes.Buffer
+			raw.WriteByte('{')
+			sep := false
+			for _, entry := range modelsEntries {
+				writeRawJSONField(&raw, &sep, entry.Key, encodeAgentModelEntry(entry, nil, true))
+			}
+			raw.WriteByte('}')
+			write("models", raw.Bytes())
 		}
 		buf.WriteByte('}')
 		newSec = json.RawMessage(buf.Bytes())
@@ -655,7 +673,7 @@ func TestAgentsPoolStructuredModelReadAndRuntimePatches(t *testing.T) {
 	svc := newAgentPoolTestService(t, store)
 	before := store.snapshot()
 	snap := mustAction(t, svc, "agents.pool.get", `{}`)
-	wantEntries := []any{map[string]any{"key": "z", "desc": "Review"}, map[string]any{"key": "a", "desc": "Quick"}}
+	wantEntries := []any{map[string]any{"key": "z", "desc": "Review", "effort": "high"}, map[string]any{"key": "a", "desc": "Quick"}}
 	if !reflect.DeepEqual(snap["entries"], wantEntries) || snap["timeoutMs"] != float64(60000) || snap["maxStepsPerTurn"] != float64(10) {
 		t.Fatalf("unexpected structured pool snapshot: %#v", snap)
 	}
@@ -694,22 +712,31 @@ func TestAgentsPoolProfileKeepsStructuredModel(t *testing.T) {
 	if after := store.snapshot()["secondary_model"]; !reflect.DeepEqual(before, after) || out["timeoutMs"] != float64(2500) {
 		t.Errorf("profile replaced structured model: %#v (readback %v)", after, out["readbackMatched"])
 	}
-	// The official settings can update fields omitted from the legacy pool
-	// snapshot between the revision check and the merge.
-	store.mu.Lock()
+	// A future field cannot be round-tripped by the 1.8 candidate schema.
+	// An unrelated timeout edit remains allowed, but stop before replacing it.
+	posts := len(store.recordedPosts())
+	_, err := svc.Action(context.Background(), "agents.pool.set", json.RawMessage(fmt.Sprintf(`{"revision":%q,"entries":[{"key":"p/z","desc":"Review updated"}],"defaultModel":"p/z"}`, out["revision"])))
+	wantNativeFailure(t, err, "AGENT_CONFIG_CONFLICT", 409)
+	if !reflect.DeepEqual(before, store.snapshot()["secondary_model"]) || len(store.recordedPosts()) != posts {
+		t.Fatal("unsafe replacement reached the controller")
+	}
+}
+
+func TestAgentsPoolConcurrentGlobalChangeDuringPost(t *testing.T) {
+	store := newAgentConfigStoreState(`{"secondary_model":{"models":{"p/z":{"description":"Review","effort":"high"}},"rule":"old"}}`)
+	store.replaceModelValues = true
+	svc := newAgentPoolTestService(t, store)
+	snap := mustAction(t, svc, "agents.pool.get", `{}`)
 	store.onPostFn = func(string) {
 		store.mu.Lock()
 		defer store.mu.Unlock()
-		store.applyPatch([]byte(`{"secondary_model":{"rule":"new rule","providers":["p","q"],"models":{"p/z":{"effort":"low"}}}}`))
+		store.applyPatch([]byte(`{"secondary_model":{"rule":"changed","providers":["p","q"]}}`))
 	}
-	store.mu.Unlock()
-	before.(map[string]any)["rule"] = "new rule"
-	before.(map[string]any)["providers"] = []any{"p", "q"}
-	before.(map[string]any)["models"].(map[string]any)["p/z"].(map[string]any)["effort"] = "low"
-	before.(map[string]any)["models"].(map[string]any)["p/z"].(map[string]any)["description"] = "Review updated"
-	mustAction(t, svc, "agents.pool.set", fmt.Sprintf(`{"revision":%q,"entries":[{"key":"p/z","desc":"Review updated"}],"defaultModel":"p/z"}`, out["revision"]))
-	if after := store.snapshot()["secondary_model"]; !reflect.DeepEqual(before, after) {
-		t.Fatalf("profile description edit lost structured fields: %#v", after)
+	_, err := svc.Action(context.Background(), "agents.pool.set", json.RawMessage(fmt.Sprintf(`{"revision":%q,"poolVersion":2,"entries":[{"key":"p/z","desc":"updated"}]}`, snap["revision"])))
+	wantNativeFailure(t, err, "AGENT_CONFIG_CONFLICT", 409)
+	got := mustAction(t, svc, "agents.pool.get", `{}`)
+	if got["rule"] != "changed" || !reflect.DeepEqual(got["providers"], []any{"p", "q"}) || got["entries"].([]any)[0].(map[string]any)["effort"] != "high" {
+		t.Fatal(got)
 	}
 }
 
@@ -2431,4 +2458,183 @@ func TestAgentsPoolFallbackNonSwapFourthWriterLeapSecondAndKeyOrderValidation(t 
 			t.Fatalf("expected config.toml to keep the fourth-party inode, got err=%v", err)
 		}
 	})
+}
+
+// Desktop 1.8 merges aliases in insertion order and replaces each value as a unit.
+// Use a separate controller fixture so a recursive merge cannot hide a lost effort.
+func (s *agentConfigStore) applyDesktop18Patch(raw json.RawMessage) {
+	var root, patch, sec, delta, models, changes map[string]json.RawMessage
+	json.Unmarshal(s.state, &root)
+	json.Unmarshal(raw, &patch)
+	change, ok := patch["secondary_model"]
+	delete(patch, "secondary_model")
+	if ok && string(change) == "null" {
+		delete(root, "secondary_model")
+	} else if ok {
+		json.Unmarshal(root["secondary_model"], &sec)
+		if sec == nil {
+			sec = map[string]json.RawMessage{}
+		}
+		json.Unmarshal(change, &delta)
+		if edits, ok := delta["models"]; ok && string(edits) != "null" {
+			json.Unmarshal(sec["models"], &models)
+			json.Unmarshal(edits, &changes)
+			var buf bytes.Buffer
+			buf.WriteByte('{')
+			comma := false
+			seen := map[string]bool{}
+			for _, id := range append(agentPatchKeyOrder(sec["models"]), agentPatchKeyOrder(edits)...) {
+				if seen[id] {
+					continue
+				}
+				seen[id] = true
+				v, ok := changes[id]
+				if !ok {
+					v = models[id]
+				}
+				if string(v) == "null" {
+					continue
+				}
+				writeRawJSONField(&buf, &comma, id, v)
+			}
+			buf.WriteByte('}')
+			delta["models"] = buf.Bytes()
+		}
+		for k, v := range delta {
+			if k == "follow_main" {
+				k = "followMain"
+			}
+			if string(v) == "null" || string(v) == "[]" || string(v) == "false" {
+				delete(sec, k)
+			} else {
+				sec[k] = v
+			}
+		}
+		delete(sec, "default_model")
+		delete(sec, "defaultModel")
+		root["secondary_model"] = marshalJSONValue(sec)
+	}
+	s.state = marshalJSONValue(root)
+	if len(patch) > 0 {
+		s.applyPatch(marshalJSONValue(patch))
+	}
+}
+
+func TestAgentsPoolDesktop18RoundTrip(t *testing.T) {
+	store := newAgentConfigStoreState(`{"secondary_model":{"models":{"p/z_1":{"description":"old","effort":"high"},"p/group/a":"A"},"providers":["p"],"followMain":true,"rule":"route"}}`)
+	store.replaceModelValues = true
+	svc := newAgentPoolTestService(t, store)
+	snap := mustAction(t, svc, "agents.pool.get", `{}`)
+	apply := func(fields string) map[string]any {
+		t.Helper()
+		out := mustAction(t, svc, "agents.pool.set", fmt.Sprintf(`{"revision":%q,"poolVersion":2,%s}`, snap["revision"], fields))
+		snap = mustAction(t, svc, "agents.pool.get", `{}`)
+		if out["readbackMatched"] != true || out["revision"] != snap["revision"] || snap["poolVersion"] != float64(2) {
+			t.Fatal(out, snap)
+		}
+		return snap
+	}
+	got := apply(`"entries":[{"key":"p/z_1","desc":"new"},{"key":"p/group/b","desc":"","effort":"medium"}],"timeoutMs":1501`)
+	if got["timeoutMs"] != float64(1501) || got["followMain"] != true || got["rule"] != "route" || !reflect.DeepEqual(got["providers"], []any{"p"}) {
+		t.Fatal(got)
+	}
+	got = apply(`"entries":[{"key":"p/z_1","desc":"new","effort":""},{"key":"p/group/b","desc":""}],"providers":["q","p"],"rule":"custom","followMain":false`)
+	if got["entries"].([]any)[0].(map[string]any)["effort"] != nil || got["entries"].([]any)[1].(map[string]any)["effort"] != "medium" {
+		t.Fatal(got)
+	}
+	got = apply(`"entries":[]`)
+	if len(got["entries"].([]any)) != 0 || got["rule"] != "custom" {
+		t.Fatal(got)
+	}
+	got = apply(`"clearPool":true`)
+	if store.snapshot()["secondary_model"] != nil || got["timeoutMs"] != float64(1501) {
+		t.Fatal(got)
+	}
+}
+
+func TestAgentsPoolDesktop18MixedLegacyDefault(t *testing.T) {
+	store := newAgentConfigStoreState(`{"secondary_model":{"default_model":"p/z","models":{"p/z":{"description":"old","effort":"high"}}}}`)
+	store.replaceModelValues = true
+	svc := newAgentPoolTestService(t, store)
+	snap := mustAction(t, svc, "agents.pool.get", `{}`)
+	_, err := svc.Action(context.Background(), "agents.pool.set", json.RawMessage(fmt.Sprintf(`{"revision":%q,"entries":[{"key":"p/z","desc":"new"}],"defaultModel":"p/z"}`, snap["revision"])))
+	if err != nil {
+		wantNativeFailure(t, err, "AGENT_CONFIG_CONFLICT", 409)
+	}
+	got := mustAction(t, svc, "agents.pool.get", `{}`)
+	if got["entries"].([]any)[0].(map[string]any)["effort"] != "high" {
+		t.Fatal("legacy default caused effort loss", got)
+	}
+}
+
+func TestAgentsPoolDesktop18AtomicOrderAndRuntime(t *testing.T) {
+	const original = `# preserved
+[secondary_model]
+providers = ["p"]
+follow_main = true
+rule = "route"
+[secondary_model.models]
+"p/z" = { description = "review", effort = "high" } # keep this
+"p/a" = "other"
+[subagent]
+timeout_ms = 1501
+[loop_control]
+max_steps_per_turn = 55
+`
+	for _, mode := range []string{"success", "stale disk", "no reload", "concurrent save"} {
+		t.Run(mode, func(t *testing.T) {
+			store := newAgentConfigStoreState(`{}`)
+			svc := newAgentPoolTestService(t, store)
+			if err := os.WriteFile(store.configPath, []byte(original), 0600); err != nil {
+				t.Fatal(err)
+			}
+			snap := mustAction(t, svc, "agents.pool.get", `{}`)
+			if snap["rule"] != "route" || snap["timeoutMs"] != float64(1501) {
+				t.Fatal(snap)
+			}
+			want := original
+			if mode != "success" {
+				store.ignoreReload = true
+			}
+			if mode == "stale disk" {
+				want = strings.Replace(original, "review", "changed", 1)
+				if err := os.WriteFile(store.configPath, []byte(want), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if mode == "concurrent save" {
+				want = strings.Replace(original, "other", "concurrent", 1)
+				store.onGetFn = func(n int) {
+					if n == 3 {
+						if err := os.WriteFile(store.configPath, []byte(want), 0600); err != nil {
+							t.Error(err)
+						}
+					}
+				}
+			}
+			req := fmt.Sprintf(`{"revision":%q,"poolVersion":2,"entries":[{"key":"p/a","desc":"other"},{"key":"p/z","desc":"review"}],"clearTimeout":true,"clearMaxSteps":true}`, snap["revision"])
+			_, err := svc.Action(context.Background(), "agents.pool.set", json.RawMessage(req))
+			data, e := os.ReadFile(store.configPath)
+			if e != nil || len(store.recordedPosts()) != 0 {
+				t.Fatal("atomic change must not POST", e)
+			}
+			if mode != "success" {
+				if err == nil || string(data) != want {
+					t.Fatalf("%v, disk %s", err, data)
+				}
+				if mode == "stale disk" {
+					wantNativeFailure(t, err, "AGENT_CONFIG_CONFLICT", 409)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := mustAction(t, svc, "agents.pool.get", `{}`)
+			rows := got["entries"].([]any)
+			if rows[0].(map[string]any)["key"] != "p/a" || rows[1].(map[string]any)["effort"] != "high" || got["timeoutMs"] != float64(0) || got["maxStepsPerTurn"] != float64(0) || !bytes.Contains(data, []byte("# keep this")) {
+				t.Fatal(got, string(data))
+			}
+		})
+	}
 }

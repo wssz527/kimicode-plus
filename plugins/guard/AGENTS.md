@@ -1,6 +1,6 @@
 # 防卡死提醒交接
 
-`kimicode-plus.guard` · `1.0.5` · API v2 inline · 最低核心 `0.2.15`。官方按需签名安装，支持独立热更。发布包包含 `plugin.json`、`LICENSE` 和生成的 `renderer.js`，发布说明与本指南不进入运行时摘要。
+`kimicode-plus.guard` · `1.0.7` · API v2 inline · 最低核心 `0.2.15`。官方按需签名安装，支持独立热更。发布包包含 `plugin.json`、`LICENSE` 和生成的 `renderer.js`，发布说明与本指南不进入运行时摘要。
 
 ## 维护入口
 
@@ -26,3 +26,5 @@ node plugins/guard-src/build/bundle.mjs --check
 - `activity`、`sessions.list/view/history/open/abort`、`tasks.list/stop`、`cache.sessions/summary/turns` 沿用现有权限。保留 `taskStallMinutes` 等设置键、审计日志及三条公开命令。新增 `subagentStallMinutes`。
 - Cockpit 缺席时进行有限重试，未被确认接收的高优提醒保留独立横幅。巡检覆盖不足时，面板显示受限的会话。
 - 审计 P2-06 的沙箱迁移依赖宿主能力。当前沙箱上下文提供 `commands.list/invoke` 和受控 iframe，但缺少 Guard 所需的命令注册、右栏及浮层运行时挂载。最低核心兼容期保留 inline，待宿主提供并验证等效入口后再迁移。
+
+首次检查超时时在原有时限内重试一次。数据不完整时给出提示，不再显示检查通过。

@@ -1,4 +1,15 @@
-export const PATH_IDENTITY_LIMIT = "覆盖受限（无法解析符号链接）";
+export const PATH_IDENTITY_LIMIT = "部分目录未提供实际位置，同一目录可能被当成两个";
+
+export function hasPathIdentityNotice(snapshot) {
+  const stats = snapshot?.stats || {};
+  if (!stats.pathIdentityLimited || (stats.gitSessionCount || 0) < 2) return false;
+  const worktreeCount = Number.isFinite(stats.worktreeCount) ? stats.worktreeCount : null;
+  if (worktreeCount !== null && worktreeCount <= 1) return false;
+  const worktrees = (snapshot?.repos || []).flatMap(repo => (Array.isArray(repo?.worktrees) ? repo.worktrees : []));
+  if (worktrees.length === 0 || !worktrees.every(tree => Array.isArray(tree?.sessions))) return true;
+  if (worktrees.filter(tree => tree.sessions.length > 0).length >= 2) return true;
+  return Boolean(snapshot?.fileConflicts?.length);
+}
 
 export function isCoverageLimited(snapshot) {
   const stats = snapshot?.stats || {};

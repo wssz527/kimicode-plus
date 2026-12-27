@@ -329,6 +329,31 @@ function secondsToTimeoutMinutes(timeoutSeconds) {
   const seconds = Number(timeoutSeconds);
   return seconds > 0 && Number.isFinite(seconds) ? seconds / 60 : null;
 }
+function isPoolV2(pool) {
+  return Number(pool?.poolVersion) === 2;
+}
+function normalizePoolProviders(rawProviders) {
+  if (!Array.isArray(rawProviders)) return [];
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const item of rawProviders) {
+    if (typeof item !== "string") continue;
+    const value = item.trim();
+    if (!value || seen.has(value)) continue;
+    seen.add(value);
+    out.push(value);
+  }
+  return out;
+}
+function samePoolProviders(a, b) {
+  const left = normalizePoolProviders(a);
+  const right = normalizePoolProviders(b);
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i] !== right[i]) return false;
+  }
+  return true;
+}
 function normalizePoolEntries(rawEntries) {
   if (!Array.isArray(rawEntries)) return [];
   const out = [];
@@ -336,11 +361,25 @@ function normalizePoolEntries(rawEntries) {
     if (!item || typeof item !== "object") continue;
     const key = typeof item.key === "string" ? item.key.trim() : "";
     const desc = typeof item.desc === "string" ? item.desc.trim() : typeof item.description === "string" ? item.description.trim() : "";
-    if (key || desc) {
-      out.push({ key, desc });
+    const hasEffort = typeof item.effort === "string";
+    const effort = hasEffort ? item.effort.trim() : void 0;
+    if (key || desc || hasEffort && effort) {
+      out.push(hasEffort ? { key, desc, effort } : { key, desc });
     }
   }
   return out;
+}
+function detectProfilePoolV2(rawPool, hasRawPool) {
+  if (!hasRawPool) return true;
+  if (Number(rawPool.poolVersion) === 2) return true;
+  if (Number(rawPool.poolVersion) === 1) return false;
+  if (Array.isArray(rawPool.providers) || typeof rawPool.followMain === "boolean" || typeof rawPool.follow_main === "boolean" || typeof rawPool.rule === "string" || typeof rawPool.clearPool === "boolean") {
+    return true;
+  }
+  if (Array.isArray(rawPool.entries) && rawPool.entries.some((e) => typeof e?.effort === "string")) {
+    return true;
+  }
+  return false;
 }
 function resolvePoolTimeoutWrite(pool) {
   if (pool?.clearTimeout === true) return { clearTimeout: true };
@@ -349,8 +388,18 @@ function resolvePoolTimeoutWrite(pool) {
 }
 function normalizeProfile(raw) {
   const src = raw && typeof raw === "object" ? raw : {};
-  const rawPool = src.agentPool && typeof src.agentPool === "object" ? src.agentPool : {};
-  const entries = normalizePoolEntries(rawPool.entries);
+  const hasRawPool = Boolean(src.agentPool && typeof src.agentPool === "object");
+  const rawPool = hasRawPool ? src.agentPool : {};
+  const applyAgentPool = Boolean(src.applyAgentPool);
+  const isV2 = detectProfilePoolV2(rawPool, hasRawPool);
+  const clearPool = isV2 && rawPool.clearPool === true;
+  const hasRawEntries = Array.isArray(rawPool.entries);
+  const normalizedEntries = hasRawEntries ? isV2 ? normalizePoolEntries(rawPool.entries) : normalizePoolEntries(rawPool.entries).map(({ key, desc }) => ({ key, desc })) : null;
+  const hasExplicitEntries = !clearPool && hasRawEntries && normalizedEntries.length === rawPool.entries.length && normalizedEntries.every((entry) => entry.key);
+  const hasProviders = Array.isArray(rawPool.providers);
+  const hasFollowMain = typeof rawPool.followMain === "boolean" || typeof rawPool.follow_main === "boolean";
+  const followMainRaw = typeof rawPool.followMain === "boolean" ? rawPool.followMain : rawPool.follow_main;
+  const hasRule = typeof rawPool.rule === "string";
   const timeoutMs = readTimeoutMs(rawPool);
   const maxSteps = parseOptionalPositiveInt(rawPool.maxSteps ?? rawPool.maxStepsPerTurn);
   const rules = Array.isArray(src.rules) ? src.rules.map(normalizeRuleItem).filter(Boolean) : [];
@@ -363,9 +412,21 @@ function normalizeProfile(raw) {
     matchMode: src.matchMode === "exact" ? "exact" : "prefix",
     applyDefaultModel: Boolean(src.applyDefaultModel),
     defaultModel: typeof src.defaultModel === "string" ? src.defaultModel.trim() : "",
-    applyAgentPool: Boolean(src.applyAgentPool),
-    agentPool: {
-      entries,
+    applyAgentPool,
+    agentPool: isV2 ? {
+      poolVersion: 2,
+      ...clearPool ? { clearPool: true } : {
+        ...hasExplicitEntries ? { entries: normalizedEntries } : {},
+        ...hasProviders ? { providers: normalizePoolProviders(rawPool.providers) } : {},
+        ...hasFollowMain ? { followMain: followMainRaw } : {},
+        ...hasRule ? { rule: rawPool.rule.trim() } : {}
+      },
+      timeoutMs: timeoutMs || null,
+      ...rawPool.clearTimeout === true ? { clearTimeout: true } : {},
+      ...rawPool.clearMaxSteps === true ? { clearMaxSteps: true } : {},
+      maxSteps
+    } : {
+      ...hasExplicitEntries ? { entries: normalizedEntries } : {},
       defaultModel: typeof rawPool.defaultModel === "string" ? rawPool.defaultModel.trim() : "",
       timeoutMs: timeoutMs || null,
       ...rawPool.clearTimeout === true ? { clearTimeout: true } : {},
@@ -397,7 +458,12 @@ function validateProfile(profile) {
     errors.push("已启用默认模型，请选择或填写目标模型。");
   }
   if (profile?.applyAgentPool) {
-    const entries = Array.isArray(profile?.agentPool?.entries) ? profile.agentPool.entries : [];
+    const pool = profile.agentPool;
+    const isClearingWholePool = isPoolV2(pool) && pool?.clearPool === true;
+    if (!isClearingWholePool && pool?.entriesError) {
+      errors.push(pool.entriesError);
+    }
+    const entries = isClearingWholePool ? [] : Array.isArray(pool?.entries) ? pool.entries : [];
     const seen = /* @__PURE__ */ new Set();
     for (let i = 0; i < entries.length; i += 1) {
       const key = String(entries[i]?.key ?? "").trim();
@@ -409,13 +475,12 @@ function validateProfile(profile) {
         seen.add(key);
       }
     }
-    const pool = profile.agentPool;
     const precision = pool?.timeoutMs ?? pool?.timeout_ms;
     const rawTimeout = precision ?? pool?.timeoutSeconds ?? pool?.timeoutMinutes;
     if (pool?.timeoutError || rawTimeout != null && rawTimeout !== "" && !pool?.clearTimeout && !resolvePoolTimeoutWrite(pool)) {
       errors.push(pool?.timeoutError || `子代理超时范围为 ${timeoutRange}。`);
     }
-    const rawSteps = profile?.agentPool?.maxSteps;
+    const rawSteps = pool?.maxSteps;
     if (rawSteps !== null && rawSteps !== void 0 && rawSteps !== "") {
       const n = Number(rawSteps);
       if (!Number.isFinite(n) || !Number.isInteger(n) || n < STEPS_MIN || n > STEPS_MAX) {
@@ -434,42 +499,157 @@ function validateProfile(profile) {
   }
   return errors;
 }
-function effectivePoolEntryPair(entry) {
+function effectivePoolEntry(entry) {
   const key = String(entry?.key ?? "").trim();
-  const desc = String(entry?.desc ?? "").trim() || key;
-  return { key, desc };
+  const desc = String(entry?.desc ?? entry?.description ?? "").trim() || key;
+  const effort = typeof entry?.effort === "string" ? entry.effort.trim() : "";
+  return { key, desc, effort };
+}
+function resolveEffectiveTargetEntries(targetEntries, baselineEntries = [], { v2 = true } = {}) {
+  const baseEffortByKey = /* @__PURE__ */ new Map();
+  if (v2 && Array.isArray(baselineEntries)) {
+    for (const item of baselineEntries) {
+      const key = String(item?.key ?? "").trim();
+      if (!key) continue;
+      const effort = typeof item?.effort === "string" ? item.effort.trim() : "";
+      baseEffortByKey.set(key, effort);
+    }
+  }
+  return normalizePoolEntries(targetEntries).filter((item) => item.key).map((item) => {
+    if (!v2) {
+      return { key: item.key, desc: item.desc };
+    }
+    const effort = typeof item.effort === "string" ? item.effort : baseEffortByKey.get(item.key) ?? "";
+    return { key: item.key, desc: item.desc, effort };
+  });
 }
 function sameEffectivePoolEntries(a, b) {
-  const left = (Array.isArray(a) ? a : []).map(effectivePoolEntryPair).filter((item) => item.key);
-  const right = (Array.isArray(b) ? b : []).map(effectivePoolEntryPair).filter((item) => item.key);
+  const left = (Array.isArray(a) ? a : []).map(effectivePoolEntry).filter((item) => item.key);
+  const right = (Array.isArray(b) ? b : []).map(effectivePoolEntry).filter((item) => item.key);
   if (left.length !== right.length) return false;
   for (let i = 0; i < left.length; i += 1) {
-    if (left[i].key !== right[i].key || left[i].desc !== right[i].desc) return false;
+    if (left[i].key !== right[i].key || left[i].desc !== right[i].desc || left[i].effort !== right[i].effort) {
+      return false;
+    }
   }
   return true;
 }
-function buildAgentPoolSetPayload(profile, revision) {
+function resolveLivePool(liveOrOptions) {
+  if (!liveOrOptions || typeof liveOrOptions !== "object") return null;
+  if (liveOrOptions.pool && typeof liveOrOptions.pool === "object") return liveOrOptions.pool;
+  if (liveOrOptions.livePool && typeof liveOrOptions.livePool === "object") return liveOrOptions.livePool;
+  return liveOrOptions;
+}
+function buildAgentPoolSetPayload(profile, revision, liveOrOptions = null) {
   const pool = profile?.agentPool || {};
-  const cleaned = normalizePoolEntries(pool.entries).filter((e) => e.key);
-  const isClearing = cleaned.length === 0;
-  const payload = isClearing ? { revision: String(revision ?? ""), clearPool: true, entries: [] } : {
-    revision: String(revision ?? ""),
-    clearPool: false,
-    entries: cleaned,
-    defaultModel: resolveEffectiveDefaultModel(cleaned, pool.defaultModel)
-  };
+  const livePool = resolveLivePool(liveOrOptions);
+  const targetV2 = livePool ? isPoolV2(livePool) : true;
+  const profileV2 = isPoolV2(pool);
   const timeoutWrite = resolvePoolTimeoutWrite(pool);
-  if (timeoutWrite) {
+  const stepsWrite = pool.clearMaxSteps === true ? { clearMaxSteps: true } : (() => {
+    const maxSteps = parseOptionalPositiveInt(pool.maxSteps);
+    return maxSteps !== null ? { maxStepsPerTurn: Math.max(STEPS_MIN, Math.min(STEPS_MAX, maxSteps)) } : null;
+  })();
+  const isClearingWholePool = profileV2 && pool.clearPool === true;
+  const hasExplicitEntries = !isClearingWholePool && Array.isArray(pool.entries);
+  const cleaned = hasExplicitEntries ? normalizePoolEntries(pool.entries).filter((e) => e.key).map((e) => targetV2 ? e : { key: e.key, desc: e.desc }) : [];
+  if (hasExplicitEntries && cleaned.length !== pool.entries.length) {
+    throw new Error("候选列表不完整，请检查后再套用。");
+  }
+  let onlyRuntimeLimitsChanged = false;
+  let sendTimeout = Boolean(timeoutWrite);
+  let sendSteps = Boolean(stepsWrite);
+  if (livePool) {
+    const currentEntries = normalizePoolEntries(livePool.entries).filter((e) => e.key);
+    const currentTimeoutMs = readTimeoutMs(livePool);
+    const targetTimeoutMs = timeoutWrite?.clearTimeout ? 0 : timeoutWrite?.timeoutMs ?? currentTimeoutMs;
+    const timeoutChanged = targetTimeoutMs !== currentTimeoutMs;
+    const currentMaxSteps = Number(livePool.maxStepsPerTurn) || 0;
+    const stepsChanged = stepsWrite ? stepsWrite.clearMaxSteps ? currentMaxSteps !== 0 : currentMaxSteps !== stepsWrite.maxStepsPerTurn : false;
+    if (timeoutChanged || stepsChanged) {
+      if (targetV2) {
+        const currentProviders = normalizePoolProviders(livePool.providers);
+        const currentFollowMain = Boolean(livePool.followMain ?? livePool.follow_main);
+        const currentRule = typeof livePool.rule === "string" ? livePool.rule.trim() : "";
+        const targetEntries = isClearingWholePool ? [] : hasExplicitEntries ? resolveEffectiveTargetEntries(cleaned, currentEntries, { v2: true }) : resolveEffectiveTargetEntries(currentEntries, currentEntries, { v2: true });
+        const targetProviders = isClearingWholePool ? [] : profileV2 && Array.isArray(pool.providers) ? normalizePoolProviders(pool.providers) : currentProviders;
+        const targetFollowMain = isClearingWholePool ? false : profileV2 && typeof pool.followMain === "boolean" ? pool.followMain : currentFollowMain;
+        const targetRule = isClearingWholePool ? "" : profileV2 && typeof pool.rule === "string" ? pool.rule.trim() : currentRule;
+        const poolConfigChanged = !sameEffectivePoolEntries(currentEntries, targetEntries) || !samePoolProviders(currentProviders, targetProviders) || currentFollowMain !== targetFollowMain || currentRule !== targetRule;
+        if (!poolConfigChanged) {
+          onlyRuntimeLimitsChanged = true;
+          sendTimeout = timeoutChanged;
+          sendSteps = stepsChanged;
+        }
+      } else {
+        const currentDefault = typeof livePool.defaultModel === "string" ? livePool.defaultModel.trim() : "";
+        const targetEntries = isClearingWholePool ? [] : hasExplicitEntries ? cleaned : currentEntries;
+        const targetDefault = !isClearingWholePool && !hasExplicitEntries ? currentDefault : targetEntries.length > 0 ? resolveEffectiveDefaultModel(targetEntries, profileV2 ? currentDefault : pool.defaultModel) : "";
+        const poolConfigChanged = !sameEffectivePoolEntries(
+          currentEntries.map(({ key, desc }) => ({ key, desc })),
+          targetEntries.map(({ key, desc }) => ({ key, desc }))
+        ) || currentDefault !== targetDefault;
+        if (!poolConfigChanged) {
+          onlyRuntimeLimitsChanged = true;
+          sendTimeout = timeoutChanged;
+          sendSteps = stepsChanged;
+        }
+      }
+    }
+  } else if (!isClearingWholePool && !hasExplicitEntries && !(profileV2 && (Array.isArray(pool.providers) || typeof pool.followMain === "boolean" || typeof pool.rule === "string")) && (timeoutWrite || stepsWrite)) {
+    onlyRuntimeLimitsChanged = true;
+  }
+  let payload;
+  if (onlyRuntimeLimitsChanged) {
+    payload = targetV2 ? { revision: String(revision ?? ""), poolVersion: 2 } : { revision: String(revision ?? "") };
+  } else if (targetV2) {
+    if (isClearingWholePool) {
+      payload = {
+        revision: String(revision ?? ""),
+        poolVersion: 2,
+        clearPool: true
+      };
+    } else {
+      payload = {
+        revision: String(revision ?? ""),
+        poolVersion: 2
+      };
+      if (hasExplicitEntries) {
+        payload.entries = cleaned;
+      }
+      if (profileV2) {
+        if (Array.isArray(pool.providers)) {
+          payload.providers = normalizePoolProviders(pool.providers);
+        }
+        if (typeof pool.followMain === "boolean") {
+          payload.followMain = pool.followMain;
+        }
+        if (typeof pool.rule === "string") {
+          payload.rule = pool.rule.trim();
+        }
+      }
+    }
+  } else if (!isClearingWholePool && !hasExplicitEntries) {
+    payload = { revision: String(revision ?? "") };
+  } else {
+    const isClearing = isClearingWholePool || cleaned.length === 0;
+    payload = isClearing ? { revision: String(revision ?? ""), clearPool: true, entries: [] } : {
+      revision: String(revision ?? ""),
+      clearPool: false,
+      entries: cleaned,
+      defaultModel: resolveEffectiveDefaultModel(
+        cleaned,
+        profileV2 ? typeof livePool?.defaultModel === "string" ? livePool.defaultModel.trim() : "" : pool.defaultModel
+      )
+    };
+  }
+  if (sendTimeout && timeoutWrite) {
     if (timeoutWrite.clearTimeout) payload.clearTimeout = true;
     else if (timeoutWrite.timeoutMs !== void 0) payload.timeoutMs = timeoutWrite.timeoutMs;
   }
-  if (pool.clearMaxSteps === true) {
-    payload.clearMaxSteps = true;
-  } else {
-    const maxSteps = parseOptionalPositiveInt(pool.maxSteps);
-    if (maxSteps !== null) {
-      payload.maxStepsPerTurn = Math.max(STEPS_MIN, Math.min(STEPS_MAX, maxSteps));
-    }
+  if (sendSteps && stepsWrite) {
+    if (stepsWrite.clearMaxSteps) payload.clearMaxSteps = true;
+    else if (stepsWrite.maxStepsPerTurn !== void 0) payload.maxStepsPerTurn = stepsWrite.maxStepsPerTurn;
   }
   return payload;
 }
@@ -484,7 +664,13 @@ function validateRollbackTarget(rollbackTarget) {
   if (rollbackTarget.applyAgentPool) {
     const pool = rollbackTarget.agentPool || {};
     if (!Array.isArray(pool.entries)) missing.push("模型池条目缺失");
-    if (typeof pool.defaultModel !== "string") missing.push("模型池默认模型缺失");
+    if (isPoolV2(pool)) {
+      if (!Array.isArray(pool.providers)) missing.push("模型池提供商列表缺失");
+      if (typeof pool.followMain !== "boolean") missing.push("模型池跟随主模型原值缺失或未知");
+      if (typeof pool.rule !== "string") missing.push("模型池调度规则原值缺失");
+    } else if (typeof pool.defaultModel !== "string") {
+      missing.push("模型池默认模型缺失");
+    }
     if (typeof pool.expectedRevision !== "string" || !pool.expectedRevision.trim()) {
       missing.push("模型池回退基线 revision 缺失");
     }
@@ -518,12 +704,29 @@ function computeProfileDiff(profile, live) {
       agentPool: {
         enabled: false,
         changed: false,
+        poolVersion: 2,
+        profilePoolVersion: 2,
+        clearPool: false,
+        entriesSpecified: false,
+        providersSpecified: false,
+        followMainSpecified: false,
+        ruleSpecified: false,
+        poolConfigChanged: false,
         entriesChanged: false,
+        providersChanged: false,
+        followMainChanged: false,
+        ruleChanged: false,
         defaultModelChanged: false,
         timeoutChanged: false,
         stepsChanged: false,
         currentEntries: [],
         targetEntries: [],
+        currentProviders: [],
+        targetProviders: [],
+        currentFollowMain: false,
+        targetFollowMain: false,
+        currentRule: "",
+        targetRule: "",
         currentDefault: "",
         targetDefault: "",
         currentTimeoutMs: 0,
@@ -550,20 +753,42 @@ function computeProfileDiff(profile, live) {
   const dmTarget = String(profile.defaultModel || "").trim();
   const dmChanged = dmEnabled && dmCurrent !== dmTarget;
   const poolEnabled = Boolean(profile.applyAgentPool);
-  const targetEntries = normalizePoolEntries(profile.agentPool?.entries).filter((e) => e.key);
-  const currentEntries = Array.isArray(live.pool?.entries) ? live.pool.entries : [];
-  const targetDefault = targetEntries.length > 0 ? resolveEffectiveDefaultModel(targetEntries, profile.agentPool?.defaultModel) : "";
-  const currentDefault = live.pool?.defaultModel || "";
-  const timeoutWrite = resolvePoolTimeoutWrite(profile.agentPool);
-  const currentTimeoutMs = readTimeoutMs(live.pool);
+  const pool = profile.agentPool || {};
+  const livePool = live.pool || {};
+  const isLiveV2 = isPoolV2(livePool);
+  const isProfileV2 = isPoolV2(pool);
+  const isClearingWholePool = isProfileV2 && pool.clearPool === true;
+  const entriesSpecified = !isClearingWholePool && Array.isArray(pool.entries);
+  const providersSpecified = !isClearingWholePool && isProfileV2 && Array.isArray(pool.providers);
+  const followMainSpecified = !isClearingWholePool && isProfileV2 && typeof pool.followMain === "boolean";
+  const ruleSpecified = !isClearingWholePool && isProfileV2 && typeof pool.rule === "string";
+  const currentEntries = normalizePoolEntries(livePool.entries).filter((e) => e.key);
+  const targetEntries = isClearingWholePool ? [] : entriesSpecified ? resolveEffectiveTargetEntries(pool.entries, currentEntries, { v2: isLiveV2 }) : resolveEffectiveTargetEntries(currentEntries, currentEntries, { v2: isLiveV2 });
+  const currentProviders = isLiveV2 ? normalizePoolProviders(livePool.providers) : [];
+  const targetProviders = !isLiveV2 ? [] : isClearingWholePool ? [] : providersSpecified ? normalizePoolProviders(pool.providers) : currentProviders;
+  const currentFollowMain = isLiveV2 ? Boolean(livePool.followMain ?? livePool.follow_main) : false;
+  const targetFollowMain = !isLiveV2 ? false : isClearingWholePool ? false : followMainSpecified ? pool.followMain : currentFollowMain;
+  const currentRule = isLiveV2 && typeof livePool.rule === "string" ? livePool.rule.trim() : "";
+  const targetRule = !isLiveV2 ? "" : isClearingWholePool ? "" : ruleSpecified ? pool.rule.trim() : currentRule;
+  const currentDefault = isLiveV2 ? "" : livePool.defaultModel || "";
+  const targetDefault = isLiveV2 ? "" : !isClearingWholePool && !entriesSpecified ? currentDefault : targetEntries.length > 0 ? resolveEffectiveDefaultModel(targetEntries, isProfileV2 ? currentDefault : pool.defaultModel) : "";
+  const timeoutWrite = resolvePoolTimeoutWrite(pool);
+  const currentTimeoutMs = readTimeoutMs(livePool);
   const targetTimeoutMs = timeoutWrite?.clearTimeout ? 0 : timeoutWrite?.timeoutMs ?? currentTimeoutMs;
   const timeoutChanged = poolEnabled && targetTimeoutMs !== currentTimeoutMs;
-  const targetMaxSteps = parseOptionalPositiveInt(profile.agentPool?.maxSteps);
-  const currentMaxSteps = Number(live.pool?.maxStepsPerTurn) || 0;
-  const entriesChanged = poolEnabled && !sameEffectivePoolEntries(currentEntries, targetEntries);
-  const defaultModelChanged = poolEnabled && currentDefault !== targetDefault;
+  const currentMaxSteps = Number(livePool.maxStepsPerTurn) || 0;
+  const targetMaxSteps = pool.clearMaxSteps === true ? 0 : parseOptionalPositiveInt(pool.maxSteps);
   const stepsChanged = poolEnabled && targetMaxSteps !== null && currentMaxSteps !== targetMaxSteps;
-  const poolChanged = entriesChanged || defaultModelChanged || timeoutChanged || stepsChanged;
+  const entriesChanged = poolEnabled && !sameEffectivePoolEntries(
+    isLiveV2 ? currentEntries : currentEntries.map(({ key, desc }) => ({ key, desc })),
+    targetEntries
+  );
+  const providersChanged = poolEnabled && isLiveV2 && !samePoolProviders(currentProviders, targetProviders);
+  const followMainChanged = poolEnabled && isLiveV2 && currentFollowMain !== targetFollowMain;
+  const ruleChanged = poolEnabled && isLiveV2 && currentRule !== targetRule;
+  const defaultModelChanged = poolEnabled && !isLiveV2 && currentDefault !== targetDefault;
+  const poolConfigChanged = entriesChanged || providersChanged || followMainChanged || ruleChanged || defaultModelChanged;
+  const poolChanged = poolConfigChanged || timeoutChanged || stepsChanged;
   const rulesEnabled = Boolean(profile.applyRules);
   const currentGuard = Boolean(live.rules?.dangerousCommandGuard);
   const targetGuard = Boolean(profile.dangerousCommandGuard);
@@ -608,12 +833,29 @@ function computeProfileDiff(profile, live) {
     agentPool: {
       enabled: poolEnabled,
       changed: poolChanged,
+      poolVersion: isLiveV2 ? 2 : 1,
+      profilePoolVersion: isProfileV2 ? 2 : 1,
+      clearPool: isClearingWholePool,
+      entriesSpecified,
+      providersSpecified,
+      followMainSpecified,
+      ruleSpecified,
+      poolConfigChanged,
       entriesChanged,
+      providersChanged,
+      followMainChanged,
+      ruleChanged,
       defaultModelChanged,
       timeoutChanged,
       stepsChanged,
       currentEntries,
       targetEntries,
+      currentProviders,
+      targetProviders,
+      currentFollowMain,
+      targetFollowMain,
+      currentRule,
+      targetRule,
       currentDefault,
       targetDefault,
       currentTimeoutMs,
@@ -663,7 +905,12 @@ function normalizeLiveConfigSnapshot(configRaw, poolRaw, rulesRaw) {
   const cfg = configRaw && typeof configRaw === "object" ? configRaw : {};
   const defaultModel = typeof cfg.default_model === "string" && cfg.default_model.trim() ? cfg.default_model.trim() : typeof cfg.defaultModel === "string" ? cfg.defaultModel.trim() : "";
   const pool = poolRaw && typeof poolRaw === "object" ? poolRaw : {};
-  const poolEntries = normalizePoolEntries(pool.entries);
+  const poolV2 = isPoolV2(pool);
+  const poolEntries = poolV2 ? normalizePoolEntries(pool.entries) : normalizePoolEntries(pool.entries).map(({ key, desc }) => ({ key, desc }));
+  const hasProviders = poolV2 && Array.isArray(pool.providers);
+  const hasFollowMain = poolV2 && (typeof pool.followMain === "boolean" || typeof pool.follow_main === "boolean");
+  const followMain = typeof pool.followMain === "boolean" ? pool.followMain : pool.follow_main;
+  const hasRule = poolV2 && typeof pool.rule === "string";
   const timeoutMs = readTimeoutMs(pool);
   const maxStepsPerTurn = Number.isFinite(Number(pool.maxStepsPerTurn)) && Number(pool.maxStepsPerTurn) > 0 ? Math.round(Number(pool.maxStepsPerTurn)) : 0;
   const rulesObj = rulesRaw && typeof rulesRaw === "object" ? rulesRaw : {};
@@ -672,9 +919,15 @@ function normalizeLiveConfigSnapshot(configRaw, poolRaw, rulesRaw) {
     loadedAt: Date.now(),
     defaultModel,
     pool: {
+      poolVersion: poolV2 ? 2 : 1,
       revision: typeof pool.revision === "string" ? pool.revision : "",
       entries: poolEntries,
-      defaultModel: typeof pool.defaultModel === "string" ? pool.defaultModel.trim() : "",
+      ...poolV2 ? {
+        ...hasProviders ? { providers: normalizePoolProviders(pool.providers) } : {},
+        ...hasFollowMain ? { followMain } : {},
+        ...hasRule ? { rule: pool.rule.trim() } : {}
+      } : {},
+      defaultModel: poolV2 ? "" : typeof pool.defaultModel === "string" ? pool.defaultModel.trim() : "",
       timeoutMs,
       maxStepsPerTurn
     },
@@ -877,18 +1130,44 @@ function createProfileStorage(storage, normalize, alive = () => true) {
 function conflict(message) {
   return Object.assign(new Error(message), { status: 409 });
 }
+function samePoolBaseline(actual, baseline) {
+  if (!actual || !baseline) return false;
+  const actualV2 = isPoolV2(actual);
+  const baselineV2 = isPoolV2(baseline);
+  if (actualV2 !== baselineV2) return false;
+  if (!sameEffectivePoolEntries(
+    actualV2 ? actual.entries : actual.entries.map(({ key, desc }) => ({ key, desc })),
+    baselineV2 ? baseline.entries : baseline.entries.map(({ key, desc }) => ({ key, desc }))
+  )) {
+    return false;
+  }
+  if (actualV2) {
+    if (!samePoolProviders(actual.providers, baseline.providers)) return false;
+    if (Boolean(actual.followMain) !== Boolean(baseline.followMain)) return false;
+    if (String(actual.rule ?? "").trim() !== String(baseline.rule ?? "").trim()) return false;
+  } else if (String(actual.defaultModel ?? "").trim() !== String(baseline.defaultModel ?? "").trim()) {
+    return false;
+  }
+  if ((Number(actual.timeoutMs) || 0) !== (Number(baseline.timeoutMs) || 0)) return false;
+  if ((Number(actual.maxStepsPerTurn) || 0) !== (Number(baseline.maxStepsPerTurn) || 0)) return false;
+  return true;
+}
 function domainFor(key, profile, preview, capture, run) {
   if (key === "defaultModel") {
     const target = String(profile.defaultModel ?? "").trim();
     return {
       read: "config.get",
       write: "config.save",
-      check(raw) {
+      check(raw, { preserveCapture = false } = {}) {
         if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw conflict("宿主未返回默认模型，无法核对预览基线。");
         const current = normalizeLiveConfigSnapshot(raw).defaultModel;
         if (current !== preview.defaultModelBaseline) throw conflict("默认模型在预览后被修改。");
-        if (!run.isRollback) Object.assign(capture, { applyDefaultModel: true, defaultModel: current });
+        if (!run.isRollback && !preserveCapture) Object.assign(capture, { applyDefaultModel: true, defaultModel: current });
         return { patch: { default_model: target }, expectedDefaultModel: current };
+      },
+      matchesCapture(raw) {
+        if (!capture.applyDefaultModel || !raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+        return normalizeLiveConfigSnapshot(raw).defaultModel === capture.defaultModel;
       },
       verify(raw) {
         if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
@@ -900,31 +1179,132 @@ function domainFor(key, profile, preview, capture, run) {
   }
   if (key === "agentPool") {
     const revision2 = preview.poolRevision;
+    let beforePool = null;
     return {
       read: "agents.pool.get",
       write: "agents.pool.set",
-      check(raw) {
+      getBeforePool: () => beforePool,
+      check(raw, { preserveCapture = false } = {}) {
         if (!revision2 || raw?.revision !== revision2) throw conflict("子代理模型池在预览后被修改，或缺少可核对的版本。");
-        if (!run.isRollback) {
-          const current = normalizeLiveConfigSnapshot(null, raw, null).pool;
-          const touchesTimeout = Boolean(resolvePoolTimeoutWrite(profile.agentPool));
-          const touchesSteps = Boolean(profile.agentPool?.maxSteps || profile.agentPool?.clearMaxSteps);
+        if (!raw || typeof raw !== "object" || Array.isArray(raw) || !Array.isArray(raw.entries)) {
+          throw conflict("子代理模型池读回不完整，无法核对预览基线。");
+        }
+        const rawV2 = isPoolV2(raw);
+        if (rawV2 && (!Array.isArray(raw.providers) || typeof raw.followMain !== "boolean" || typeof raw.rule !== "string")) {
+          throw conflict("子代理模型池读回不完整，无法核对预览基线。");
+        }
+        if (preview.poolVersion && preview.poolVersion !== (rawV2 ? 2 : 1)) {
+          throw conflict("子代理模型池协议版本在预览后发生变化。");
+        }
+        const current = normalizeLiveConfigSnapshot(null, raw, null).pool;
+        if (run.isRollback && preview.appliedPoolBaseline && !samePoolBaseline(current, preview.appliedPoolBaseline)) {
+          throw conflict("子代理模型池在套用后被修改，无法安全回退。");
+        }
+        beforePool = current;
+        const payload = buildAgentPoolSetPayload(profile, revision2, current);
+        if (!run.isRollback && !preserveCapture) {
+          const touchesTimeout = Boolean(payload.clearTimeout || payload.timeoutMs);
+          const touchesSteps = Boolean(payload.clearMaxSteps || payload.maxStepsPerTurn);
+          const touchesPool = Boolean(
+            payload.clearPool || Array.isArray(payload.entries) || Array.isArray(payload.providers) || typeof payload.followMain === "boolean" || typeof payload.rule === "string"
+          );
           capture.applyAgentPool = true;
-          capture.agentPool = {
-            entries: current.entries,
+          capture.agentPool = current.poolVersion === 2 ? {
+            poolVersion: 2,
+            entries: current.entries.map((e) => ({
+              key: e.key,
+              desc: e.desc,
+              effort: typeof e.effort === "string" ? e.effort : ""
+            })),
+            providers: Array.isArray(current.providers) ? [...current.providers] : [],
+            followMain: Boolean(current.followMain),
+            rule: typeof current.rule === "string" ? current.rule : "",
+            timeoutMs: touchesTimeout ? current.timeoutMs || null : null,
+            maxSteps: touchesSteps ? current.maxStepsPerTurn || null : null,
+            clearTimeout: touchesTimeout && !current.timeoutMs,
+            clearMaxSteps: touchesSteps && !current.maxStepsPerTurn,
+            ...touchesPool ? {} : { timeoutOnly: true }
+          } : {
+            entries: current.entries.map((e) => ({ key: e.key, desc: e.desc })),
             defaultModel: current.defaultModel,
             timeoutMs: touchesTimeout ? current.timeoutMs || null : null,
             maxSteps: touchesSteps ? current.maxStepsPerTurn || null : null,
             clearTimeout: touchesTimeout && !current.timeoutMs,
-            clearMaxSteps: touchesSteps && !current.maxStepsPerTurn
+            clearMaxSteps: touchesSteps && !current.maxStepsPerTurn,
+            ...touchesPool ? {} : { timeoutOnly: true }
           };
         }
-        return buildAgentPoolSetPayload(profile, revision2);
+        return payload;
       },
-      verify(raw, payload) {
-        if (!Array.isArray(raw?.entries) || !raw.revision || !sameEffectivePoolEntries(raw.entries, payload.entries)) return null;
+      matchesCapture(raw) {
+        if (!capture.applyAgentPool || !raw || typeof raw !== "object" || Array.isArray(raw) || !Array.isArray(raw.entries)) return false;
+        const rawV2 = isPoolV2(raw);
+        if (rawV2 && (!Array.isArray(raw.providers) || typeof raw.followMain !== "boolean" || typeof raw.rule !== "string")) return false;
+        const current = normalizeLiveConfigSnapshot(null, raw, null).pool;
+        const cap = capture.agentPool || {};
+        const capV2 = isPoolV2(cap);
+        if (rawV2 !== capV2) return false;
+        if (!sameEffectivePoolEntries(
+          rawV2 ? current.entries : current.entries.map(({ key: key2, desc }) => ({ key: key2, desc })),
+          capV2 ? cap.entries : (cap.entries || []).map(({ key: key2, desc }) => ({ key: key2, desc }))
+        )) return false;
+        if (rawV2) {
+          if (!samePoolProviders(current.providers, cap.providers)) return false;
+          if (Boolean(current.followMain) !== Boolean(cap.followMain)) return false;
+          if (String(current.rule ?? "").trim() !== String(cap.rule ?? "").trim()) return false;
+        } else if (String(current.defaultModel ?? "").trim() !== String(cap.defaultModel ?? "").trim()) {
+          return false;
+        }
+        if ((cap.timeoutMs || cap.clearTimeout) && (Number(current.timeoutMs) || 0) !== (Number(cap.timeoutMs) || 0)) return false;
+        if ((cap.maxSteps || cap.clearMaxSteps) && (Number(current.maxStepsPerTurn) || 0) !== (Number(cap.maxSteps) || 0)) return false;
+        return true;
+      },
+      verify(raw, payload, beforePoolOverride = beforePool) {
+        const basePool = beforePoolOverride || beforePool;
+        if (!raw || typeof raw !== "object" || Array.isArray(raw) || !Array.isArray(raw.entries) || !raw.revision) return null;
+        const expectV2 = isPoolV2(payload) || isPoolV2(basePool);
+        if (expectV2) {
+          if (!isPoolV2(raw) || !Array.isArray(raw.providers) || typeof raw.followMain !== "boolean" || typeof raw.rule !== "string") {
+            return null;
+          }
+        }
         const actual = normalizeLiveConfigSnapshot(null, raw, null).pool;
-        if (actual.defaultModel !== (payload.defaultModel || "")) return null;
+        if (payload.clearPool === true) {
+          if (actual.entries.length !== 0) return null;
+          if (expectV2) {
+            if (actual.providers.length !== 0 || actual.followMain !== false || actual.rule !== "") return null;
+          } else if (actual.defaultModel !== "") {
+            return null;
+          }
+        } else {
+          if (Array.isArray(payload.entries)) {
+            const expectedEntries = resolveEffectiveTargetEntries(payload.entries, basePool?.entries, { v2: expectV2 });
+            if (!sameEffectivePoolEntries(
+              expectV2 ? actual.entries : actual.entries.map(({ key: key2, desc }) => ({ key: key2, desc })),
+              expectedEntries
+            )) {
+              return null;
+            }
+            if (!expectV2 && actual.defaultModel !== (payload.defaultModel || "")) return null;
+          } else {
+            const expectedEntries = resolveEffectiveTargetEntries(basePool?.entries, basePool?.entries, { v2: expectV2 });
+            if (!sameEffectivePoolEntries(
+              expectV2 ? actual.entries : actual.entries.map(({ key: key2, desc }) => ({ key: key2, desc })),
+              expectedEntries
+            )) {
+              return null;
+            }
+            if (!expectV2 && actual.defaultModel !== (basePool?.defaultModel || "")) return null;
+          }
+          if (expectV2) {
+            const expectedProviders = Array.isArray(payload.providers) ? normalizePoolProviders(payload.providers) : basePool?.providers || [];
+            if (!samePoolProviders(actual.providers, expectedProviders)) return null;
+            const expectedFollowMain = typeof payload.followMain === "boolean" ? payload.followMain : Boolean(basePool?.followMain);
+            if (actual.followMain !== expectedFollowMain) return null;
+            const expectedRule = typeof payload.rule === "string" ? payload.rule.trim() : basePool?.rule || "";
+            if (actual.rule !== expectedRule) return null;
+          }
+        }
         if (payload.clearTimeout || payload.timeoutMs) {
           const hasTimeout = raw.timeoutMs != null || raw.timeout_ms != null || raw.timeoutMinutes != null || raw.timeoutSeconds != null;
           if (!hasTimeout || readTimeoutMs(raw) !== (payload.timeoutMs || 0)) return null;
@@ -932,7 +1312,28 @@ function domainFor(key, profile, preview, capture, run) {
         if ((payload.clearMaxSteps || payload.maxStepsPerTurn) && actual.maxStepsPerTurn !== (payload.maxStepsPerTurn || 0)) return null;
         run.poolSyncRes = raw;
         const timeout = payload.clearTimeout ? "，超时已清除" : payload.timeoutMs ? `，超时 ${formatTimeout(payload.timeoutMs)}` : "";
-        return `已核对 ${payload.entries.length} 个模型${timeout}。`;
+        const steps = payload.clearMaxSteps ? "，步数上限已清除" : payload.maxStepsPerTurn ? `，步数上限 ${payload.maxStepsPerTurn}` : "";
+        if (payload.clearPool === true) {
+          return `已清空模型池${timeout}${steps}。`;
+        }
+        const touchedPool = Array.isArray(payload.entries) || Array.isArray(payload.providers) || typeof payload.followMain === "boolean" || typeof payload.rule === "string";
+        if (!touchedPool) {
+          const parts = [];
+          if (payload.clearTimeout) parts.push("超时已清除");
+          else if (payload.timeoutMs) parts.push(`超时 ${formatTimeout(payload.timeoutMs)}`);
+          if (payload.clearMaxSteps) parts.push("步数上限已清除");
+          else if (payload.maxStepsPerTurn) parts.push(`步数上限 ${payload.maxStepsPerTurn}`);
+          return `已核对${parts.join("，") || "运行上限"}（模型池未改动）。`;
+        }
+        if (expectV2) {
+          const extras = [];
+          if (actual.providers.length > 0) extras.push(`${actual.providers.length} 个提供商`);
+          if (actual.followMain) extras.push("跟随主模型");
+          if (actual.rule) extras.push("含调度规则");
+          const extraText = extras.length ? `（${extras.join("、")}）` : "";
+          return `已核对 ${actual.entries.length} 个模型${extraText}${timeout}${steps}。`;
+        }
+        return `已核对 ${actual.entries.length} 个模型${timeout}${steps}。`;
       }
     };
   }
@@ -940,14 +1341,21 @@ function domainFor(key, profile, preview, capture, run) {
   return {
     read: "agents.rules.get",
     write: "agents.rules.set",
-    check(raw) {
+    check(raw, { preserveCapture = false } = {}) {
       if (!revision || raw?.revision !== revision) throw conflict("权限规则在预览后被修改，或缺少可核对的版本。");
-      if (!run.isRollback) {
+      if (!run.isRollback && !preserveCapture) {
         if (!Array.isArray(raw.rules) || typeof raw.dangerousCommandGuard !== "boolean") throw conflict("权限规则读回不完整，无法核对预览基线。");
         const current = normalizeLiveConfigSnapshot(null, null, raw).rules;
         Object.assign(capture, { applyRules: true, dangerousCommandGuard: current.dangerousCommandGuard, rules: current.rules });
       }
       return buildAgentRulesSetPayload(profile, revision);
+    },
+    matchesCapture(raw) {
+      if (!capture.applyRules || !raw || typeof raw !== "object" || !Array.isArray(raw.rules) || typeof raw.dangerousCommandGuard !== "boolean") return false;
+      if (raw.dangerousCommandGuard !== capture.dangerousCommandGuard) return false;
+      const actual = normalizeLiveConfigSnapshot(null, null, raw).rules.rules.map(serializeRuleForApi);
+      const expected = (Array.isArray(capture.rules) ? capture.rules : []).map(serializeRuleForApi);
+      return canonicalJSON(actual) === canonicalJSON(expected);
     },
     verify(raw, payload) {
       if (!Array.isArray(raw?.rules) || !raw.revision || raw.dangerousCommandGuard !== payload.dangerousCommandGuard) return null;
@@ -965,16 +1373,48 @@ async function runApplySteps({ request, alive, progress, run, profile, preview, 
     Object.assign(step, { status: "running", conflict: false, readbackWarning: false, detail: "正在检查预览时的配置版本…" });
     progress();
     const domain = domainFor(step.key, profile, preview, capture, run);
-    let wrote = false;
+    let wrote = Boolean(step.writeAttempted);
     try {
       const before = await request(domain.read);
       if (!alive()) return;
-      const payload = domain.check(before);
+      if (step.writeAttempted && step.pendingPayload) {
+        if (step.savedRevision && before?.revision && before.revision !== step.savedRevision) {
+          throw conflict("写入后配置又被修改，无法确认此前结果。");
+        }
+        const verified = domain.verify(before, step.pendingPayload, step.pendingBeforePool);
+        if (verified) {
+          step.status = "ok";
+          step.detail = verified;
+          delete step.pendingPayload;
+          delete step.pendingBeforePool;
+          delete step.savedOk;
+          delete step.savedRevision;
+          progress();
+          continue;
+        }
+        if (step.savedOk) {
+          step.status = "failed";
+          step.detail = "写入已返回，但读回未能确认生效。";
+          progress();
+          continue;
+        }
+        if (!run.isRollback && !domain.matchesCapture(before)) {
+          throw conflict("上次写入结果未知，且当前配置已不同于首次套用前快照。");
+        }
+      }
+      const payload = domain.check(before, { preserveCapture: Boolean(step.writeAttempted) });
       step.detail = "正在写入…";
       progress();
       wrote = true;
+      step.writeAttempted = true;
+      step.savedOk = false;
+      step.savedRevision = "";
+      step.pendingPayload = payload;
+      step.pendingBeforePool = domain.getBeforePool?.() ?? null;
       const saved = await request(domain.write, payload);
       if (!alive()) return;
+      step.savedOk = true;
+      step.savedRevision = typeof saved?.revision === "string" ? saved.revision : "";
       step.detail = "正在读回核对…";
       progress();
       const actual = await request(domain.read);
@@ -983,6 +1423,12 @@ async function runApplySteps({ request, alive, progress, run, profile, preview, 
       const detail = saved?.readbackMatched === false ? null : domain.verify(actual, payload);
       step.status = detail ? "ok" : "failed";
       step.detail = detail ?? "写入已返回，但读回未能确认生效。";
+      if (detail) {
+        delete step.pendingPayload;
+        delete step.pendingBeforePool;
+        delete step.savedOk;
+        delete step.savedRevision;
+      }
     } catch (error) {
       if (!alive()) return;
       step.conflict = isConflictError(error);
@@ -1003,6 +1449,16 @@ async function runApplySteps({ request, alive, progress, run, profile, preview, 
 // plugins/profiles-src/src/state/editor.js
 function cloneProfileToDraft(profile) {
   const norm = normalizeProfile(profile);
+  const isV2 = isPoolV2(norm.agentPool);
+  const isClearPool = isV2 && norm.agentPool.clearPool === true;
+  const hasExplicitEntries = !isClearPool && Array.isArray(norm.agentPool.entries);
+  const entriesMode = !hasExplicitEntries ? "keep" : norm.agentPool.entries.length === 0 ? "clear" : "replace";
+  const mappedEntries = hasExplicitEntries ? norm.agentPool.entries.map((e) => ({
+    rowId: nextId("pool"),
+    key: e.key,
+    desc: e.desc,
+    ...isV2 && typeof e.effort === "string" ? { effort: e.effort } : {}
+  })) : [];
   return {
     id: norm.id,
     name: norm.name,
@@ -1013,8 +1469,16 @@ function cloneProfileToDraft(profile) {
     defaultModel: norm.defaultModel,
     applyAgentPool: norm.applyAgentPool,
     agentPool: {
-      entries: norm.agentPool.entries.map((e) => ({ rowId: nextId("pool"), key: e.key, desc: e.desc })),
-      defaultModel: norm.agentPool.defaultModel,
+      ...isV2 ? { poolVersion: 2, entriesMode } : {},
+      ...isV2 || hasExplicitEntries ? { entries: mappedEntries } : {},
+      ...isV2 ? {
+        ...Array.isArray(norm.agentPool.providers) ? { providers: [...norm.agentPool.providers] } : {},
+        ...typeof norm.agentPool.followMain === "boolean" ? { followMain: norm.agentPool.followMain } : {},
+        ...typeof norm.agentPool.rule === "string" ? { rule: norm.agentPool.rule } : {},
+        ...isClearPool ? { clearPool: true } : {}
+      } : {
+        defaultModel: norm.agentPool.defaultModel
+      },
       // M2：初始展示文本按精确毫秒换算（90000 → "90"，90500 → "90.5"），
       // 仅含 timeoutMs 的预设打开编辑器时输入框不再为空。
       timeoutText: timeoutSecondsText(readTimeoutMs(norm.agentPool)),
@@ -1036,15 +1500,33 @@ function cloneProfileToDraft(profile) {
   };
 }
 function draftToProfile(draft) {
-  const timeoutRaw = String(draft.agentPool.timeoutText ?? "").trim();
-  const stepsRaw = String(draft.agentPool.maxStepsText ?? "").trim();
+  const rawPool = draft.agentPool || {};
+  const isV2 = isPoolV2(rawPool) || Array.isArray(rawPool.providers) || typeof rawPool.providersText === "string" || typeof rawPool.followMain === "boolean" || typeof rawPool.follow_main === "boolean" || typeof rawPool.rule === "string" || typeof rawPool.clearPool === "boolean" || Array.isArray(rawPool.entries) && rawPool.entries.some((e) => typeof e?.effort === "string");
+  const clearPool = isV2 && rawPool.clearPool === true;
+  const hasFollowMain = typeof rawPool.followMain === "boolean" || typeof rawPool.follow_main === "boolean";
+  const followMainVal = typeof rawPool.followMain === "boolean" ? rawPool.followMain : rawPool.follow_main;
+  const timeoutRaw = String(rawPool.timeoutText ?? "").trim();
+  const stepsRaw = String(rawPool.maxStepsText ?? "").trim();
   const timeout = parseTimeout(timeoutRaw);
-  const clearTimeout2 = !timeoutRaw && (draft.agentPool.clearTimeout || Boolean(draft.agentPool.timeoutTextAtOpen));
+  const clearTimeout2 = !timeoutRaw && (rawPool.clearTimeout || Boolean(rawPool.timeoutTextAtOpen));
   const stepsParsed = stepsRaw === "" ? null : Number(stepsRaw);
-  const entries = (draft.agentPool.entries || []).map((e) => ({
-    key: String(e.key ?? "").trim(),
-    desc: String(e.desc ?? "").trim()
-  }));
+  const hasExplicitV2Entries = isV2 && !clearPool && (rawPool.entriesMode === "replace" || rawPool.entriesMode === "clear" || rawPool.entriesMode !== "keep" && Array.isArray(rawPool.entries));
+  const hasExplicitV1Entries = !isV2 && Array.isArray(rawPool.entries);
+  const mapEntries = (list) => (list || []).map((e) => {
+    const item = {
+      key: String(e?.key ?? "").trim(),
+      desc: String(e?.desc ?? "").trim()
+    };
+    if (isV2 && typeof e?.effort === "string") {
+      item.effort = e.effort.trim();
+    }
+    return item;
+  });
+  const entries = clearPool ? void 0 : isV2 ? rawPool.entriesMode === "clear" ? [] : hasExplicitV2Entries ? mapEntries(rawPool.entries) : void 0 : hasExplicitV1Entries ? mapEntries(rawPool.entries) : void 0;
+  const entriesError = isV2 && !clearPool && rawPool.entriesMode === "replace" && (!entries || entries.length === 0) ? "已选替换候选，请至少添加一项，或改选保持当前或清空现有候选。" : null;
+  const hasProviders = Array.isArray(rawPool.providers) || typeof rawPool.providersText === "string";
+  const providers = clearPool ? void 0 : Array.isArray(rawPool.providers) ? normalizePoolProviders(rawPool.providers) : typeof rawPool.providersText === "string" ? normalizePoolProviders(rawPool.providersText.split(/[\n,]/)) : void 0;
+  const hasRule = typeof rawPool.rule === "string";
   const rules = (draft.rules || []).map((r) => ({
     decision: r.decision,
     scope: r.scope,
@@ -1061,9 +1543,22 @@ function draftToProfile(draft) {
     applyDefaultModel: Boolean(draft.applyDefaultModel),
     defaultModel: String(draft.defaultModel ?? "").trim(),
     applyAgentPool: Boolean(draft.applyAgentPool),
-    agentPool: {
-      entries,
-      defaultModel: resolveEffectiveDefaultModel(entries, draft.agentPool.defaultModel),
+    agentPool: isV2 ? {
+      poolVersion: 2,
+      ...clearPool ? { clearPool: true } : {
+        ...entries !== void 0 ? { entries } : {},
+        ...entriesError ? { entriesError } : {},
+        ...hasProviders ? { providers } : {},
+        ...hasFollowMain ? { followMain: followMainVal } : {},
+        ...hasRule ? { rule: rawPool.rule.trim() } : {}
+      },
+      timeoutMs: timeout.value,
+      clearTimeout: clearTimeout2,
+      timeoutError: timeout.error,
+      maxSteps: stepsRaw === "" ? null : stepsParsed
+    } : {
+      ...entries !== void 0 ? { entries } : {},
+      defaultModel: entries !== void 0 ? resolveEffectiveDefaultModel(entries, rawPool.defaultModel) : String(rawPool.defaultModel ?? "").trim(),
       timeoutMs: timeout.value,
       clearTimeout: clearTimeout2,
       timeoutError: timeout.error,
@@ -1383,51 +1878,326 @@ function createPreview({
   retryWithLatestBaseline,
   openEditEditor
 }) {
-  function renderPoolSummaryText(entries, defaultModel, timeoutMs, maxSteps) {
-    const parts = [];
-    if (!entries || entries.length === 0) {
-      parts.push("空池（子代理跟随调用方模型）");
+  function sameOrderedStrings(a, b) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
+  }
+  function entryDesc(entry) {
+    if (!entry || typeof entry !== "object") return "";
+    if (typeof entry.desc === "string") return entry.desc;
+    if (typeof entry.description === "string") return entry.description;
+    return "";
+  }
+  function entryEffort(entry) {
+    return typeof entry?.effort === "string" && entry.effort !== "" ? entry.effort : "";
+  }
+  function formatProviderList(list) {
+    if (!Array.isArray(list)) return "未提供";
+    return list.length === 0 ? "空" : list.join(", ");
+  }
+  function formatFollowMain(val) {
+    if (val === true) return "开启";
+    if (val === false) return "关闭";
+    return "未提供";
+  }
+  function buildV2PoolDiffModel(agentPool, profilePool, currentPool) {
+    const rawCurrentEntries = Array.isArray(agentPool.currentEntries) ? agentPool.currentEntries : Array.isArray(currentPool.entries) ? currentPool.entries : [];
+    const rawProfileEntries = Array.isArray(profilePool.entries) ? profilePool.entries : null;
+    const isClearPool = profilePool.clearPool === true || agentPool.clearPool === true;
+    const isProfileV2 = profilePool.poolVersion === 2 || agentPool.profilePoolVersion === 2;
+    const entriesSpecified = !isClearPool && (typeof agentPool.entriesSpecified === "boolean" ? agentPool.entriesSpecified : rawProfileEntries !== null);
+    const rawTargetEntries = Array.isArray(agentPool.targetEntries) ? agentPool.targetEntries : isClearPool ? [] : entriesSpecified ? rawProfileEntries : rawCurrentEntries;
+    const currentEntries = rawCurrentEntries.filter((e) => e && typeof e.key === "string" && e.key.trim());
+    const targetEntries = rawTargetEntries.filter((e) => e && typeof e.key === "string" && e.key.trim());
+    const profileEntryMap = /* @__PURE__ */ new Map();
+    if (entriesSpecified && rawProfileEntries) {
+      for (const item of rawProfileEntries) {
+        if (item && typeof item.key === "string" && item.key.trim()) {
+          profileEntryMap.set(item.key.trim(), item);
+        }
+      }
+    }
+    const currentMap = /* @__PURE__ */ new Map();
+    currentEntries.forEach((e, idx) => currentMap.set(e.key.trim(), { entry: e, idx }));
+    const targetKeys = /* @__PURE__ */ new Set();
+    const entryDiffs = [];
+    let entriesChanged = Boolean(agentPool.entriesChanged);
+    if (isClearPool || entriesSpecified) {
+      targetEntries.forEach((target, idx) => {
+        const key = target.key.trim();
+        targetKeys.add(key);
+        const curInfo = currentMap.get(key);
+        const cur = curInfo?.entry || null;
+        const intentEntry = profileEntryMap.get(key);
+        const hasIntentEntry = rawProfileEntries !== null && Boolean(intentEntry);
+        const curDesc = cur ? entryDesc(cur).trim() : "";
+        const tgtDesc = entryDesc(target).trim();
+        const curEffort = cur ? entryEffort(cur) : "";
+        const effortSource = hasIntentEntry ? intentEntry : rawProfileEntries === null ? null : target;
+        const effortProvided = Boolean(effortSource) && typeof effortSource.effort === "string";
+        const effortVal = effortProvided ? effortSource.effort.trim() : "";
+        const effortClear = effortProvided && effortVal === "";
+        const tgtEffort = effortProvided ? effortVal : curEffort;
+        const added = !cur;
+        const moved = Boolean(curInfo) && curInfo.idx !== idx;
+        const descChanged = Boolean(cur) && curDesc !== tgtDesc;
+        const effortChanged = effortClear ? Boolean(curEffort) : effortProvided && curEffort !== tgtEffort;
+        const changed = added || moved || descChanged || effortChanged;
+        if (changed) entriesChanged = true;
+        entryDiffs.push({
+          kind: added ? "added" : changed ? "changed" : "same",
+          key,
+          index: idx + 1,
+          prevIndex: curInfo ? curInfo.idx + 1 : null,
+          moved,
+          curDesc,
+          tgtDesc,
+          descChanged,
+          curEffort,
+          tgtEffort,
+          effortProvided,
+          effortClear,
+          effortChanged
+        });
+      });
+      currentEntries.forEach((cur, idx) => {
+        const key = cur.key.trim();
+        if (targetKeys.has(key)) return;
+        entriesChanged = true;
+        entryDiffs.push({
+          kind: "removed",
+          key,
+          index: null,
+          prevIndex: idx + 1,
+          moved: false,
+          curDesc: entryDesc(cur).trim(),
+          tgtDesc: "",
+          descChanged: false,
+          curEffort: entryEffort(cur),
+          tgtEffort: "",
+          effortProvided: false,
+          effortClear: false,
+          effortChanged: false
+        });
+      });
+    }
+    const followSpecified = !isClearPool && (typeof agentPool.followMainSpecified === "boolean" ? agentPool.followMainSpecified : isProfileV2 && typeof profilePool.followMain === "boolean");
+    const curFollow = typeof agentPool.currentFollowMain === "boolean" ? agentPool.currentFollowMain : typeof currentPool.followMain === "boolean" ? currentPool.followMain : void 0;
+    const tgtFollow = followSpecified ? typeof agentPool.targetFollowMain === "boolean" ? agentPool.targetFollowMain : profilePool.followMain : void 0;
+    const followChanged = isClearPool ? curFollow === true : followSpecified && typeof tgtFollow === "boolean" && curFollow !== tgtFollow;
+    const providersSpecified = !isClearPool && (typeof agentPool.providersSpecified === "boolean" ? agentPool.providersSpecified : isProfileV2 && Array.isArray(profilePool.providers));
+    const curProviders = Array.isArray(agentPool.currentProviders) ? agentPool.currentProviders : Array.isArray(currentPool.providers) ? currentPool.providers : void 0;
+    const tgtProviders = providersSpecified ? Array.isArray(agentPool.targetProviders) ? agentPool.targetProviders : profilePool.providers : void 0;
+    const providersChanged = isClearPool ? Boolean(curProviders && curProviders.length > 0) : providersSpecified && Array.isArray(tgtProviders) && !sameOrderedStrings(curProviders ?? [], tgtProviders);
+    const ruleSpecified = !isClearPool && (typeof agentPool.ruleSpecified === "boolean" ? agentPool.ruleSpecified : isProfileV2 && typeof profilePool.rule === "string");
+    const curRule = typeof agentPool.currentRule === "string" ? agentPool.currentRule : typeof currentPool.rule === "string" ? currentPool.rule : void 0;
+    const tgtRule = ruleSpecified ? typeof agentPool.targetRule === "string" ? agentPool.targetRule : profilePool.rule : void 0;
+    const ruleChanged = isClearPool ? Boolean(curRule) : ruleSpecified && typeof tgtRule === "string" && (curRule ?? "") !== tgtRule;
+    const curTimeoutMs = Number(agentPool.currentTimeoutMs ?? currentPool.timeoutMs) || 0;
+    const clearTimeout2 = profilePool.clearTimeout === true || agentPool.clearTimeout === true;
+    const tgtTimeoutMs = clearTimeout2 ? 0 : agentPool.targetTimeoutMs ?? curTimeoutMs;
+    const timeoutChanged = Boolean(agentPool.timeoutChanged) || (clearTimeout2 ? curTimeoutMs > 0 : tgtTimeoutMs !== curTimeoutMs);
+    const curMaxSteps = Number(agentPool.currentMaxSteps ?? currentPool.maxStepsPerTurn ?? currentPool.maxSteps) || 0;
+    const clearMaxSteps = profilePool.clearMaxSteps === true || agentPool.clearMaxSteps === true;
+    const tgtMaxSteps = clearMaxSteps ? 0 : agentPool.targetMaxSteps ?? null;
+    const stepsChanged = Boolean(agentPool.stepsChanged) || (clearMaxSteps ? curMaxSteps > 0 : tgtMaxSteps !== null && curMaxSteps !== tgtMaxSteps);
+    const clearPoolChangesAnything = isClearPool && (currentEntries.length > 0 || curFollow === true || Boolean(curProviders && curProviders.length > 0) || Boolean(curRule));
+    const anyChanged = clearPoolChangesAnything || entriesChanged || followChanged || providersChanged || ruleChanged || timeoutChanged || stepsChanged;
+    return {
+      isProfileV2,
+      isClearPool,
+      entriesSpecified,
+      currentEntries,
+      targetEntries,
+      entryDiffs,
+      entriesChanged,
+      curFollow,
+      tgtFollow,
+      followChanged,
+      curProviders,
+      tgtProviders,
+      providersChanged,
+      curRule,
+      tgtRule,
+      ruleChanged,
+      curTimeoutMs,
+      tgtTimeoutMs,
+      clearTimeout: clearTimeout2,
+      timeoutChanged,
+      curMaxSteps,
+      tgtMaxSteps,
+      clearMaxSteps,
+      stepsChanged,
+      anyChanged
+    };
+  }
+  function renderV2PoolContents(doc, row, hint, v2) {
+    const nodes = [];
+    if (v2.isClearPool) {
+      nodes.push(row("清空范围", "清空整个模型池，含候选列表与全局设置"));
+    } else if (!v2.entriesSpecified) {
+      nodes.push(row("候选模型", v2.currentEntries.length > 0 ? `保持当前，共 ${v2.currentEntries.length} 个` : "保持当前，目前为空"));
+    } else if (v2.targetEntries.length === 0) {
+      nodes.push(row("候选模型", v2.currentEntries.length > 0 ? `将清空 ${v2.currentEntries.length} 个候选，不影响全局设置` : "清空候选列表，当前已为空"));
+    } else if (v2.targetEntries.length === 1) {
+      nodes.push(hint("只设一个候选时会自动选用该模型"));
+    }
+    if (v2.entryDiffs.length > 0) {
+      const list = el(doc, "div", { class: "pf-diff-list" });
+      for (const item of v2.entryDiffs) {
+        const tone = item.kind === "added" ? "is-ok" : item.kind === "removed" ? "is-danger" : item.kind === "changed" ? "is-warn" : "";
+        const pillText = item.kind === "added" ? "将新增" : item.kind === "removed" ? "将移除" : item.kind === "changed" ? "将修改" : "已一致";
+        const posText = item.kind === "removed" ? `原 #${item.prevIndex}` : item.moved ? `#${item.prevIndex} → #${item.index}` : `#${item.index}`;
+        const card = el(doc, "div", { class: `pf-diff-entry${item.kind !== "same" ? ` is-${item.kind}` : ""}` }, [
+          el(doc, "div", { class: "pf-diff-entry-head" }, [
+            el(doc, "span", { class: "pf-diff-entry-key", text: `${posText} ${item.key}` }),
+            el(doc, "span", { class: `pf-pill ${tone}`, text: pillText })
+          ])
+        ]);
+        if (item.kind === "removed") {
+          const meta = [];
+          if (item.curDesc) meta.push(`用途：${item.curDesc}`);
+          if (item.curEffort) meta.push(`思考档：${item.curEffort}`);
+          if (meta.length > 0) card.append(el(doc, "span", { class: "pf-diff-meta", text: meta.join(" · ") }));
+        } else if (item.kind === "added") {
+          card.append(el(doc, "span", { class: "pf-diff-meta", text: `用途：${item.tgtDesc || "未填"}` }));
+          const effortText = !item.effortProvided ? "未设置" : item.effortClear ? "清除档位" : item.tgtEffort;
+          card.append(el(doc, "span", { class: "pf-diff-meta", text: `思考档：${effortText}` }));
+        } else {
+          if (item.descChanged) {
+            card.append(el(doc, "span", { class: "pf-diff-meta", text: `用途：${item.curDesc || "未填"} → ${item.tgtDesc || "未填"}` }));
+          } else if (item.tgtDesc) {
+            card.append(el(doc, "span", { class: "pf-diff-meta", text: `用途：${item.tgtDesc}（未变）` }));
+          }
+          let effortText;
+          if (!item.effortProvided) {
+            effortText = item.curEffort ? `沿用当前（${item.curEffort}）` : "沿用当前（未设置）";
+          } else if (item.effortClear) {
+            effortText = item.curEffort ? `清除（当前：${item.curEffort}）` : "清除（当前未设置）";
+          } else if (item.effortChanged) {
+            effortText = `${item.curEffort || "未设置"} → ${item.tgtEffort}`;
+          } else {
+            effortText = `${item.tgtEffort}（未变）`;
+          }
+          card.append(el(doc, "span", { class: "pf-diff-meta", text: `思考档：${effortText}` }));
+        }
+        list.append(card);
+      }
+      nodes.push(list);
+    }
+    const followText = v2.isClearPool ? v2.followChanged ? `${formatFollowMain(v2.curFollow)} → 关闭` : `${formatFollowMain(v2.curFollow)}（未变）` : typeof v2.tgtFollow !== "boolean" ? `保持当前，当前${formatFollowMain(v2.curFollow)}` : v2.followChanged ? `${formatFollowMain(v2.curFollow)} → ${formatFollowMain(v2.tgtFollow)}` : `${formatFollowMain(v2.curFollow)}（未变）`;
+    nodes.push(row("跟随主模型", followText));
+    const providersText = v2.isClearPool ? v2.providersChanged ? `${formatProviderList(v2.curProviders)} → 空` : `${formatProviderList(v2.curProviders)}（未变）` : !Array.isArray(v2.tgtProviders) ? `保持当前，当前${formatProviderList(v2.curProviders)}` : v2.providersChanged ? `${formatProviderList(v2.curProviders)} → ${formatProviderList(v2.tgtProviders)}` : `${formatProviderList(v2.curProviders)}（未变）`;
+    nodes.push(row("服务商", providersText, true));
+    if (v2.isClearPool) {
+      nodes.push(row("路由规则", v2.ruleChanged ? "将清空" : "空（未变）"));
+      if (v2.ruleChanged && v2.curRule) {
+        nodes.push(el(doc, "span", { class: "pf-diff-meta", text: "当前规则，将被清空" }));
+        nodes.push(el(doc, "pre", { class: "pf-diff-pre", text: v2.curRule }));
+      }
+    } else if (typeof v2.tgtRule !== "string") {
+      nodes.push(row("路由规则", `保持当前，当前${v2.curRule ? "已设置" : "为空"}`));
+    } else if (v2.tgtRule === "") {
+      nodes.push(row("路由规则", v2.curRule ? "将清空" : "空（未变）"));
+      if (v2.curRule) {
+        nodes.push(el(doc, "span", { class: "pf-diff-meta", text: "当前规则，将被清空" }));
+        nodes.push(el(doc, "pre", { class: "pf-diff-pre", text: v2.curRule }));
+      }
+    } else if (!v2.ruleChanged) {
+      nodes.push(row("路由规则", v2.curRule ? "已一致" : "空（未变）"));
     } else {
-      const list = entries.map((e, i) => `${i + 1}. ${e.key}${e.desc && e.desc !== e.key ? ` (${e.desc})` : ""}`).join("，");
+      nodes.push(row("路由规则", "将修改"));
+      nodes.push(el(doc, "span", { class: "pf-diff-meta", text: "当前规则" }));
+      nodes.push(el(doc, "pre", { class: "pf-diff-pre", text: v2.curRule || "（空）" }));
+      nodes.push(el(doc, "span", { class: "pf-diff-meta", text: "目标规则" }));
+      nodes.push(el(doc, "pre", { class: "pf-diff-pre", text: v2.tgtRule }));
+    }
+    const curToText = v2.curTimeoutMs > 0 ? formatTimeout(v2.curTimeoutMs) : "未设置";
+    const tgtToText = v2.clearTimeout ? "清除" : v2.tgtTimeoutMs > 0 ? formatTimeout(v2.tgtTimeoutMs) : "未设置";
+    nodes.push(row("超时", v2.timeoutChanged ? `${curToText} → ${tgtToText}` : `${curToText}（未变）`));
+    const curStepsText = v2.curMaxSteps > 0 ? `${v2.curMaxSteps} 步` : "未设置";
+    const tgtStepsText = v2.clearMaxSteps ? "清除" : v2.tgtMaxSteps ? `${v2.tgtMaxSteps} 步` : "未改";
+    nodes.push(row("最大步数", v2.stepsChanged ? `${curStepsText} → ${tgtStepsText}` : `${curStepsText}（未变）`));
+    if (!v2.isProfileV2) {
+      nodes.push(hint("此旧方案只同步候选列表与运行上限，不改动其他全局设置"));
+    }
+    nodes.push(hint("模型池、思考档位与超时于下次派生子代理生效；最大步数于下一轮生效。"));
+    return nodes;
+  }
+  function renderPoolSummaryText(entries, defaultModel, timeoutMs, maxSteps, { includeDefault = true, keepEntries = false } = {}) {
+    const parts = [];
+    if (keepEntries) {
+      parts.push("保持当前模型池");
+    } else if (!entries || entries.length === 0) {
+      parts.push(includeDefault ? "空池（子代理跟随调用方模型）" : "空列表（显式项为空）");
+    } else {
+      const list = entries.map((e, i) => {
+        const desc = entryDesc(e);
+        const eff = !includeDefault && entryEffort(e) ? ` [${entryEffort(e)}]` : "";
+        return `${i + 1}. ${e.key}${desc && desc !== e.key ? ` (${desc})` : ""}${eff}`;
+      }).join("，");
       parts.push(`${entries.length} 个模型：${list}`);
-      if (defaultModel) parts.push(`默认：${defaultModel}`);
+      if (includeDefault && defaultModel) parts.push(`默认：${defaultModel}`);
     }
     if (timeoutMs > 0) parts.push(`超时：${formatTimeout(timeoutMs)}`);
     if (maxSteps && maxSteps > 0) parts.push(`单轮上限：${maxSteps} 步`);
     return parts.join(" · ");
   }
-  function renderDomainDiffs(doc, { defaultModel, agentPool, rules }) {
+  function renderDomainDiffs(doc, { defaultModel, agentPool, rules }, { profile = null, currentPool = {} } = {}) {
     const row = (label, text, mono = false) => el(doc, "div", { class: "pf-diff-row" }, [
       el(doc, "span", { class: "pf-diff-k", text: label }),
       el(doc, "span", { class: mono ? "pf-diff-v pf-mono" : "pf-diff-v", text })
     ]);
     const hint = (text) => el(doc, "span", { class: "pf-hint", text });
-    const card = (title, domain, disabledHint, contents) => el(doc, "div", { class: "pf-card" }, [
-      el(doc, "div", { class: "pf-card-head" }, [
-        el(doc, "h4", { class: "pf-card-title", text: title }),
-        el(doc, "span", {
-          class: `pf-pill${domain.enabled ? domain.changed ? " is-warn" : " is-ok" : ""}`,
-          text: domain.enabled ? domain.changed ? "将修改" : "已一致" : "本预设未启用"
-        })
-      ]),
-      domain.enabled ? el(doc, "div", { class: "pf-diff-box" }, contents()) : el(doc, "p", { class: "pf-hint", text: disabledHint })
-    ]);
+    const card = (title, domain, disabledHint, contents, overrideChanged = null) => {
+      const changed = overrideChanged === null ? domain.changed : overrideChanged;
+      return el(doc, "div", { class: "pf-card" }, [
+        el(doc, "div", { class: "pf-card-head" }, [
+          el(doc, "h4", { class: "pf-card-title", text: title }),
+          el(doc, "span", {
+            class: `pf-pill${domain.enabled ? changed ? " is-warn" : " is-ok" : ""}`,
+            text: domain.enabled ? changed ? "将修改" : "已一致" : "本预设未启用"
+          })
+        ]),
+        domain.enabled ? el(doc, "div", { class: "pf-diff-box" }, contents()) : el(doc, "p", { class: "pf-hint", text: disabledHint })
+      ]);
+    };
+    const profilePool = profile?.agentPool && typeof profile.agentPool === "object" ? profile.agentPool : {};
+    const isTargetV2 = profilePool.poolVersion === 2 || agentPool.poolVersion === 2;
+    const isCurrentV2 = currentPool?.poolVersion === 2 || agentPool.poolVersion === 2;
+    const v2Diff = isTargetV2 && agentPool.enabled ? buildV2PoolDiffModel(agentPool, profilePool, currentPool) : null;
+    const keepTargetEntries = agentPool.clearPool !== true && (typeof agentPool.entriesSpecified === "boolean" ? !agentPool.entriesSpecified : !Array.isArray(profilePool.entries));
     const poolSummary = (phase) => renderPoolSummaryText(
       agentPool[`${phase}Entries`],
       agentPool[`${phase}Default`],
       agentPool[`${phase}TimeoutMs`],
-      agentPool[`${phase}MaxSteps`]
+      agentPool[`${phase}MaxSteps`],
+      {
+        includeDefault: !isCurrentV2,
+        keepEntries: phase === "target" && keepTargetEntries
+      }
     );
     return [
       card("默认模型", defaultModel, "未勾选此项，套用时保持本机默认模型不变。", () => [
         row("本机当前", formatModelLabel(defaultModel.current), true),
         row("预设目标", formatModelLabel(defaultModel.target), true)
       ]),
-      card("子代理模型池与上限", agentPool, "未勾选此项，套用时保持子代理模型池与上限不变。", () => [
-        row("本机当前", poolSummary("current")),
-        row("预设目标", poolSummary("target")),
-        hint("模型池与超时于下次派生子代理生效；最大步数于下一轮生效。")
-      ]),
+      card("子代理模型池与上限", agentPool, "未勾选此项，套用时保持子代理模型池与上限不变。", () => {
+        if (v2Diff) return renderV2PoolContents(doc, row, hint, v2Diff);
+        const nodes = [row("本机当前", poolSummary("current")), row("预设目标", poolSummary("target"))];
+        if (isCurrentV2) {
+          nodes.push(el(doc, "span", {
+            class: "pf-diff-meta",
+            text: `本机其余设置保持不变：跟随主模型 ${formatFollowMain(currentPool.followMain)} · 服务商 ${formatProviderList(currentPool.providers)} · 规则 ${currentPool.rule ? "已设置" : "空"}`
+          }));
+          nodes.push(hint("当前为新版模型池，此旧预设不会改动其余全局设置。"));
+        }
+        nodes.push(hint("模型池与超时于下次派生子代理生效；最大步数于下一轮生效。"));
+        return nodes;
+      }, v2Diff ? v2Diff.anyChanged : null),
       card("权限规则与危险命令防护", rules, "未勾选此项，套用时保持权限规则不变。", () => {
         const ruleRows = rules.targetRules.slice(0, 8).map((rule) => {
           const tone = rule.decision === "deny" ? "is-danger" : rule.decision === "allow" ? "is-ok" : "is-warn";
@@ -1587,7 +2357,11 @@ function createPreview({
     if (availableRollback && !isRunning) {
       const rollbackParts = [];
       if (availableRollback.applyDefaultModel) rollbackParts.push(`默认模型 → ${availableRollback.defaultModel}`);
-      if (availableRollback.applyAgentPool) rollbackParts.push(`子助手模型 → ${availableRollback.agentPool.entries.length} 个`);
+      if (availableRollback.applyAgentPool) {
+        const rbPool = availableRollback.agentPool || {};
+        const rbCount = Array.isArray(rbPool.entries) ? rbPool.entries.length : 0;
+        rollbackParts.push(rbPool.timeoutOnly ? "子代理运行上限 → 恢复套用前设置" : rbPool.poolVersion === 2 ? `子代理模型池 → ${rbCount} 个候选` : `子助手模型 → ${rbCount} 个`);
+      }
       if (availableRollback.applyRules) rollbackParts.push(`工具权限 → ${availableRollback.dangerousCommandGuard ? "拦截开" : "拦截关"} / ${availableRollback.rules.length} 条`);
       if (rollbackParts.length > 0) {
         container.append(
@@ -1627,7 +2401,19 @@ function createPreview({
         );
       }
     }
-    if (diff) container.append(...renderDomainDiffs(doc, diff));
+    if (diff) {
+      const currentPool = state.previewSnapshot?.profileId === profile.id ? {
+        poolVersion: state.previewSnapshot.poolVersion,
+        entries: state.previewSnapshot.poolEntries,
+        providers: state.previewSnapshot.poolProviders,
+        followMain: state.previewSnapshot.poolFollowMain,
+        rule: state.previewSnapshot.poolRule,
+        defaultModel: state.previewSnapshot.poolDefaultModel,
+        timeoutMs: state.previewSnapshot.poolTimeoutMs,
+        maxStepsPerTurn: state.previewSnapshot.poolMaxStepsPerTurn
+      } : state.live?.pool ?? {};
+      container.append(...renderDomainDiffs(doc, diff, { profile, currentPool }));
+    }
     const validationErrors = validateProfile(profile);
     if (validationErrors.length > 0) {
       container.append(
@@ -1659,7 +2445,7 @@ function createPreview({
 }
 
 // plugins/profiles-src/src/styles/profiles.css
-var profiles_default = '.ekdp-profiles-panel { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; height: 100%; color-scheme: light; color: var(--ekdp-text); font: 13px/1.5 var(--ekdp-font-ui); }\n.ekdp-profiles-panel:is([data-ekdp-scheme="dark"], [data-color-scheme="dark"]) { color-scheme: dark; }\n:where(.ekdp-profiles-panel) * { box-sizing: border-box; }\n:where(.ekdp-profiles-panel) .pf-shell { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; background: var(--ekdp-bg); -webkit-app-region: no-drag; }\n:where(.ekdp-profiles-panel) button, :where(.ekdp-profiles-panel) input, :where(.ekdp-profiles-panel) select, :where(.ekdp-profiles-panel) textarea, :where(.ekdp-profiles-panel) summary { -webkit-app-region: no-drag; font-family: inherit; }\n:where(.ekdp-profiles-panel) button:focus-visible, :where(.ekdp-profiles-panel) input:focus-visible, :where(.ekdp-profiles-panel) select:focus-visible, :where(.ekdp-profiles-panel) textarea:focus-visible, :where(.ekdp-profiles-panel) summary:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }\n:where(.ekdp-profiles-panel) .pf-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 14px 10px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg); flex-shrink: 0; }\n:where(.ekdp-profiles-panel) .pf-head-left { display: flex; align-items: center; gap: 8px; min-width: 0; }\n:where(.ekdp-profiles-panel) .pf-head-icon { display: inline-flex; align-items: center; justify-content: center; color: var(--ekdp-accent); flex-shrink: 0; }\n:where(.ekdp-profiles-panel) .pf-title-wrap { display: flex; flex-direction: column; min-width: 0; }\n:where(.ekdp-profiles-panel) .pf-title { line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n:where(.ekdp-profiles-panel) .pf-sub { font-size: 11.5px; color: var(--ekdp-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n:where(.ekdp-profiles-panel) .pf-head-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }\n:where(.ekdp-profiles-panel) .pf-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 12px 14px 18px; display: flex; flex-direction: column; gap: 10px; }\n:where(.ekdp-profiles-panel) .pf-btn.is-primary { border-color: var(--ekdp-accent); }\n:where(.ekdp-profiles-panel) .pf-btn.is-primary:hover:not(:disabled) { filter: brightness(0.95); }\n:where(.ekdp-profiles-panel) .pf-btn.is-danger { border-color: var(--ekdp-danger); }\n:where(.ekdp-profiles-panel) .pf-btn.is-danger:hover:not(:disabled) { filter: brightness(0.94); }\n:where(.ekdp-profiles-panel) .pf-btn.is-ghost { border-color: transparent; }\n:where(.ekdp-profiles-panel) .pf-btn.is-ghost-danger { border-color: transparent; }\n:where(.ekdp-profiles-panel) .pf-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; flex-shrink: 0; }\n:where(.ekdp-profiles-panel) .pf-icon-btn.is-danger:hover:not(:disabled) { border-color: color-mix(in srgb, var(--ekdp-danger) 45%, var(--ekdp-border)); }\n:where(.ekdp-profiles-panel) .pf-card { padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }\n:where(.ekdp-profiles-panel) .pf-card.is-matched { border-color: color-mix(in srgb, var(--ekdp-accent) 48%, var(--ekdp-line)); }\n:where(.ekdp-profiles-panel) .pf-card.is-sunken { background: var(--ekdp-bg-secondary); }\n:where(.ekdp-profiles-panel) .pf-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }\n:where(.ekdp-profiles-panel) .pf-card-title-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }\n:where(.ekdp-profiles-panel) .pf-card-title { margin: 0; font-size: 13px; font-weight: 600; color: var(--ekdp-text); word-break: break-word; }\n:where(.ekdp-profiles-panel) .pf-pill { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 500; white-space: nowrap; background: var(--ekdp-bg-secondary); color: var(--ekdp-text-muted); border: 1px solid var(--ekdp-line); }\n:where(.ekdp-profiles-panel) .pf-pill.is-accent { background: color-mix(in srgb, var(--ekdp-accent) 13%, transparent); color: var(--ekdp-accent); border-color: color-mix(in srgb, var(--ekdp-accent) 30%, transparent); }\n:where(.ekdp-profiles-panel) .pf-pill.is-ok { background: color-mix(in srgb, var(--ekdp-success) 13%, transparent); color: var(--ekdp-success); border-color: color-mix(in srgb, var(--ekdp-success) 30%, transparent); }\n:where(.ekdp-profiles-panel) .pf-pill.is-warn { background: color-mix(in srgb, var(--ekdp-warning) 14%, transparent); color: var(--ekdp-warning); border-color: color-mix(in srgb, var(--ekdp-warning) 32%, transparent); }\n:where(.ekdp-profiles-panel) .pf-pill.is-danger { background: color-mix(in srgb, var(--ekdp-danger) 14%, transparent); color: var(--ekdp-danger); border-color: color-mix(in srgb, var(--ekdp-danger) 32%, transparent); }\n:where(.ekdp-profiles-panel) .pf-mono { font-family: var(--ekdp-font-mono); font-size: 11.5px; word-break: break-all; }\n:where(.ekdp-profiles-panel) .pf-path-line { display: flex; align-items: center; gap: 6px; color: var(--ekdp-text-muted); font-size: 11.5px; min-width: 0; }\n:where(.ekdp-profiles-panel) .pf-path-text { font-family: var(--ekdp-font-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 auto; }\n:where(.ekdp-profiles-panel) .pf-note { margin: 0; font-size: 12px; color: var(--ekdp-text-muted); word-break: break-word; }\n:where(.ekdp-profiles-panel) .pf-chips { display: flex; flex-wrap: wrap; gap: 5px; }\n:where(.ekdp-profiles-panel) .pf-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 6px; background: var(--ekdp-bg-secondary); color: var(--ekdp-text); font-size: 11.5px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n:where(.ekdp-profiles-panel) .pf-chip-label { color: var(--ekdp-text-muted); }\n:where(.ekdp-profiles-panel) .pf-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-top: 2px; }\n:where(.ekdp-profiles-panel) .pf-spacer { flex: 1 1 auto; }\n:where(.ekdp-profiles-panel) .pf-banner { display: flex; flex-direction: column; gap: 6px; padding: 9px 11px; border-radius: 8px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); font-size: 12px; }\n:where(.ekdp-profiles-panel) .pf-banner.is-ok { border-color: color-mix(in srgb, var(--ekdp-success) 40%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-success) 9%, var(--ekdp-surface)); }\n:where(.ekdp-profiles-panel) .pf-banner.is-warn { border-color: color-mix(in srgb, var(--ekdp-warning) 45%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-warning) 10%, var(--ekdp-surface)); }\n:where(.ekdp-profiles-panel) .pf-banner.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 48%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-danger) 10%, var(--ekdp-surface)); }\n:where(.ekdp-profiles-panel) .pf-banner-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; }\n:where(.ekdp-profiles-panel) .pf-banner-msg { margin: 0; color: var(--ekdp-text); word-break: break-word; }\n:where(.ekdp-profiles-panel) .pf-switch-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }\n:where(.ekdp-profiles-panel) .pf-switch-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }\n:where(.ekdp-profiles-panel) .pf-switch-label { font-size: 12.5px; font-weight: 500; color: var(--ekdp-text); }\n:where(.ekdp-profiles-panel) .pf-switch-desc { font-size: 11.5px; color: var(--ekdp-text-muted); line-height: 1.4; }\n:where(.ekdp-profiles-panel) .pf-switch { position: relative; width: 34px; height: 20px; padding: 2px; border: 0; border-radius: 999px; background: var(--ekdp-border); cursor: pointer; flex-shrink: 0; transition: background-color 140ms ease; }\n:where(.ekdp-profiles-panel) .pf-switch.is-on { background: var(--ekdp-accent); }\n:where(.ekdp-profiles-panel) .pf-switch:disabled { opacity: 0.5; cursor: not-allowed; }\n:where(.ekdp-profiles-panel) .pf-switch-thumb { display: block; width: 16px; height: 16px; border-radius: 999px; background: #ffffff; transform: translateX(0); transition: transform 140ms ease; }\n:where(.ekdp-profiles-panel) .pf-switch.is-on .pf-switch-thumb { transform: translateX(14px); }\n:where(.ekdp-profiles-panel) .pf-empty { padding: 22px 16px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 8px; }\n:where(.ekdp-profiles-panel) .pf-empty-title { margin: 0; font-size: 13.5px; font-weight: 600; }\n:where(.ekdp-profiles-panel) .pf-empty-desc { margin: 0; font-size: 12px; color: var(--ekdp-text-muted); max-width: 320px; }\n:where(.ekdp-profiles-panel) .pf-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }\n:where(.ekdp-profiles-panel) .pf-label { font-size: 11.5px; font-weight: 500; color: var(--ekdp-text-muted); }\n:where(.ekdp-profiles-panel) .pf-hint { font-size: 11px; color: var(--ekdp-text-muted); line-height: 1.4; }\n:where(.ekdp-profiles-panel) .pf-error-text { font-size: 11.5px; color: var(--ekdp-danger); }\n:where(.ekdp-profiles-panel) .pf-input, :where(.ekdp-profiles-panel) .pf-select, :where(.ekdp-profiles-panel) .pf-textarea { width: 100%; min-width: 0; padding: 5px 8px; }\n:where(.ekdp-profiles-panel) .pf-input, :where(.ekdp-profiles-panel) .pf-select { height: 30px; }\n:where(.ekdp-profiles-panel) .pf-textarea { min-height: 54px; resize: vertical; }\n:where(.ekdp-profiles-panel) .pf-input.is-invalid { border-color: var(--ekdp-danger); }\n:where(.ekdp-profiles-panel) .pf-input-row { display: flex; align-items: center; gap: 6px; }\n:where(.ekdp-profiles-panel) .pf-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }\n:where(.ekdp-profiles-panel) .pf-sub-list { display: flex; flex-direction: column; gap: 6px; }\n:where(.ekdp-profiles-panel) .pf-sub-item { border: 1px solid var(--ekdp-line); border-radius: 6px; background: var(--ekdp-bg-secondary); padding: 8px; display: flex; flex-direction: column; gap: 6px; }\n:where(.ekdp-profiles-panel) .pf-sub-item-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }\n:where(.ekdp-profiles-panel) .pf-rank { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 20px; padding: 0 6px; border-radius: var(--ekdp-radius-sm); background: var(--ekdp-surface); border: 1px solid var(--ekdp-line); font-family: var(--ekdp-font-mono); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }\n:where(.ekdp-profiles-panel) .pf-diff-box { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: 6px; background: var(--ekdp-bg-secondary); font-size: 12px; }\n:where(.ekdp-profiles-panel) .pf-diff-row { display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: 6px; align-items: baseline; }\n:where(.ekdp-profiles-panel) .pf-diff-k { color: var(--ekdp-text-muted); font-size: 11.5px; }\n:where(.ekdp-profiles-panel) .pf-diff-v { color: var(--ekdp-text); word-break: break-word; }\n:where(.ekdp-profiles-panel) .pf-rule-preview { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 4px 6px; border-radius: var(--ekdp-radius-sm); background: var(--ekdp-surface); border: 1px solid var(--ekdp-line); font-size: 11.5px; }\n:where(.ekdp-profiles-panel) .pf-step-row { display: flex; flex-direction: column; gap: 3px; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); }\n:where(.ekdp-profiles-panel) .pf-step-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; font-weight: 500; }\n:where(.ekdp-profiles-panel) .pf-step-detail { font-size: 11.5px; color: var(--ekdp-text-muted); word-break: break-word; }\n:where(.ekdp-profiles-panel) .pf-details { border: 1px solid var(--ekdp-line); border-radius: 8px; background: var(--ekdp-surface); overflow: hidden; }\n:where(.ekdp-profiles-panel) .pf-details > summary { list-style: none; cursor: pointer; padding: 9px 11px; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; font-weight: 600; background: var(--ekdp-bg-secondary); user-select: none; }\n:where(.ekdp-profiles-panel) .pf-details > summary::-webkit-details-marker { display: none; }\n:where(.ekdp-profiles-panel) .pf-details-body { padding: 10px 11px; display: flex; flex-direction: column; gap: 7px; border-top: 1px solid var(--ekdp-line); }\n:where(.ekdp-profiles-panel) .pf-history-item { display: flex; flex-direction: column; gap: 4px; padding: 7px 9px; border-radius: 6px; background: var(--ekdp-bg-secondary); font-size: 11.5px; }\n:where(.ekdp-profiles-panel) .pf-history-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }\n:where(.ekdp-profiles-panel) .pf-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 10px 14px; border-top: 1px solid var(--ekdp-line); background: var(--ekdp-bg); flex-shrink: 0; }\n@media (prefers-reduced-motion: reduce) {\n  :where(.ekdp-profiles-panel) .pf-btn, :where(.ekdp-profiles-panel) .pf-switch, :where(.ekdp-profiles-panel) .pf-switch-thumb { transition: none !important; }\n}\n\n:where(.ekdp-profiles-panel) .pf-notice-host:not(:empty) { padding: 8px 14px 0; flex-shrink: 0; }\n:where(.ekdp-profiles-panel) .pf-sub-item.is-rule-match { outline: 1px solid var(--ekdp-accent); outline-offset: 2px; }\n:where(.ekdp-profiles-panel) .pf-input-row { flex-wrap: wrap; }\n:where(.ekdp-profiles-panel) .pf-head .pf-hint { margin: 4px 0 0; }\n';
+var profiles_default = '.ekdp-profiles-panel { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; height: 100%; color-scheme: light; color: var(--ekdp-text); font: 13px/1.5 var(--ekdp-font-ui); }\n.ekdp-profiles-panel:is([data-ekdp-scheme="dark"], [data-color-scheme="dark"]) { color-scheme: dark; }\n:where(.ekdp-profiles-panel) * { box-sizing: border-box; }\n:where(.ekdp-profiles-panel) .pf-shell { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; background: var(--ekdp-bg); -webkit-app-region: no-drag; container-type: inline-size; }\n:where(.ekdp-profiles-panel) button, :where(.ekdp-profiles-panel) input, :where(.ekdp-profiles-panel) select, :where(.ekdp-profiles-panel) textarea, :where(.ekdp-profiles-panel) summary { -webkit-app-region: no-drag; font-family: inherit; }\n:where(.ekdp-profiles-panel) button:focus-visible, :where(.ekdp-profiles-panel) input:focus-visible, :where(.ekdp-profiles-panel) select:focus-visible, :where(.ekdp-profiles-panel) textarea:focus-visible, :where(.ekdp-profiles-panel) summary:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }\n:where(.ekdp-profiles-panel) .pf-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 12px 14px 10px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg); flex-shrink: 0; }\n:where(.ekdp-profiles-panel) .pf-head-left { display: flex; align-items: center; gap: 8px; min-width: 0; }\n:where(.ekdp-profiles-panel) .pf-head-icon { display: inline-flex; align-items: center; justify-content: center; color: var(--ekdp-accent); flex-shrink: 0; }\n:where(.ekdp-profiles-panel) .pf-title-wrap { display: flex; flex-direction: column; min-width: 0; }\n:where(.ekdp-profiles-panel) .pf-title { line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n:where(.ekdp-profiles-panel) .pf-sub { font-size: 11.5px; color: var(--ekdp-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n:where(.ekdp-profiles-panel) .pf-head-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }\n:where(.ekdp-profiles-panel) .pf-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 12px 14px 18px; display: flex; flex-direction: column; gap: 10px; }\n:where(.ekdp-profiles-panel) .pf-btn { min-height: 32px; padding: 4px 12px; border-radius: var(--radius-button, 10px); font-weight: 500; }\n:where(.ekdp-profiles-panel) .pf-btn:where(:not(.is-primary):not(.is-danger):not(.is-ghost):not(.is-ghost-danger)) { background: var(--ekdp-hover); border-color: transparent; color: var(--ekdp-text); }\n:where(.ekdp-profiles-panel) .pf-btn:where(:not(.is-primary):not(.is-danger):not(.is-ghost):not(.is-ghost-danger)):hover:not(:disabled) { background: color-mix(in srgb, var(--ekdp-text) 10%, var(--ekdp-hover)); }\n:where(.ekdp-profiles-panel) .pf-btn.is-xs { min-height: 28px; padding: 3px 10px; border-radius: 8px; font-size: 12px; line-height: 1.25; }\n:where(.ekdp-profiles-panel) .pf-btn:disabled { opacity: 0.45; cursor: not-allowed; }\n:where(.ekdp-profiles-panel) .pf-btn.is-primary { border-color: transparent; }\n:where(.ekdp-profiles-panel) .pf-btn.is-primary:hover:not(:disabled) { filter: brightness(0.95); }\n:where(.ekdp-profiles-panel) .pf-btn.is-danger { border-color: transparent; }\n:where(.ekdp-profiles-panel) .pf-btn.is-danger:hover:not(:disabled) { filter: brightness(0.94); }\n:where(.ekdp-profiles-panel) .pf-btn.is-ghost { background: transparent; border-color: transparent; }\n:where(.ekdp-profiles-panel) .pf-btn.is-ghost:hover:not(:disabled) { background: var(--ekdp-hover); }\n:where(.ekdp-profiles-panel) .pf-btn.is-ghost-danger { background: transparent; border-color: transparent; }\n:where(.ekdp-profiles-panel) .pf-btn.is-ghost-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--ekdp-danger) 12%, transparent); }\n:where(.ekdp-profiles-panel) .pf-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border-radius: 8px; border-color: transparent; background: transparent; flex-shrink: 0; }\n:where(.ekdp-profiles-panel) .pf-icon-btn:hover:not(:disabled) { background: var(--ekdp-hover); }\n:where(.ekdp-profiles-panel) .pf-icon-btn:disabled { opacity: 0.45; cursor: not-allowed; }\n:where(.ekdp-profiles-panel) .pf-icon-btn.is-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--ekdp-danger) 12%, transparent); color: var(--ekdp-danger); border-color: transparent; }\n:where(.ekdp-profiles-panel) .pf-card { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; background: var(--ekdp-surface); border: 0; border-radius: var(--radius-xl, 16px); }\n:where(.ekdp-profiles-panel) .pf-card.is-matched { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ekdp-accent) 40%, transparent); }\n:where(.ekdp-profiles-panel) .pf-card.is-sunken { background: var(--ekdp-surface); }\n:where(.ekdp-profiles-panel) .pf-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; flex-wrap: wrap; }\n:where(.ekdp-profiles-panel) .pf-card-title-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }\n:where(.ekdp-profiles-panel) .pf-card-title { margin: 0; font-size: 13px; font-weight: 600; color: var(--ekdp-text); word-break: break-word; }\n:where(.ekdp-profiles-panel) .pf-pill { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 500; white-space: nowrap; background: var(--ekdp-bg-secondary); color: var(--ekdp-text-muted); border: 0; }\n:where(.ekdp-profiles-panel) .pf-pill.is-accent { background: color-mix(in srgb, var(--ekdp-accent) 13%, transparent); color: var(--ekdp-accent); }\n:where(.ekdp-profiles-panel) .pf-pill.is-ok { background: color-mix(in srgb, var(--ekdp-success) 13%, transparent); color: var(--ekdp-success); }\n:where(.ekdp-profiles-panel) .pf-pill.is-warn { background: color-mix(in srgb, var(--ekdp-warning) 14%, transparent); color: var(--ekdp-warning); }\n:where(.ekdp-profiles-panel) .pf-pill.is-danger { background: color-mix(in srgb, var(--ekdp-danger) 14%, transparent); color: var(--ekdp-danger); }\n:where(.ekdp-profiles-panel) .pf-mono { font-family: var(--ekdp-font-mono); font-size: 11.5px; word-break: break-all; }\n:where(.ekdp-profiles-panel) .pf-path-line { display: flex; align-items: center; gap: 6px; color: var(--ekdp-text-muted); font-size: 11.5px; min-width: 0; }\n:where(.ekdp-profiles-panel) .pf-path-text { font-family: var(--ekdp-font-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 auto; }\n:where(.ekdp-profiles-panel) .pf-note { margin: 0; font-size: 12px; color: var(--ekdp-text-muted); word-break: break-word; }\n:where(.ekdp-profiles-panel) .pf-chips { display: flex; flex-wrap: wrap; gap: 5px; }\n:where(.ekdp-profiles-panel) .pf-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 6px; background: var(--ekdp-bg-secondary); color: var(--ekdp-text); font-size: 11.5px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n:where(.ekdp-profiles-panel) .pf-chip-label { color: var(--ekdp-text-muted); }\n:where(.ekdp-profiles-panel) .pf-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-top: 2px; }\n:where(.ekdp-profiles-panel) .pf-spacer { flex: 1 1 auto; }\n:where(.ekdp-profiles-panel) .pf-banner { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: var(--radius-button, 10px); border: 1px solid transparent; background: var(--ekdp-bg-secondary); font-size: 12px; }\n:where(.ekdp-profiles-panel) .pf-banner.is-ok { border-color: color-mix(in srgb, var(--ekdp-success) 24%, transparent); background: color-mix(in srgb, var(--ekdp-success) 9%, var(--ekdp-surface)); }\n:where(.ekdp-profiles-panel) .pf-banner.is-warn { border-color: color-mix(in srgb, var(--ekdp-warning) 26%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 10%, var(--ekdp-surface)); }\n:where(.ekdp-profiles-panel) .pf-banner.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 28%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 10%, var(--ekdp-surface)); }\n:where(.ekdp-profiles-panel) .pf-banner-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; }\n:where(.ekdp-profiles-panel) .pf-banner-msg { margin: 0; color: var(--ekdp-text); word-break: break-word; }\n:where(.ekdp-profiles-panel) .pf-switch-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }\n:where(.ekdp-profiles-panel) .pf-card > .pf-switch-row + .pf-switch-row { padding-top: 10px; border-top: 1px solid var(--ekdp-line); }\n:where(.ekdp-profiles-panel) .pf-switch-copy { display: flex; flex-direction: column; gap: 2px; flex: 1 1 auto; min-width: 0; }\n:where(.ekdp-profiles-panel) .pf-switch-label { font-size: 12.5px; font-weight: 500; color: var(--ekdp-text); overflow-wrap: anywhere; }\n:where(.ekdp-profiles-panel) .pf-switch-desc { font-size: 11.5px; color: var(--ekdp-text-muted); line-height: 1.4; overflow-wrap: anywhere; }\n:where(.ekdp-profiles-panel) .pf-switch { position: relative; width: 32px; height: 18px; padding: 2px; border: 0; border-radius: 999px; background: color-mix(in srgb, var(--ekdp-text) 17%, transparent); cursor: pointer; flex-shrink: 0; transition: background-color 140ms ease; }\n:where(.ekdp-profiles-panel) .pf-switch.is-on { background: var(--ekdp-accent); }\n:where(.ekdp-profiles-panel) .pf-switch:disabled { opacity: 0.45; cursor: not-allowed; }\n:where(.ekdp-profiles-panel) .pf-switch-thumb { display: block; width: 14px; height: 14px; border-radius: 999px; background: #ffffff; transform: translateX(0); transition: transform 140ms ease; }\n:where(.ekdp-profiles-panel) .pf-switch.is-on .pf-switch-thumb { transform: translateX(14px); }\n:where(.ekdp-profiles-panel) .pf-empty { padding: 22px 16px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 8px; }\n:where(.ekdp-profiles-panel) .pf-empty-title { margin: 0; font-size: 13.5px; font-weight: 600; }\n:where(.ekdp-profiles-panel) .pf-empty-desc { margin: 0; font-size: 12px; color: var(--ekdp-text-muted); max-width: 320px; }\n:where(.ekdp-profiles-panel) .pf-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }\n:where(.ekdp-profiles-panel) .pf-label { font-size: 11.5px; font-weight: 500; color: var(--ekdp-text-muted); }\n:where(.ekdp-profiles-panel) .pf-hint { font-size: 11px; color: var(--ekdp-text-muted); line-height: 1.4; }\n:where(.ekdp-profiles-panel) .pf-error-text { font-size: 11.5px; color: var(--ekdp-danger); }\n:where(.ekdp-profiles-panel) .pf-input, :where(.ekdp-profiles-panel) .pf-select, :where(.ekdp-profiles-panel) .pf-textarea { width: 100%; min-width: 0; padding: 5px 10px; }\n:where(.ekdp-profiles-panel) .pf-input, :where(.ekdp-profiles-panel) .pf-select { height: 32px; }\n:where(.ekdp-profiles-panel) .pf-textarea { min-height: 54px; resize: vertical; }\n:where(.ekdp-profiles-panel) .pf-input.is-invalid { border-color: var(--ekdp-danger); }\n:where(.ekdp-profiles-panel) .pf-input-row { display: flex; align-items: center; gap: 6px; }\n:where(.ekdp-profiles-panel) .pf-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }\n:where(.ekdp-profiles-panel) .pf-sub-list { display: flex; flex-direction: column; gap: 6px; }\n:where(.ekdp-profiles-panel) .pf-sub-item { border: 0; border-radius: 10px; background: var(--ekdp-bg); padding: 10px; display: flex; flex-direction: column; gap: 8px; }\n:where(.ekdp-profiles-panel) .pf-sub-item-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }\n:where(.ekdp-profiles-panel) .pf-rank { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 20px; padding: 0 6px; border-radius: 6px; background: var(--ekdp-hover); border: 0; font-family: var(--ekdp-font-mono); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }\n:where(.ekdp-profiles-panel) .pf-diff-box { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 10px; background: var(--ekdp-bg); font-size: 12px; }\n:where(.ekdp-profiles-panel) .pf-diff-row { display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: 6px; align-items: baseline; }\n:where(.ekdp-profiles-panel) .pf-diff-k { color: var(--ekdp-text-muted); font-size: 11.5px; }\n:where(.ekdp-profiles-panel) .pf-diff-v { color: var(--ekdp-text); word-break: break-word; overflow-wrap: anywhere; }\n:where(.ekdp-profiles-panel) .pf-rule-preview { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 5px 8px; border-radius: 8px; background: var(--ekdp-surface); border: 0; font-size: 11.5px; }\n:where(.ekdp-profiles-panel) .pf-step-row { display: flex; flex-direction: column; gap: 3px; padding: 8px 0; border-radius: 0; border: 0; background: transparent; }\n:where(.ekdp-profiles-panel) .pf-step-row + .pf-step-row { border-top: 1px solid var(--ekdp-line); }\n:where(.ekdp-profiles-panel) .pf-step-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12.5px; font-weight: 500; }\n:where(.ekdp-profiles-panel) .pf-step-detail { font-size: 11.5px; color: var(--ekdp-text-muted); word-break: break-word; }\n:where(.ekdp-profiles-panel) .pf-details { border: 0; border-radius: var(--radius-xl, 16px); background: var(--ekdp-surface); overflow: hidden; }\n:where(.ekdp-profiles-panel) .pf-details > summary { list-style: none; cursor: pointer; padding: 11px 14px; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; font-weight: 500; background: transparent; user-select: none; }\n:where(.ekdp-profiles-panel) .pf-details > summary:hover { background: var(--ekdp-hover); }\n:where(.ekdp-profiles-panel) .pf-details > summary::-webkit-details-marker { display: none; }\n:where(.ekdp-profiles-panel) .pf-details-body { padding: 10px 14px 12px; display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--ekdp-line); }\n:where(.ekdp-profiles-panel) .pf-history-item { display: flex; flex-direction: column; gap: 4px; padding: 8px 0; border-radius: 0; background: transparent; font-size: 11.5px; }\n:where(.ekdp-profiles-panel) .pf-history-item + .pf-history-item { border-top: 1px solid var(--ekdp-line); }\n:where(.ekdp-profiles-panel) .pf-history-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }\n:where(.ekdp-profiles-panel) .pf-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 10px 14px; border-top: 1px solid var(--ekdp-line); background: var(--ekdp-bg); flex-shrink: 0; }\n@media (prefers-reduced-motion: reduce) {\n  :where(.ekdp-profiles-panel) .pf-btn, :where(.ekdp-profiles-panel) .pf-switch, :where(.ekdp-profiles-panel) .pf-switch-thumb { transition: none; }\n}\n\n:where(.ekdp-profiles-panel) .pf-notice-host:not(:empty) { padding: 8px 14px 0; flex-shrink: 0; }\n:where(.ekdp-profiles-panel) .pf-sub-item.is-rule-match { outline: 1px solid var(--ekdp-accent); outline-offset: 2px; }\n:where(.ekdp-profiles-panel) .pf-input-row { flex-wrap: wrap; }\n:where(.ekdp-profiles-panel) .pf-head .pf-hint { margin: 4px 0 0; }\n:where(.ekdp-profiles-panel) .pf-sub-section { border-top: 1px solid var(--ekdp-line); padding-top: 8px; display: flex; flex-direction: column; gap: 8px; }\n:where(.ekdp-profiles-panel) .pf-inline-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }\n:where(.ekdp-profiles-panel) .pf-effort-row { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 6px; align-items: center; }\n:where(.ekdp-profiles-panel) .pf-effort-row.is-single { grid-template-columns: minmax(0, 1fr); }\n:where(.ekdp-profiles-panel) .pf-provider-row { display: flex; align-items: center; gap: 5px; flex-wrap: nowrap; min-width: 0; }\n:where(.ekdp-profiles-panel) .pf-provider-row .pf-input { flex: 1 1 auto; }\n:where(.ekdp-profiles-panel) .pf-diff-list { display: flex; flex-direction: column; gap: 5px; }\n:where(.ekdp-profiles-panel) .pf-diff-entry { display: flex; flex-direction: column; gap: 3px; padding: 7px 9px; border-radius: 8px; background: var(--ekdp-surface); border: 0; font-size: 11.5px; min-width: 0; }\n:where(.ekdp-profiles-panel) .pf-diff-entry.is-changed { background: color-mix(in srgb, var(--ekdp-warning) 8%, var(--ekdp-surface)); }\n:where(.ekdp-profiles-panel) .pf-diff-entry.is-added { background: color-mix(in srgb, var(--ekdp-success) 8%, var(--ekdp-surface)); }\n:where(.ekdp-profiles-panel) .pf-diff-entry.is-removed { background: color-mix(in srgb, var(--ekdp-danger) 8%, var(--ekdp-surface)); }\n:where(.ekdp-profiles-panel) .pf-diff-entry-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; min-width: 0; }\n:where(.ekdp-profiles-panel) .pf-diff-entry-key { font-family: var(--ekdp-font-mono); word-break: break-all; overflow-wrap: anywhere; min-width: 0; }\n:where(.ekdp-profiles-panel) .pf-diff-meta { color: var(--ekdp-text-muted); font-size: 11px; word-break: break-word; overflow-wrap: anywhere; }\n:where(.ekdp-profiles-panel) .pf-diff-pre { margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--ekdp-surface); border: 0; font-family: var(--ekdp-font-mono); font-size: 11px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; max-height: 160px; overflow-y: auto; }\n@container (max-width: 340px) {\n  :where(.ekdp-profiles-panel) .pf-grid-2, :where(.ekdp-profiles-panel) .pf-diff-row, :where(.ekdp-profiles-panel) .pf-effort-row { grid-template-columns: minmax(0, 1fr); }\n  :where(.ekdp-profiles-panel) .pf-provider-row { flex-wrap: wrap; }\n  :where(.ekdp-profiles-panel) .pf-provider-row .pf-input { flex: 1 1 120px; }\n}\n@media (max-width: 380px) {\n  :where(.ekdp-profiles-panel) .pf-grid-2, :where(.ekdp-profiles-panel) .pf-diff-row, :where(.ekdp-profiles-panel) .pf-effort-row { grid-template-columns: minmax(0, 1fr); }\n  :where(.ekdp-profiles-panel) .pf-provider-row { flex-wrap: wrap; }\n  :where(.ekdp-profiles-panel) .pf-provider-row .pf-input { flex: 1 1 120px; }\n}\n';
 
 // plugins/profiles-src/src/ui/panel.js
 function createPanel({
@@ -1683,6 +2469,9 @@ function createPanel({
   executeProfileApply,
   retryWithLatestBaseline
 }) {
+  const customEffortEntries = /* @__PURE__ */ new WeakSet();
+  let v2EntryFocus = null;
+  let providerFocus = null;
   function formatModelLabel(key) {
     if (!key) return "未设置";
     const found = state.modelIndex.get(key);
@@ -1697,12 +2486,30 @@ function createPanel({
       ]));
     }
     if (profile.applyAgentPool) {
-      const count = profile.agentPool?.entries?.length || 0;
-      const parts = [count === 0 ? "清空池" : `${count} 个模型`];
-      const timeout = readTimeoutMs(profile.agentPool);
+      const pool = profile.agentPool || {};
+      const isV2 = pool.poolVersion === 2;
+      const hasEntries = Array.isArray(pool.entries);
+      const count = hasEntries ? pool.entries.length : 0;
+      const parts = [];
+      if (isV2 && pool.clearPool === true) {
+        parts.push("清空整个模型池");
+      } else {
+        if (!hasEntries) parts.push("保持当前候选");
+        else parts.push(count === 0 ? isV2 ? "清空候选列表" : "清空池" : `${count} 个模型`);
+        if (isV2) {
+          if (pool.followMain === true) parts.push("跟随主模型");
+          else if (pool.followMain === false) parts.push("不跟随主模型");
+          if (Array.isArray(pool.providers) && pool.providers.length > 0) parts.push(`${pool.providers.length} 个服务商`);
+          else if (Array.isArray(pool.providers)) parts.push("清空服务商");
+          if (typeof pool.rule === "string") parts.push(pool.rule.trim() ? "含规则" : "清空规则");
+          const effortCount = (hasEntries ? pool.entries : []).filter((e) => typeof e?.effort === "string").length;
+          if (effortCount > 0) parts.push(`${effortCount} 项档位`);
+        }
+      }
+      const timeout = readTimeoutMs(pool);
       if (timeout) parts.push(formatTimeout(timeout));
-      else if (profile.agentPool.clearTimeout) parts.push("清除超时");
-      if (profile.agentPool?.maxSteps) parts.push(`${profile.agentPool.maxSteps}步`);
+      else if (pool.clearTimeout) parts.push("清除超时");
+      if (pool.maxSteps) parts.push(`${pool.maxSteps}步`);
       chips.push(el(doc, "span", { class: "pf-chip" }, [
         el(doc, "span", { class: "pf-chip-label", text: "子代理:" }),
         doc.createTextNode(parts.join(" · "))
@@ -1772,7 +2579,7 @@ function createPanel({
       container.append(
         el(doc, "div", { class: "pf-banner is-danger", role: "alert" }, [
           el(doc, "div", { class: "pf-banner-head" }, [
-            el(doc, "span", { text: "读取本机当前配置失败" }),
+            el(doc, "span", { text: "暂时无法比较当前配置" }),
             el(doc, "button", {
               type: "button",
               class: "pf-btn is-xs",
@@ -1780,7 +2587,7 @@ function createPanel({
               onClick: () => void evaluateWorkspace({ refreshLive: true, silent: false })
             })
           ]),
-          el(doc, "p", { class: "pf-banner-msg", text: state.liveError })
+          el(doc, "p", { class: "pf-banner-msg", text: "仍可查看和编辑已保存的方案。" })
         ])
       );
     }
@@ -1917,7 +2724,7 @@ function createPanel({
     } else {
       for (const item of state.history) {
         const tone = item.status === "ok" ? "is-ok" : item.status === "partial" ? "is-warn" : "is-danger";
-        const statusLabel = item.status === "ok" ? "全部成功" : item.status === "conflict" ? "版本冲突 (409)" : item.status === "partial" ? "部分成功" : "执行失败";
+        const statusLabel = item.status === "ok" ? "全部成功" : item.status === "conflict" ? "配置已变更，请重新比较" : item.status === "partial" ? "部分成功" : "执行失败";
         const row = el(doc, "div", { class: "pf-history-item" }, [
           el(doc, "div", { class: "pf-history-top" }, [
             el(doc, "strong", { text: item.profileName }),
@@ -2164,33 +2971,452 @@ function createPanel({
       }
     }
     container.append(dmCard);
+    const isPoolV22 = draft.agentPool?.poolVersion === 2;
     const poolCard = el(doc, "div", { class: "pf-card" });
     poolCard.append(createSwitchButton(doc, ctx.ui?.kit, {
       checked: draft.applyAgentPool,
       label: "套用子助手模型与运行上限",
-      description: "同步切换子助手的模型顺序、默认子助手模型和运行上限。",
+      description: isPoolV22 ? "按需调整候选模型、全局设置或运行上限，未改动的项目保持本机当前状态" : "同步候选模型与运行上限，不改动新版全局设置",
       onChange: (checked) => {
         draft.applyAgentPool = checked;
         notifyUI();
       }
     }));
-    if (draft.applyAgentPool) {
-      const entries = draft.agentPool.entries;
+    if (draft.applyAgentPool && isPoolV22) {
+      const hadExplicitEntries = Array.isArray(draft.agentPool.entries);
+      const entries = hadExplicitEntries ? draft.agentPool.entries : draft.agentPool.entries = [];
+      const entriesMode = draft.agentPool.entriesMode === "replace" || draft.agentPool.entriesMode === "clear" || draft.agentPool.entriesMode === "keep" ? draft.agentPool.entriesMode : hadExplicitEntries ? entries.length === 0 ? "clear" : "replace" : "keep";
+      draft.agentPool.entriesMode = entriesMode;
+      const isClearPool = draft.agentPool.clearPool === true;
+      poolCard.append(createSwitchButton(doc, ctx.ui?.kit, {
+        checked: isClearPool,
+        label: "清空整个模型池",
+        description: "同时清空候选列表、跟随主模型、服务商列表和路由规则，不影响下方运行上限",
+        onChange: (checked) => {
+          draft.agentPool.clearPool = Boolean(checked);
+          notifyUI();
+        }
+      }));
+      if (isClearPool) {
+        poolCard.append(el(doc, "p", {
+          class: "pf-hint",
+          text: "套用时会清空整个模型池，下方超时和最大步数仍可单独设置"
+        }));
+      } else {
+        let syncRuleState = function() {
+          const val = draft.agentPool.rule;
+          if (typeof val !== "string") {
+            rulePill.className = "pf-pill";
+            rulePill.textContent = "保持当前";
+            ruleHint.textContent = "不修改本机当前规则。";
+            ruleClearBtn.style.display = "";
+            ruleKeepBtn.style.display = "none";
+          } else if (val === "") {
+            rulePill.className = "pf-pill is-warn";
+            rulePill.textContent = "将清除";
+            ruleHint.textContent = "套用时将清空本机当前规则；点「保持当前」可不修改。";
+            ruleClearBtn.style.display = "none";
+            ruleKeepBtn.style.display = "";
+          } else {
+            rulePill.className = "pf-pill is-accent";
+            rulePill.textContent = "将覆盖";
+            ruleHint.textContent = "套用时将更新该规则。";
+            ruleClearBtn.style.display = "";
+            ruleKeepBtn.style.display = "";
+          }
+        };
+        const modeSelect2 = el(doc, "select", {
+          class: "pf-select",
+          "aria-label": "候选模型处理方式",
+          onChange: (e) => {
+            const nextMode = e.target.value;
+            draft.agentPool.entriesMode = nextMode;
+            if (nextMode === "replace" && entries.length === 0) {
+              const firstOpt = state.models[0];
+              entries.push({
+                rowId: nextId("pool"),
+                key: firstOpt ? firstOpt.key : "",
+                desc: ""
+              });
+            }
+            notifyUI();
+          }
+        }, [
+          el(doc, "option", { value: "keep", text: "保持当前候选" }),
+          el(doc, "option", { value: "replace", text: "替换为下方候选" }),
+          el(doc, "option", { value: "clear", text: "清空现有候选" })
+        ]);
+        modeSelect2.value = entriesMode;
+        const entriesModeHint = entriesMode === "keep" ? "不改动本机当前候选列表，可单独调整下方设置和运行上限" : entriesMode === "clear" ? "套用时只清空本机候选列表，不影响跟随主模型、服务商列表和路由规则" : entries.length === 0 ? "请至少添加一个候选模型，或改选保持当前或清空现有候选" : entries.length === 1 ? "只设一个候选时会自动选用该模型" : "套用时会按下方顺序替换本机候选列表";
+        poolCard.append(el(doc, "div", { class: "pf-field" }, [
+          el(doc, "div", { class: "pf-inline-head" }, [
+            el(doc, "span", {
+              class: "pf-label",
+              text: entriesMode === "replace" ? `候选模型（共 ${entries.length} 个）` : "候选模型"
+            }),
+            entriesMode === "replace" ? el(doc, "div", { class: "pf-actions" }, [
+              el(doc, "button", {
+                type: "button",
+                class: "pf-btn is-xs",
+                onClick: () => {
+                  const used = new Set(entries.map((e) => String(e.key ?? "").trim()).filter(Boolean));
+                  const nextOpt = state.models.find((m) => !used.has(m.key));
+                  entries.push({
+                    rowId: nextId("pool"),
+                    key: nextOpt ? nextOpt.key : "",
+                    desc: ""
+                  });
+                  notifyUI();
+                }
+              }, [createSvg(doc, ICONS.plus, 12), doc.createTextNode("添加候选")])
+            ]) : null
+          ]),
+          modeSelect2,
+          el(doc, "span", { class: "pf-hint", text: entriesModeHint })
+        ]));
+        if (entriesMode === "replace" && entries.length > 0) {
+          const list = el(doc, "div", { class: "pf-sub-list" });
+          entries.forEach((entry, index) => {
+            const item = el(doc, "div", { class: "pf-sub-item" });
+            const rowKey = entry.rowId || `${index}`;
+            const moveBtns = [[-1, ICONS.up, "上移"], [1, ICONS.down, "下移"]].map(([offset, icon, label]) => {
+              const btn = el(doc, "button", {
+                type: "button",
+                class: "pf-icon-btn",
+                disabled: !entries[index + offset],
+                "aria-label": `${label}候选 ${index + 1}`,
+                title: label,
+                onClick: () => {
+                  const other = index + offset;
+                  if (!entries[other]) return;
+                  [entries[index], entries[other]] = [entries[other], entries[index]];
+                  v2EntryFocus = { row: rowKey, offset: entries[other + offset] ? offset : -offset };
+                  notifyUI();
+                }
+              }, [createSvg(doc, icon, 12)]);
+              if (v2EntryFocus?.row === rowKey && v2EntryFocus.offset === offset) {
+                v2EntryFocus = null;
+                queueMicrotask(() => {
+                  if (btn.isConnected) btn.focus();
+                });
+              }
+              return btn;
+            });
+            const head = el(doc, "div", { class: "pf-sub-item-head" }, [
+              el(doc, "div", { class: "pf-card-title-group" }, [
+                el(doc, "span", { class: "pf-rank", text: `#${index + 1}` }),
+                el(doc, "span", { class: "pf-hint", text: "无全局档位，思考档仅作用于此项" })
+              ]),
+              el(doc, "div", { class: "pf-actions" }, [
+                ...moveBtns,
+                el(doc, "button", {
+                  type: "button",
+                  class: "pf-icon-btn is-danger",
+                  "aria-label": `移除候选 ${index + 1}`,
+                  title: "移除",
+                  onClick: () => {
+                    customEffortEntries.delete(entry);
+                    entries.splice(index, 1);
+                    notifyUI();
+                  }
+                }, [createSvg(doc, ICONS.trash, 12)])
+              ])
+            ]);
+            item.append(head);
+            if (state.models.length > 0) {
+              const opts = [el(doc, "option", { value: "", text: "选择模型" })];
+              const known = state.modelIndex.has(entry.key);
+              if (entry.key && !known) {
+                opts.push(el(doc, "option", { value: entry.key, text: `${entry.key}（目录未列出）` }));
+              }
+              for (const m of state.models) {
+                opts.push(el(doc, "option", { value: m.key, text: m.label }));
+              }
+              const sel = el(doc, "select", {
+                class: "pf-select",
+                "aria-label": `第 ${index + 1} 个子代理候选`,
+                onChange: (e) => {
+                  entry.key = e.target.value;
+                }
+              }, opts);
+              observers.add(() => paintOptions(doc, sel, state.models, entry.key, "选择模型"));
+              sel.value = entry.key;
+              item.append(sel);
+            } else {
+              item.append(el(doc, "input", {
+                type: "text",
+                class: "pf-input pf-mono",
+                value: entry.key,
+                placeholder: "模型标识（如 provider/model）",
+                "aria-label": `第 ${index + 1} 个子代理候选`,
+                onInput: (e) => {
+                  entry.key = e.target.value;
+                }
+              }));
+            }
+            item.append(el(doc, "input", {
+              type: "text",
+              class: "pf-input",
+              value: entry.desc,
+              placeholder: "用途说明（例如：代码审查 / 日常实现）",
+              "aria-label": `第 ${index + 1} 个候选用途说明`,
+              onInput: (e) => {
+                entry.desc = e.target.value;
+              }
+            }));
+            const effortMode = typeof entry.effort !== "string" ? "inherit" : entry.effort === "" && !customEffortEntries.has(entry) ? "clear" : "custom";
+            const effortHint = el(doc, "span", { class: "pf-hint" });
+            const syncEffortHint = (mode) => {
+              if (mode === "inherit") effortHint.textContent = "沿用该模型当前档位。";
+              else if (mode === "clear") effortHint.textContent = "套用时清除该项思考档位。";
+              else effortHint.textContent = String(entry.effort ?? "").trim() ? "套用时设为指定档位（仅作用于此项）。" : "留空将清除该项思考档位。";
+            };
+            syncEffortHint(effortMode);
+            const effortInput = el(doc, "input", {
+              type: "text",
+              class: "pf-input pf-mono",
+              value: typeof entry.effort === "string" ? entry.effort : "",
+              placeholder: "如 low / medium / high / 自定义",
+              "aria-label": `第 ${index + 1} 个候选思考档位`,
+              onInput: (e) => {
+                entry.effort = e.target.value;
+                syncEffortHint("custom");
+              }
+            });
+            const effortModeSelect = el(doc, "select", {
+              class: "pf-select",
+              "aria-label": `第 ${index + 1} 个候选思考档位策略`,
+              onChange: (e) => {
+                const mode = e.target.value;
+                if (mode === "inherit") {
+                  customEffortEntries.delete(entry);
+                  delete entry.effort;
+                } else if (mode === "clear") {
+                  customEffortEntries.delete(entry);
+                  entry.effort = "";
+                } else {
+                  customEffortEntries.add(entry);
+                  if (typeof entry.effort !== "string") entry.effort = "";
+                  v2EntryFocus = { row: rowKey, effortInput: true };
+                }
+                notifyUI();
+              }
+            }, [
+              el(doc, "option", { value: "inherit", text: "沿用当前" }),
+              el(doc, "option", { value: "clear", text: "清除档位" }),
+              el(doc, "option", { value: "custom", text: "指定档位" })
+            ]);
+            effortModeSelect.value = effortMode;
+            if (v2EntryFocus?.row === rowKey && v2EntryFocus.effortInput && effortMode === "custom") {
+              v2EntryFocus = null;
+              queueMicrotask(() => {
+                if (effortInput.isConnected) effortInput.focus();
+              });
+            }
+            const effortRow = el(doc, "div", {
+              class: `pf-effort-row${effortMode === "custom" ? "" : " is-single"}`
+            }, effortMode === "custom" ? [effortModeSelect, effortInput] : [effortModeSelect]);
+            item.append(el(doc, "div", { class: "pf-field" }, [
+              el(doc, "span", { class: "pf-label", text: "思考档位（单项）" }),
+              effortRow,
+              effortHint
+            ]));
+            list.append(item);
+          });
+          poolCard.append(list);
+        }
+        const globals = el(doc, "div", { class: "pf-sub-section" });
+        const followHint = el(doc, "span", { class: "pf-hint" });
+        const syncFollowHint = () => {
+          if (typeof draft.agentPool.followMain !== "boolean") followHint.textContent = "不修改本机当前设置。";
+          else if (draft.agentPool.followMain) followHint.textContent = "套用时将开启跟随主模型。";
+          else followHint.textContent = "套用时将关闭跟随主模型。";
+        };
+        syncFollowHint();
+        const followSelect = el(doc, "select", {
+          class: "pf-select",
+          "aria-label": "跟随主模型",
+          onChange: (e) => {
+            if (e.target.value === "true") {
+              draft.agentPool.followMain = true;
+            } else if (e.target.value === "false") {
+              draft.agentPool.followMain = false;
+            } else {
+              delete draft.agentPool.followMain;
+            }
+            syncFollowHint();
+          }
+        }, [
+          el(doc, "option", { value: "", text: "保持当前（不修改）" }),
+          el(doc, "option", { value: "true", text: "开启" }),
+          el(doc, "option", { value: "false", text: "关闭" })
+        ]);
+        followSelect.value = typeof draft.agentPool.followMain === "boolean" ? String(draft.agentPool.followMain) : "";
+        globals.append(el(doc, "div", { class: "pf-field" }, [
+          el(doc, "label", { class: "pf-label", text: "跟随主模型" }),
+          followSelect,
+          followHint
+        ]));
+        const providersVal = draft.agentPool.providers;
+        const hasProviders = Array.isArray(providersVal);
+        const providersLabel = !hasProviders ? "服务商列表（保持当前）" : providersVal.length === 0 ? "服务商列表（将清空）" : `服务商列表（共 ${providersVal.length} 项，有序）`;
+        const providerActions = [
+          el(doc, "button", {
+            type: "button",
+            class: "pf-btn is-xs",
+            onClick: () => {
+              if (!Array.isArray(draft.agentPool.providers)) draft.agentPool.providers = [];
+              draft.agentPool.providers.push("");
+              notifyUI();
+            }
+          }, [createSvg(doc, ICONS.plus, 12), doc.createTextNode("添加")])
+        ];
+        if (!hasProviders || providersVal.length > 0) {
+          providerActions.push(el(doc, "button", {
+            type: "button",
+            class: "pf-btn is-xs is-ghost-danger",
+            text: hasProviders ? "清空" : "清空列表",
+            onClick: () => {
+              draft.agentPool.providers = [];
+              notifyUI();
+            }
+          }));
+        }
+        if (hasProviders) {
+          providerActions.push(el(doc, "button", {
+            type: "button",
+            class: "pf-btn is-xs is-ghost",
+            text: "保持当前",
+            onClick: () => {
+              delete draft.agentPool.providers;
+              notifyUI();
+            }
+          }));
+        }
+        const providersWrap = el(doc, "div", { class: "pf-field" }, [
+          el(doc, "div", { class: "pf-inline-head" }, [
+            el(doc, "span", { class: "pf-label", text: providersLabel }),
+            el(doc, "div", { class: "pf-actions" }, providerActions)
+          ])
+        ]);
+        if (hasProviders && providersVal.length > 0) {
+          const providerList = el(doc, "div", { class: "pf-sub-list" });
+          providersVal.forEach((pid, idx) => {
+            const pInput = el(doc, "input", {
+              type: "text",
+              class: "pf-input pf-mono",
+              value: typeof pid === "string" ? pid : "",
+              placeholder: "服务商 ID",
+              "aria-label": `服务商第 ${idx + 1} 项`,
+              onInput: (e) => {
+                providersVal[idx] = e.target.value;
+              }
+            });
+            const pMoveBtns = [[-1, ICONS.up, "上移"], [1, ICONS.down, "下移"]].map(([offset, icon, label]) => {
+              const btn = el(doc, "button", {
+                type: "button",
+                class: "pf-icon-btn",
+                disabled: idx + offset < 0 || idx + offset >= providersVal.length,
+                "aria-label": `${label}服务商 ${idx + 1}`,
+                title: label,
+                onClick: () => {
+                  const other = idx + offset;
+                  if (other < 0 || other >= providersVal.length) return;
+                  [providersVal[idx], providersVal[other]] = [providersVal[other], providersVal[idx]];
+                  providerFocus = { idx: other, offset: other + offset >= 0 && other + offset < providersVal.length ? offset : -offset };
+                  notifyUI();
+                }
+              }, [createSvg(doc, icon, 12)]);
+              if (providerFocus?.idx === idx && providerFocus.offset === offset) {
+                providerFocus = null;
+                queueMicrotask(() => {
+                  if (btn.isConnected) btn.focus();
+                });
+              }
+              return btn;
+            });
+            providerList.append(el(doc, "div", { class: "pf-provider-row" }, [
+              el(doc, "span", { class: "pf-rank", text: `#${idx + 1}` }),
+              pInput,
+              ...pMoveBtns,
+              el(doc, "button", {
+                type: "button",
+                class: "pf-icon-btn is-danger",
+                "aria-label": `移除服务商 ${idx + 1}`,
+                title: "移除",
+                onClick: () => {
+                  providersVal.splice(idx, 1);
+                  notifyUI();
+                }
+              }, [createSvg(doc, ICONS.trash, 12)])
+            ]));
+          });
+          providersWrap.append(providerList);
+        } else {
+          providersWrap.append(el(doc, "span", {
+            class: "pf-hint",
+            text: hasProviders ? "套用时将清空本机服务商列表。" : "不修改本机当前服务商列表。"
+          }));
+        }
+        globals.append(providersWrap);
+        const rulePill = el(doc, "span", { class: "pf-pill" });
+        const ruleHint = el(doc, "span", { class: "pf-hint" });
+        const ruleClearBtn = el(doc, "button", { type: "button", class: "pf-btn is-xs is-ghost-danger", text: "清空规则" });
+        const ruleKeepBtn = el(doc, "button", { type: "button", class: "pf-btn is-xs is-ghost", text: "保持当前" });
+        const ruleInput = el(doc, "textarea", {
+          class: "pf-textarea pf-mono",
+          rows: "2",
+          placeholder: "留空不改；输入即替换",
+          "aria-label": "子代理路由规则",
+          onInput: (e) => {
+            draft.agentPool.rule = e.target.value;
+            syncRuleState();
+          }
+        });
+        ruleInput.value = typeof draft.agentPool.rule === "string" ? draft.agentPool.rule : "";
+        ruleClearBtn.addEventListener("click", () => {
+          draft.agentPool.rule = "";
+          ruleInput.value = "";
+          syncRuleState();
+        });
+        ruleKeepBtn.addEventListener("click", () => {
+          delete draft.agentPool.rule;
+          ruleInput.value = "";
+          syncRuleState();
+        });
+        syncRuleState();
+        globals.append(el(doc, "div", { class: "pf-field" }, [
+          el(doc, "div", { class: "pf-inline-head" }, [
+            el(doc, "div", { class: "pf-card-title-group" }, [
+              el(doc, "span", { class: "pf-label", text: "路由规则" }),
+              rulePill
+            ]),
+            el(doc, "div", { class: "pf-actions" }, [ruleClearBtn, ruleKeepBtn])
+          ]),
+          ruleInput,
+          ruleHint
+        ]));
+        poolCard.append(globals);
+      }
+    } else if (draft.applyAgentPool) {
+      const hasV1Entries = Array.isArray(draft.agentPool.entries);
+      const entries = hasV1Entries ? draft.agentPool.entries : [];
       const effectiveDefault = resolveEffectiveDefaultModel(entries, draft.agentPool.defaultModel);
       poolCard.append(
         el(doc, "div", { class: "pf-card-head" }, [
           el(doc, "span", {
             class: "pf-label",
-            text: entries.length === 0 ? "模型池为空（套用时将清空模型池）" : `优先级列表（共 ${entries.length} 个模型）`
+            text: !hasV1Entries ? "未包含候选列表，保持本机当前设置不变" : entries.length === 0 ? "候选列表为空，套用时将清空候选" : `候选列表（共 ${entries.length} 个模型）`
           }),
           el(doc, "div", { class: "pf-actions" }, [
             el(doc, "button", {
               type: "button",
               class: "pf-btn is-xs",
               onClick: () => {
-                const used = new Set(entries.map((e) => e.key.trim()).filter(Boolean));
+                const targetEntries = Array.isArray(draft.agentPool.entries) ? draft.agentPool.entries : draft.agentPool.entries = [];
+                const used = new Set(targetEntries.map((e) => e.key.trim()).filter(Boolean));
                 const nextOpt = state.models.find((m) => !used.has(m.key));
-                entries.push({
+                targetEntries.push({
                   rowId: nextId("pool"),
                   key: nextOpt ? nextOpt.key : "",
                   desc: ""
@@ -2201,7 +3427,7 @@ function createPanel({
                 notifyUI();
               }
             }, [createSvg(doc, ICONS.plus, 12), doc.createTextNode("添加模型")]),
-            entries.length > 0 ? el(doc, "button", {
+            hasV1Entries && entries.length > 0 ? el(doc, "button", {
               type: "button",
               class: "pf-btn is-xs is-ghost-danger",
               text: "清空",
@@ -2326,6 +3552,8 @@ function createPanel({
         });
         poolCard.append(list);
       }
+    }
+    if (draft.applyAgentPool) {
       const timeoutHintEl = el(doc, "span", { class: "pf-hint" });
       const updateTimeoutHint = () => {
         const parsed = parseTimeout(draft.agentPool.timeoutText);
@@ -2546,7 +3774,7 @@ function createPanel({
       el(doc, "button", {
         type: "button",
         class: "pf-btn is-primary",
-        text: state.editingId ? "保存修改" : "保存预设",
+        text: state.savingDraft === draft ? "保存中…" : state.editingId ? "保存修改" : "保存预设",
         "data-pf-save": "true",
         disabled: state.savingDraft === draft,
         onClick: () => void saveDraftProfile()
@@ -2606,7 +3834,10 @@ function createPanel({
       if (reason === "notice") return;
       if (reason === "background" && state.view === "edit" && renderedView === "edit" && renderedDraft === state.draft) {
         const save = footer.querySelector("[data-pf-save]");
-        if (save) save.disabled = state.savingDraft === state.draft;
+        if (save) {
+          save.disabled = state.savingDraft === state.draft;
+          save.textContent = save.disabled ? "保存中…" : state.editingId ? "保存修改" : "保存预设";
+        }
         return;
       }
       clearRenderedControls();
@@ -2707,6 +3938,8 @@ async function activate(ctx) {
   let evalSeq = 0;
   let liveFetchSeq = 0;
   let modelFetchSeq = 0;
+  let draftEpoch = 0;
+  let inspectEpoch = 0;
   let liveRead = null;
   const panelRenderers = /* @__PURE__ */ new Set();
   const subscriptions = [];
@@ -2750,7 +3983,7 @@ async function activate(ctx) {
   const diffByProfile = /* @__PURE__ */ new WeakMap();
   function cachedDiff(profile, live) {
     if (!profile || !live) return null;
-    const revision = JSON.stringify([live.defaultModel, live.pool?.revision, live.rules?.revision]);
+    const revision = JSON.stringify([live.defaultModel, live.pool?.poolVersion, live.pool?.revision, live.rules?.revision]);
     const previous = diffByProfile.get(profile);
     if (previous && (previous.live === live || live.pool?.revision && live.rules?.revision && previous.revision === revision)) return previous.diff;
     const diff = computeProfileDiff(profile, live);
@@ -3057,6 +4290,8 @@ async function activate(ctx) {
       setNotice("warn", "预设正在套用中，请等待执行完成后再新建或编辑，以免丢失套用结果。", 5e3);
       return;
     }
+    draftEpoch += 1;
+    inspectEpoch += 1;
     state.view = "edit";
     state.editingId = null;
     state.editorSource = "new";
@@ -3075,7 +4310,11 @@ async function activate(ctx) {
       applyDefaultModel: Boolean(state.live?.defaultModel || state.models[0]?.key),
       defaultModel: state.live?.defaultModel || state.models[0]?.key || "",
       applyAgentPool: false,
-      agentPool: { entries: [], defaultModel: "", timeoutSeconds: null, maxSteps: null },
+      agentPool: {
+        poolVersion: 2,
+        timeoutMs: null,
+        maxSteps: null
+      },
       applyRules: false,
       dangerousCommandGuard: true,
       rules: []
@@ -3090,6 +4329,8 @@ async function activate(ctx) {
     }
     const target = state.profiles.find((p) => p.id === profileId);
     if (!target) return;
+    draftEpoch += 1;
+    inspectEpoch += 1;
     state.view = "edit";
     state.editingId = target.id;
     state.editorSource = "edit";
@@ -3108,6 +4349,10 @@ async function activate(ctx) {
       return;
     }
     state.capturing = true;
+    const captureDraft = state.draft;
+    const captureEditingId = state.editingId;
+    const captureView = state.view;
+    const captureEpoch = draftEpoch;
     notifyUI();
     try {
       const captureSeq = ++liveFetchSeq;
@@ -3126,8 +4371,13 @@ async function activate(ctx) {
       state.liveFetchCwd = state.activeCwd;
       state.liveError = null;
       recomputeMatchFromState();
+      if (captureEpoch !== draftEpoch || state.draft !== captureDraft || state.editingId !== captureEditingId || preserveIdentity && state.view !== "edit" || !preserveIdentity && state.view !== captureView) {
+        return;
+      }
       const folderName = displayBasename(state.activeCwd);
       const keepDraft = preserveIdentity && state.draft;
+      draftEpoch += 1;
+      inspectEpoch += 1;
       state.view = "edit";
       if (!keepDraft) {
         state.editingId = null;
@@ -3137,6 +4387,7 @@ async function activate(ctx) {
       state.confirmDeleteId = null;
       state.confirmRollback = false;
       state.applyRun = null;
+      const hasPoolEntries = Array.isArray(poolRaw?.entries);
       state.draft = cloneProfileToDraft({
         id: keepDraft ? keepDraft.id : nextId("profile"),
         name: keepDraft ? keepDraft.name : folderName ? `${folderName} 预设` : "当前配置预设",
@@ -3146,8 +4397,22 @@ async function activate(ctx) {
         applyDefaultModel: Boolean(live.defaultModel),
         defaultModel: live.defaultModel,
         applyAgentPool: true,
-        agentPool: {
-          entries: live.pool.entries,
+        agentPool: live.pool.poolVersion === 2 ? {
+          poolVersion: 2,
+          ...hasPoolEntries ? {
+            entries: live.pool.entries.map((e) => ({
+              key: e.key,
+              desc: e.desc,
+              effort: typeof e.effort === "string" ? e.effort : ""
+            }))
+          } : {},
+          ...Array.isArray(live.pool.providers) ? { providers: [...live.pool.providers] } : {},
+          ...typeof live.pool.followMain === "boolean" ? { followMain: live.pool.followMain } : {},
+          ...typeof live.pool.rule === "string" ? { rule: live.pool.rule } : {},
+          timeoutMs: live.pool.timeoutMs > 0 ? live.pool.timeoutMs : null,
+          maxSteps: live.pool.maxStepsPerTurn > 0 ? live.pool.maxStepsPerTurn : null
+        } : {
+          ...hasPoolEntries ? { entries: live.pool.entries.map((e) => ({ key: e.key, desc: e.desc })) } : {},
           defaultModel: live.pool.defaultModel,
           timeoutMs: live.pool.timeoutMs > 0 ? live.pool.timeoutMs : null,
           maxSteps: live.pool.maxStepsPerTurn > 0 ? live.pool.maxStepsPerTurn : null
@@ -3192,11 +4457,13 @@ async function activate(ctx) {
       state.profiles = saved;
       clearIgnoredForProfile(normalized.id);
       if (state.draft === draft && JSON.stringify(draftToProfile(draft), (key, value) => key === "updatedAt" ? void 0 : value) === JSON.stringify(candidate, (key, value) => key === "updatedAt" ? void 0 : value)) {
+        draftEpoch += 1;
         state.view = "list";
         state.editingId = null;
         state.draft = null;
         state.draftErrors = [];
       } else if (state.draft === draft) {
+        draftEpoch += 1;
         state.editingId = normalized.id;
       }
       recomputeMatchFromState();
@@ -3237,6 +4504,7 @@ async function activate(ctx) {
       state.confirmDeleteId = null;
       clearIgnoredForProfile(profileId);
       if (state.inspectProfileId === profileId && !state.applyRun?.running) {
+        inspectEpoch += 1;
         state.inspectProfileId = null;
         state.view = "list";
         state.applyRun = null;
@@ -3251,6 +4519,9 @@ async function activate(ctx) {
   function openInspectView(profileId, mode = "diff") {
     const target = state.profiles.find((p) => p.id === profileId);
     if (!target || state.applyRun?.running) return;
+    draftEpoch += 1;
+    inspectEpoch += 1;
+    const openEpoch = inspectEpoch;
     state.view = "inspect";
     state.inspectProfileId = target.id;
     state.inspectMode = mode;
@@ -3264,7 +4535,7 @@ async function activate(ctx) {
     void Promise.all([fetchLiveConfig({ silent: false }), fetchModels()]).then(() => {
       if (disposed) return;
       recomputeMatchFromState();
-      if (state.view === "inspect" && state.inspectProfileId === target.id && !state.applyRun?.running) {
+      if (inspectEpoch === openEpoch && state.view === "inspect" && state.inspectProfileId === target.id && !state.applyRun?.running) {
         state.previewSnapshot = freezePreviewSnapshot(target, state.live, state.activeCwd);
       }
       notifyUI("background");
@@ -3280,10 +4551,18 @@ async function activate(ctx) {
       directory: profile.directory || "",
       cwd: cwd || "",
       defaultModelBaseline: String(snap.defaultModel ?? ""),
+      poolVersion: snap.pool?.poolVersion === 2 ? 2 : 1,
       poolRevision: typeof snap.pool?.revision === "string" ? snap.pool.revision : "",
       rulesRevision: typeof snap.rules?.revision === "string" ? snap.rules.revision : "",
-      poolEntries: (Array.isArray(snap.pool?.entries) ? snap.pool.entries : []).map((e) => ({ key: e.key, desc: e.desc })),
-      poolDefaultModel: typeof snap.pool?.defaultModel === "string" ? snap.pool.defaultModel : "",
+      poolEntries: (Array.isArray(snap.pool?.entries) ? snap.pool.entries : []).map((e) => ({
+        key: e.key,
+        desc: e.desc,
+        ...typeof e.effort === "string" ? { effort: e.effort } : {}
+      })),
+      poolProviders: Array.isArray(snap.pool?.providers) ? [...snap.pool.providers] : [],
+      poolFollowMain: typeof snap.pool?.followMain === "boolean" ? snap.pool.followMain : false,
+      poolRule: typeof snap.pool?.rule === "string" ? snap.pool.rule : "",
+      poolDefaultModel: snap.pool?.poolVersion === 2 ? "" : typeof snap.pool?.defaultModel === "string" ? snap.pool.defaultModel : "",
       poolTimeoutMs: Number.isFinite(Number(snap.pool?.timeoutMs)) && Number(snap.pool?.timeoutMs) > 0 ? Math.round(Number(snap.pool?.timeoutMs)) : 0,
       poolMaxStepsPerTurn: Number.isFinite(snap.pool?.maxStepsPerTurn) ? snap.pool.maxStepsPerTurn : 0,
       dangerousCommandGuard: typeof snap.rules?.dangerousCommandGuard === "boolean" ? snap.rules.dangerousCommandGuard : null,
@@ -3294,7 +4573,7 @@ async function activate(ctx) {
       frozenAt: Date.now()
     };
   }
-  function buildInitialApplySteps(profile, { isRollback = false } = {}) {
+  function buildInitialApplySteps(profile, { isRollback = false, diff = null } = {}) {
     const steps = [];
     const hasDefaultModelStep = Boolean(
       profile.applyDefaultModel && (isRollback ? typeof profile.defaultModel === "string" : Boolean(String(profile.defaultModel || "").trim()))
@@ -3311,12 +4590,28 @@ async function activate(ctx) {
       });
     }
     if (profile.applyAgentPool) {
-      const count = profile.agentPool?.entries?.length || 0;
+      const pool = profile.agentPool || {};
+      const hasEntries = Array.isArray(pool.entries);
+      const count = hasEntries ? pool.entries.length : 0;
+      const hasGlobalPoolWrite = isPoolV2(pool) && (Array.isArray(pool.providers) || typeof pool.followMain === "boolean" || typeof pool.rule === "string");
+      const timeoutOnly = isRollback ? Boolean(pool.timeoutOnly) : Boolean(diff?.agentPool && !diff.agentPool.poolConfigChanged && (diff.agentPool.timeoutChanged || diff.agentPool.stepsChanged));
+      let detail;
+      if (timeoutOnly) {
+        detail = isRollback ? "仅恢复运行上限，不改动模型池" : "仅更新运行上限，不改动模型池";
+      } else if (isPoolV2(pool) && pool.clearPool === true) {
+        detail = "清空整个模型池";
+      } else if (isPoolV2(pool)) {
+        detail = !hasEntries ? hasGlobalPoolWrite ? "保持当前候选并更新全局设置" : "仅更新运行上限，不改动模型池" : count === 0 ? "清空现有候选并更新其余设置" : `写入 ${count} 个候选并核对读回`;
+      } else if (diff?.agentPool?.poolVersion === 2) {
+        detail = !hasEntries ? "保持当前候选，不改动全局设置" : count === 0 ? "清空现有候选，不改动全局设置" : `写入 ${count} 个候选并核对读回`;
+      } else {
+        detail = !hasEntries ? "保持当前模型池" : count === 0 ? "清空模型池" : `写入 ${count} 个模型并核对读回`;
+      }
       steps.push({
         key: "agentPool",
         label: "子代理模型池",
         status: "pending",
-        detail: count === 0 ? "清空模型池（子代理跟随主模型）" : `写入 ${count} 个模型并核对读回`,
+        detail,
         conflict: false,
         readbackWarning: false
       });
@@ -3371,17 +4666,28 @@ async function activate(ctx) {
       startedAt: Date.now(),
       steps: []
     };
+    const rollbackPoolBaseline = isRollback ? profile.appliedAgentPool || null : null;
+    const rollbackPoolSource = rollbackPoolBaseline || profile.agentPool || {};
     const previewSnapshot = isRollback ? {
       profileId: profile.id,
       directory: profile.directory || "",
       cwd: "",
       defaultModelBaseline: typeof profile.appliedDefaultModel === "string" ? profile.appliedDefaultModel : "",
+      poolVersion: isPoolV2(rollbackPoolSource) ? 2 : 1,
       poolRevision: typeof profile.agentPool?.expectedRevision === "string" ? profile.agentPool.expectedRevision : "",
       rulesRevision: typeof profile.rulesExpectedRevision === "string" ? profile.rulesExpectedRevision : "",
-      poolEntries: Array.isArray(profile.agentPool?.entries) ? profile.agentPool.entries.map((e) => ({ key: e.key, desc: e.desc })) : [],
-      poolDefaultModel: typeof profile.agentPool?.defaultModel === "string" ? profile.agentPool.defaultModel : "",
-      poolTimeoutMs: parseOptionalPositiveInt(profile.agentPool?.timeoutMs ?? profile.agentPool?.timeout_ms) || 0,
-      poolMaxStepsPerTurn: parseOptionalPositiveInt(profile.agentPool?.maxSteps) || 0,
+      appliedPoolBaseline: rollbackPoolBaseline ? structuredClone(rollbackPoolBaseline) : null,
+      poolEntries: Array.isArray(rollbackPoolSource.entries) ? rollbackPoolSource.entries.map((e) => ({
+        key: e.key,
+        desc: e.desc,
+        ...typeof e.effort === "string" ? { effort: e.effort } : {}
+      })) : [],
+      poolProviders: Array.isArray(rollbackPoolSource.providers) ? [...rollbackPoolSource.providers] : [],
+      poolFollowMain: typeof rollbackPoolSource.followMain === "boolean" ? rollbackPoolSource.followMain : false,
+      poolRule: typeof rollbackPoolSource.rule === "string" ? rollbackPoolSource.rule : "",
+      poolDefaultModel: isPoolV2(rollbackPoolSource) ? "" : typeof rollbackPoolSource.defaultModel === "string" ? rollbackPoolSource.defaultModel : "",
+      poolTimeoutMs: parseOptionalPositiveInt(rollbackPoolSource.timeoutMs ?? rollbackPoolSource.timeout_ms) || 0,
+      poolMaxStepsPerTurn: parseOptionalPositiveInt(rollbackPoolSource.maxStepsPerTurn ?? rollbackPoolSource.maxSteps) || 0,
       dangerousCommandGuard: typeof profile.dangerousCommandGuard === "boolean" ? profile.dangerousCommandGuard : null,
       rules: Array.isArray(profile.rules) ? profile.rules.map((r) => ({ ...r })) : [],
       frozenAt: Date.now()
@@ -3390,9 +4696,15 @@ async function activate(ctx) {
     const prevRun = retryFailedOnly && state.applyRun && state.applyRun.profileId === profile.id && Boolean(state.applyRun.isRollback) === isRollback ? state.applyRun : null;
     const prevRollbackCapture = !isRollback && prevRun?.preApplyCapture ? prevRun.preApplyCapture : null;
     if (prevRun) {
-      steps = prevRun.steps.map((step) => step.status === "ok" ? step : { ...step, status: "pending", conflict: false, readbackWarning: false, detail: "等待重试…" });
+      steps = prevRun.steps.map((step) => step.status === "ok" ? step : {
+        ...step,
+        status: "pending",
+        conflict: false,
+        readbackWarning: false,
+        detail: "等待重试…"
+      });
     } else {
-      steps = buildInitialApplySteps(profile, { isRollback });
+      steps = buildInitialApplySteps(profile, { isRollback, diff: isRollback ? null : previewSnapshot?.diff });
     }
     if (steps.length === 0) {
       setNotice("warn", isRollback ? "没有可回退的套用前配置项。" : "该预设未勾选任何可执行的配置项。");
@@ -3483,6 +4795,7 @@ async function activate(ctx) {
         };
         if (poolSyncRes && typeof poolSyncRes.revision === "string" && poolSyncRes.revision) {
           rollbackTarget2.appliedPoolRevision = poolSyncRes.revision;
+          rollbackTarget2.appliedAgentPool = normalizeLiveConfigSnapshot(null, poolSyncRes, null).pool;
         }
         if (rulesSyncRes && typeof rulesSyncRes.revision === "string" && rulesSyncRes.revision) {
           rollbackTarget2.appliedRulesRevision = rulesSyncRes.revision;
@@ -3525,11 +4838,23 @@ async function activate(ctx) {
   }
   async function retryWithLatestBaseline(profileId, retryOpts) {
     if (disposed || state.applyRun?.running) return;
-    await fetchLiveConfig({ silent: false });
-    if (disposed) return;
+    const startView = state.view;
+    const startInspectId = state.inspectProfileId;
+    const startRun = state.applyRun;
+    const startEpoch = inspectEpoch;
     const isRollback = Boolean(retryOpts?.rollbackTarget);
+    const effectiveRetryOpts = !isRollback && retryOpts?.retryFailedOnly === void 0 && startRun && startRun.profileId === profileId && !startRun.isRollback && startRun.steps.some((step) => step.status === "ok" || step.writeAttempted) ? { ...retryOpts, retryFailedOnly: true } : retryOpts;
+    await fetchLiveConfig({ silent: false });
+    if (disposed || state.applyRun?.running || state.view !== startView || state.inspectProfileId !== startInspectId || inspectEpoch !== startEpoch || state.applyRun !== startRun) {
+      return;
+    }
+    if (state.liveError || !state.live) {
+      setNotice("danger", `刷新最新配置失败，已取消重试写入：${state.liveError || "未读取到配置"}`, 6e3);
+      notifyUI();
+      return;
+    }
     if (isRollback && state.live) {
-      const target = retryOpts.rollbackTarget;
+      const target = effectiveRetryOpts.rollbackTarget;
       if (target.agentPool && typeof target.appliedPoolRevision === "string" && target.appliedPoolRevision) {
         target.agentPool.expectedRevision = target.appliedPoolRevision;
       }
@@ -3538,13 +4863,14 @@ async function activate(ctx) {
       }
     } else {
       const profile = state.profiles.find((p) => p.id === profileId);
-      if (profile && state.live) {
+      if (!profile) return;
+      if (state.live) {
         state.previewSnapshot = freezePreviewSnapshot(profile, state.live, state.activeCwd);
       }
     }
     recomputeMatchFromState();
     notifyUI();
-    await executeProfileApply(profileId, retryOpts);
+    await executeProfileApply(profileId, effectiveRetryOpts);
   }
   const { renderRightPanel } = createPanel({
     ctx,
@@ -3728,12 +5054,15 @@ export {
   computeProfileDiff,
   isConflictError,
   isDirectoryMatch,
+  isPoolV2,
   matchProfileForDirectory,
   normalizeDirectoryPath,
+  normalizePoolProviders,
   normalizeProfile,
   resolveEffectiveDefaultModel,
   readTimeoutMs as resolvePoolTimeoutMs,
   resolvePoolTimeoutWrite,
+  samePoolProviders,
   secondsToTimeoutMinutes,
   validateProfile,
   validateRollbackTarget

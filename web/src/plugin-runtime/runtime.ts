@@ -467,6 +467,7 @@ export interface RuntimeOptions {
   /** Navigates to the official settings dialog (optional tab key such as "general"). */
   openSettings?: (tab?: string) => Promise<void>;
   openSession?: (id: string, callOptions?: BridgeCallOptions) => Promise<void>;
+  openSessionBeside?: (id: string, sourceId: string) => Promise<void>;
   activeSession?: () => string;
   authorizeSandboxUserAction?: (request: SandboxUserActionRequest) => Promise<boolean> | boolean;
   windowHost?: {
@@ -1371,6 +1372,17 @@ export function createPluginRuntime(options: RuntimeOptions) {
           if (!options.openSession) throw new PluginError(409, "PLUGIN_SESSION_UNAVAILABLE", "当前宿主不能打开官方会话");
           await options.openSession(answer.id, callOptions);
         },
+        openBeside: options.openSessionBeside && granted.includes("sessions:read") ? async (sessionId: string) => {
+          requireGrant(granted, "sessions:read", "sessions.open");
+          const source = options.activeSession?.();
+          if (!source || !sessionId || source === sessionId) throw new PluginError(409, "PLUGIN_SESSION_UNAVAILABLE", "请先选中另一个会话");
+          const answer = await bridge.call<{ id: string }>("sessions.open", { id: sessionId });
+          if (!isInstanceLive(instance)) throw pluginDisabledError();
+          if (source !== options.activeSession?.() || answer?.id !== sessionId) {
+            throw new PluginError(409, "PLUGIN_SESSION_CHANGED", "会话发生变化，请重新选择");
+          }
+          await options.openSessionBeside!(sessionId, source);
+        } : undefined,
         activeId(): string {
           requireGrant(granted, "sessions:read", "sessions.activeId");
           return options.activeSession?.() || "";

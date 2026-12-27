@@ -214,6 +214,7 @@ export interface PluginHostDeps {
   panelContract(): OfficialPanelContract | undefined;
   acquireSidebarCollapse(): () => void;
   closeSessions(): void;
+  mountSessions?(ids: string[]): Promise<void>;
   openSettings(tab?: string): Promise<void>;
   syncNativeEntries(): void;
   removeEntry(action: string): void;
@@ -1507,6 +1508,13 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
         pickFiles: async () => (await transport.request('host.pickFiles', {})) || [],
         pickDirectory: async (opts?: Record<string, unknown>) => ((await transport.request('host.pickDirectory', opts || {}))?.path) || null,
         openSettings: async (tab?: string) => { await openSettings(tab || ''); },
+        openSessionBeside: options.surface === 'host' && deps.mountSessions ? async (id: string, source: string) => {
+          if (state.removed || isStale() || state.safeMode || activeSession() !== source) throw new Error('当前会话不可用，请重新选择');
+          if (!state.features.multiSession) throw new Error('请先在「插件 → KimiCode+」开启会话并排');
+          if (!state.sessionHandle) return deps.mountSessions!([id]);
+          if (!state.addBeside) throw new Error('并排会话尚未就绪');
+          state.addBeside(id);
+        } : undefined,
         openSession: async (id: string, callOptions?: { signal?: AbortSignal }) => {
           await transport.request('host.openSession', { id }, callOptions);
         },

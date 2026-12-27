@@ -42,15 +42,19 @@ export function readSavedModels(result, provider, entries) {
   const requested = new Set(entries.map(item => item.model));
   const readbacks = Array.isArray(result?.models)
     ? result.models
-    : result?.model ? [{ key: result.key, model: result.model }] : [];
+    : result?.model ? [{ key: result.key, model: result.model, revision: result.revision }] : [];
   const out = new Map();
   for (const entry of readbacks) {
     if (!entry?.model || typeof entry.model !== "object") continue;
+    if (entry.model.provider && entry.model.provider !== provider) continue;
     let key = String(entry.key || "");
+    // Catalog aliases need not be derived from the underlying model id.
+    const canonical = entry.model.model && `${provider}/${entry.model.model}`;
+    if (requested.has(canonical)) key = canonical;
     if (!requested.has(key) && requested.has(`${provider}/${key}`)) key = `${provider}/${key}`;
     if (!requested.has(key) && requested.size === 1 && !key) [key] = requested;
     if (!requested.has(key)) continue;
-    out.set(key, { ...entry.model, id: key, provider, model: key.slice(provider.length + 1) });
+    out.set(key, { ...entry.model, ...(entry.revision ? {revision: entry.revision} : {}), id: key, provider, model: entry.model.model || key.slice(provider.length + 1) });
   }
   return out;
 }

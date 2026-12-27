@@ -13,6 +13,10 @@ export function createPanel({ ctx, state, panelRenderers, alive, notifyUI, setNo
   openInspectView, openNewEditor, openEditEditor, captureCurrentConfigToEditor, saveDraftProfile,
   deleteProfile, duplicateProfile, savePromptSetting, saveHistoryToStorage,
   executeProfileApply, retryWithLatestBaseline }) {
+  const customEffortEntries = new WeakSet();
+  let v2EntryFocus = null;
+  let providerFocus = null;
+
   function formatModelLabel(key) {
     if (!key) return "未设置";
     const found = state.modelIndex.get(key);
@@ -28,12 +32,30 @@ export function createPanel({ ctx, state, panelRenderers, alive, notifyUI, setNo
       ]));
     }
     if (profile.applyAgentPool) {
-      const count = profile.agentPool?.entries?.length || 0;
-      const parts = [count === 0 ? "清空池" : `${count} 个模型`];
-      const timeout = resolvePoolTimeoutMs(profile.agentPool);
+      const pool = profile.agentPool || {};
+      const isV2 = pool.poolVersion === 2;
+      const hasEntries = Array.isArray(pool.entries);
+      const count = hasEntries ? pool.entries.length : 0;
+      const parts = [];
+      if (isV2 && pool.clearPool === true) {
+        parts.push("清空整个模型池");
+      } else {
+        if (!hasEntries) parts.push("保持当前候选");
+        else parts.push(count === 0 ? (isV2 ? "清空候选列表" : "清空池") : `${count} 个模型`);
+        if (isV2) {
+          if (pool.followMain === true) parts.push("跟随主模型");
+          else if (pool.followMain === false) parts.push("不跟随主模型");
+          if (Array.isArray(pool.providers) && pool.providers.length > 0) parts.push(`${pool.providers.length} 个服务商`);
+          else if (Array.isArray(pool.providers)) parts.push("清空服务商");
+          if (typeof pool.rule === "string") parts.push(pool.rule.trim() ? "含规则" : "清空规则");
+          const effortCount = (hasEntries ? pool.entries : []).filter(e => typeof e?.effort === "string").length;
+          if (effortCount > 0) parts.push(`${effortCount} 项档位`);
+        }
+      }
+      const timeout = resolvePoolTimeoutMs(pool);
       if (timeout) parts.push(formatTimeout(timeout));
-      else if (profile.agentPool.clearTimeout) parts.push("清除超时");
-      if (profile.agentPool?.maxSteps) parts.push(`${profile.agentPool.maxSteps}步`);
+      else if (pool.clearTimeout) parts.push("清除超时");
+      if (pool.maxSteps) parts.push(`${pool.maxSteps}步`);
       chips.push(el(doc, "span", { class: "pf-chip" }, [
         el(doc, "span", { class: "pf-chip-label", text: "子代理:" }),
         doc.createTextNode(parts.join(" · ")),
@@ -115,7 +137,7 @@ export function createPanel({ ctx, state, panelRenderers, alive, notifyUI, setNo
       container.append(
         el(doc, "div", { class: "pf-banner is-danger", role: "alert" }, [
           el(doc, "div", { class: "pf-banner-head" }, [
-            el(doc, "span", { text: "读取本机当前配置失败" }),
+            el(doc, "span", { text: "暂时无法比较当前配置" }),
             el(doc, "button", {
               type: "button",
               class: "pf-btn is-xs",
@@ -123,7 +145,7 @@ export function createPanel({ ctx, state, panelRenderers, alive, notifyUI, setNo
               onClick: () => void evaluateWorkspace({ refreshLive: true, silent: false }),
             }),
           ]),
-          el(doc, "p", { class: "pf-banner-msg", text: state.liveError }),
+          el(doc, "p", { class: "pf-banner-msg", text: "仍可查看和编辑已保存的方案。" }),
         ]),
       );
     }
@@ -272,7 +294,7 @@ export function createPanel({ ctx, state, panelRenderers, alive, notifyUI, setNo
           : (item.status === "partial" ? "is-warn" : "is-danger");
         const statusLabel = item.status === "ok"
           ? "全部成功"
-          : (item.status === "conflict" ? "版本冲突 (409)" : (item.status === "partial" ? "部分成功" : "执行失败"));
+          : (item.status === "conflict" ? "配置已变更，请重新比较" : (item.status === "partial" ? "部分成功" : "执行失败"));
         const row = el(doc, "div", { class: "pf-history-item" }, [
           el(doc, "div", { class: "pf-history-top" }, [
             el(doc, "strong", { text: item.profileName }),
@@ -536,35 +558,504 @@ export function createPanel({ ctx, state, panelRenderers, alive, notifyUI, setNo
     container.append(dmCard);
 
     // Section 3: Agent Pool
+    const isPoolV2 = draft.agentPool?.poolVersion === 2;
     const poolCard = el(doc, "div", { class: "pf-card" });
     poolCard.append(createSwitchButton(doc, ctx.ui?.kit, {
       checked: draft.applyAgentPool,
       label: "套用子助手模型与运行上限",
-      description: "同步切换子助手的模型顺序、默认子助手模型和运行上限。",
+      description: isPoolV2
+        ? "按需调整候选模型、全局设置或运行上限，未改动的项目保持本机当前状态"
+        : "同步候选模型与运行上限，不改动新版全局设置",
       onChange: checked => {
         draft.applyAgentPool = checked;
         notifyUI();
       },
     }));
 
-    if (draft.applyAgentPool) {
-      const entries = draft.agentPool.entries;
+    if (draft.applyAgentPool && isPoolV2) {
+      const hadExplicitEntries = Array.isArray(draft.agentPool.entries);
+      const entries = hadExplicitEntries ? draft.agentPool.entries : (draft.agentPool.entries = []);
+      const entriesMode = draft.agentPool.entriesMode === "replace"
+        || draft.agentPool.entriesMode === "clear"
+        || draft.agentPool.entriesMode === "keep"
+        ? draft.agentPool.entriesMode
+        : (hadExplicitEntries ? (entries.length === 0 ? "clear" : "replace") : "keep");
+      draft.agentPool.entriesMode = entriesMode;
+      const isClearPool = draft.agentPool.clearPool === true;
+
+      poolCard.append(createSwitchButton(doc, ctx.ui?.kit, {
+        checked: isClearPool,
+        label: "清空整个模型池",
+        description: "同时清空候选列表、跟随主模型、服务商列表和路由规则，不影响下方运行上限",
+        onChange: checked => {
+          draft.agentPool.clearPool = Boolean(checked);
+          notifyUI();
+        },
+      }));
+
+      if (isClearPool) {
+        poolCard.append(el(doc, "p", {
+          class: "pf-hint",
+          text: "套用时会清空整个模型池，下方超时和最大步数仍可单独设置",
+        }));
+      } else {
+        const modeSelect = el(doc, "select", {
+          class: "pf-select",
+          "aria-label": "候选模型处理方式",
+          onChange: e => {
+            const nextMode = e.target.value;
+            draft.agentPool.entriesMode = nextMode;
+            if (nextMode === "replace" && entries.length === 0) {
+              const firstOpt = state.models[0];
+              entries.push({
+                rowId: nextId("pool"),
+                key: firstOpt ? firstOpt.key : "",
+                desc: "",
+              });
+            }
+            notifyUI();
+          },
+        }, [
+          el(doc, "option", { value: "keep", text: "保持当前候选" }),
+          el(doc, "option", { value: "replace", text: "替换为下方候选" }),
+          el(doc, "option", { value: "clear", text: "清空现有候选" }),
+        ]);
+        modeSelect.value = entriesMode;
+
+        const entriesModeHint = entriesMode === "keep"
+          ? "不改动本机当前候选列表，可单独调整下方设置和运行上限"
+          : (entriesMode === "clear"
+            ? "套用时只清空本机候选列表，不影响跟随主模型、服务商列表和路由规则"
+            : (entries.length === 0
+              ? "请至少添加一个候选模型，或改选保持当前或清空现有候选"
+              : (entries.length === 1
+                ? "只设一个候选时会自动选用该模型"
+                : "套用时会按下方顺序替换本机候选列表")));
+
+        poolCard.append(el(doc, "div", { class: "pf-field" }, [
+          el(doc, "div", { class: "pf-inline-head" }, [
+            el(doc, "span", {
+              class: "pf-label",
+              text: entriesMode === "replace" ? `候选模型（共 ${entries.length} 个）` : "候选模型",
+            }),
+            entriesMode === "replace"
+              ? el(doc, "div", { class: "pf-actions" }, [
+                el(doc, "button", {
+                  type: "button",
+                  class: "pf-btn is-xs",
+                  onClick: () => {
+                    const used = new Set(entries.map(e => String(e.key ?? "").trim()).filter(Boolean));
+                    const nextOpt = state.models.find(m => !used.has(m.key));
+                    entries.push({
+                      rowId: nextId("pool"),
+                      key: nextOpt ? nextOpt.key : "",
+                      desc: "",
+                    });
+                    notifyUI();
+                  },
+                }, [createSvg(doc, ICONS.plus, 12), doc.createTextNode("添加候选")]),
+              ])
+              : null,
+          ]),
+          modeSelect,
+          el(doc, "span", { class: "pf-hint", text: entriesModeHint }),
+        ]));
+
+        if (entriesMode === "replace" && entries.length > 0) {
+          const list = el(doc, "div", { class: "pf-sub-list" });
+          entries.forEach((entry, index) => {
+            const item = el(doc, "div", { class: "pf-sub-item" });
+            const rowKey = entry.rowId || `${index}`;
+
+            const moveBtns = [[-1, ICONS.up, "上移"], [1, ICONS.down, "下移"]].map(([offset, icon, label]) => {
+              const btn = el(doc, "button", {
+                type: "button",
+                class: "pf-icon-btn",
+                disabled: !entries[index + offset],
+                "aria-label": `${label}候选 ${index + 1}`,
+                title: label,
+                onClick: () => {
+                  const other = index + offset;
+                  if (!entries[other]) return;
+                  [entries[index], entries[other]] = [entries[other], entries[index]];
+                  v2EntryFocus = { row: rowKey, offset: entries[other + offset] ? offset : -offset };
+                  notifyUI();
+                },
+              }, [createSvg(doc, icon, 12)]);
+              if (v2EntryFocus?.row === rowKey && v2EntryFocus.offset === offset) {
+                v2EntryFocus = null;
+                queueMicrotask(() => { if (btn.isConnected) btn.focus(); });
+              }
+              return btn;
+            });
+
+            const head = el(doc, "div", { class: "pf-sub-item-head" }, [
+              el(doc, "div", { class: "pf-card-title-group" }, [
+                el(doc, "span", { class: "pf-rank", text: `#${index + 1}` }),
+                el(doc, "span", { class: "pf-hint", text: "无全局档位，思考档仅作用于此项" }),
+              ]),
+              el(doc, "div", { class: "pf-actions" }, [
+                ...moveBtns,
+                el(doc, "button", {
+                  type: "button",
+                  class: "pf-icon-btn is-danger",
+                  "aria-label": `移除候选 ${index + 1}`,
+                  title: "移除",
+                  onClick: () => {
+                    customEffortEntries.delete(entry);
+                    entries.splice(index, 1);
+                    notifyUI();
+                  },
+                }, [createSvg(doc, ICONS.trash, 12)]),
+              ]),
+            ]);
+            item.append(head);
+
+            if (state.models.length > 0) {
+              const opts = [el(doc, "option", { value: "", text: "选择模型" })];
+              const known = state.modelIndex.has(entry.key);
+              if (entry.key && !known) {
+                opts.push(el(doc, "option", { value: entry.key, text: `${entry.key}（目录未列出）` }));
+              }
+              for (const m of state.models) {
+                opts.push(el(doc, "option", { value: m.key, text: m.label }));
+              }
+              const sel = el(doc, "select", {
+                class: "pf-select",
+                "aria-label": `第 ${index + 1} 个子代理候选`,
+                onChange: e => {
+                  entry.key = e.target.value;
+                },
+              }, opts);
+              observers.add(() => paintOptions(doc, sel, state.models, entry.key, "选择模型"));
+              sel.value = entry.key;
+              item.append(sel);
+            } else {
+              item.append(el(doc, "input", {
+                type: "text",
+                class: "pf-input pf-mono",
+                value: entry.key,
+                placeholder: "模型标识（如 provider/model）",
+                "aria-label": `第 ${index + 1} 个子代理候选`,
+                onInput: e => {
+                  entry.key = e.target.value;
+                },
+              }));
+            }
+
+            item.append(el(doc, "input", {
+              type: "text",
+              class: "pf-input",
+              value: entry.desc,
+              placeholder: "用途说明（例如：代码审查 / 日常实现）",
+              "aria-label": `第 ${index + 1} 个候选用途说明`,
+              onInput: e => {
+                entry.desc = e.target.value;
+              },
+            }));
+
+            const effortMode = typeof entry.effort !== "string"
+              ? "inherit"
+              : (entry.effort === "" && !customEffortEntries.has(entry) ? "clear" : "custom");
+            const effortHint = el(doc, "span", { class: "pf-hint" });
+            const syncEffortHint = mode => {
+              if (mode === "inherit") effortHint.textContent = "沿用该模型当前档位。";
+              else if (mode === "clear") effortHint.textContent = "套用时清除该项思考档位。";
+              else effortHint.textContent = String(entry.effort ?? "").trim()
+                ? "套用时设为指定档位（仅作用于此项）。"
+                : "留空将清除该项思考档位。";
+            };
+            syncEffortHint(effortMode);
+
+            const effortInput = el(doc, "input", {
+              type: "text",
+              class: "pf-input pf-mono",
+              value: typeof entry.effort === "string" ? entry.effort : "",
+              placeholder: "如 low / medium / high / 自定义",
+              "aria-label": `第 ${index + 1} 个候选思考档位`,
+              onInput: e => {
+                entry.effort = e.target.value;
+                syncEffortHint("custom");
+              },
+            });
+
+            const effortModeSelect = el(doc, "select", {
+              class: "pf-select",
+              "aria-label": `第 ${index + 1} 个候选思考档位策略`,
+              onChange: e => {
+                const mode = e.target.value;
+                if (mode === "inherit") {
+                  customEffortEntries.delete(entry);
+                  delete entry.effort;
+                } else if (mode === "clear") {
+                  customEffortEntries.delete(entry);
+                  entry.effort = "";
+                } else {
+                  customEffortEntries.add(entry);
+                  if (typeof entry.effort !== "string") entry.effort = "";
+                  v2EntryFocus = { row: rowKey, effortInput: true };
+                }
+                notifyUI();
+              },
+            }, [
+              el(doc, "option", { value: "inherit", text: "沿用当前" }),
+              el(doc, "option", { value: "clear", text: "清除档位" }),
+              el(doc, "option", { value: "custom", text: "指定档位" }),
+            ]);
+            effortModeSelect.value = effortMode;
+
+            if (v2EntryFocus?.row === rowKey && v2EntryFocus.effortInput && effortMode === "custom") {
+              v2EntryFocus = null;
+              queueMicrotask(() => { if (effortInput.isConnected) effortInput.focus(); });
+            }
+
+            const effortRow = el(doc, "div", {
+              class: `pf-effort-row${effortMode === "custom" ? "" : " is-single"}`,
+            }, effortMode === "custom" ? [effortModeSelect, effortInput] : [effortModeSelect]);
+
+            item.append(el(doc, "div", { class: "pf-field" }, [
+              el(doc, "span", { class: "pf-label", text: "思考档位（单项）" }),
+              effortRow,
+              effortHint,
+            ]));
+
+            list.append(item);
+          });
+          poolCard.append(list);
+        }
+
+        // Global v2 fields: followMain, providers, rule (each supports omitted = preserve current)
+        const globals = el(doc, "div", { class: "pf-sub-section" });
+
+        const followHint = el(doc, "span", { class: "pf-hint" });
+        const syncFollowHint = () => {
+          if (typeof draft.agentPool.followMain !== "boolean") followHint.textContent = "不修改本机当前设置。";
+          else if (draft.agentPool.followMain) followHint.textContent = "套用时将开启跟随主模型。";
+          else followHint.textContent = "套用时将关闭跟随主模型。";
+        };
+        syncFollowHint();
+
+        const followSelect = el(doc, "select", {
+          class: "pf-select",
+          "aria-label": "跟随主模型",
+          onChange: e => {
+            if (e.target.value === "true") {
+              draft.agentPool.followMain = true;
+            } else if (e.target.value === "false") {
+              draft.agentPool.followMain = false;
+            } else {
+              delete draft.agentPool.followMain;
+            }
+            syncFollowHint();
+          },
+        }, [
+          el(doc, "option", { value: "", text: "保持当前（不修改）" }),
+          el(doc, "option", { value: "true", text: "开启" }),
+          el(doc, "option", { value: "false", text: "关闭" }),
+        ]);
+        followSelect.value = typeof draft.agentPool.followMain === "boolean"
+          ? String(draft.agentPool.followMain)
+          : "";
+
+        globals.append(el(doc, "div", { class: "pf-field" }, [
+          el(doc, "label", { class: "pf-label", text: "跟随主模型" }),
+          followSelect,
+          followHint,
+        ]));
+
+        const providersVal = draft.agentPool.providers;
+        const hasProviders = Array.isArray(providersVal);
+        const providersLabel = !hasProviders
+          ? "服务商列表（保持当前）"
+          : (providersVal.length === 0 ? "服务商列表（将清空）" : `服务商列表（共 ${providersVal.length} 项，有序）`);
+        const providerActions = [
+          el(doc, "button", {
+            type: "button",
+            class: "pf-btn is-xs",
+            onClick: () => {
+              if (!Array.isArray(draft.agentPool.providers)) draft.agentPool.providers = [];
+              draft.agentPool.providers.push("");
+              notifyUI();
+            },
+          }, [createSvg(doc, ICONS.plus, 12), doc.createTextNode("添加")]),
+        ];
+        if (!hasProviders || providersVal.length > 0) {
+          providerActions.push(el(doc, "button", {
+            type: "button",
+            class: "pf-btn is-xs is-ghost-danger",
+            text: hasProviders ? "清空" : "清空列表",
+            onClick: () => {
+              draft.agentPool.providers = [];
+              notifyUI();
+            },
+          }));
+        }
+        if (hasProviders) {
+          providerActions.push(el(doc, "button", {
+            type: "button",
+            class: "pf-btn is-xs is-ghost",
+            text: "保持当前",
+            onClick: () => {
+              delete draft.agentPool.providers;
+              notifyUI();
+            },
+          }));
+        }
+
+        const providersWrap = el(doc, "div", { class: "pf-field" }, [
+          el(doc, "div", { class: "pf-inline-head" }, [
+            el(doc, "span", { class: "pf-label", text: providersLabel }),
+            el(doc, "div", { class: "pf-actions" }, providerActions),
+          ]),
+        ]);
+        if (hasProviders && providersVal.length > 0) {
+          const providerList = el(doc, "div", { class: "pf-sub-list" });
+          providersVal.forEach((pid, idx) => {
+            const pInput = el(doc, "input", {
+              type: "text",
+              class: "pf-input pf-mono",
+              value: typeof pid === "string" ? pid : "",
+              placeholder: "服务商 ID",
+              "aria-label": `服务商第 ${idx + 1} 项`,
+              onInput: e => {
+                providersVal[idx] = e.target.value;
+              },
+            });
+            const pMoveBtns = [[-1, ICONS.up, "上移"], [1, ICONS.down, "下移"]].map(([offset, icon, label]) => {
+              const btn = el(doc, "button", {
+                type: "button",
+                class: "pf-icon-btn",
+                disabled: idx + offset < 0 || idx + offset >= providersVal.length,
+                "aria-label": `${label}服务商 ${idx + 1}`,
+                title: label,
+                onClick: () => {
+                  const other = idx + offset;
+                  if (other < 0 || other >= providersVal.length) return;
+                  [providersVal[idx], providersVal[other]] = [providersVal[other], providersVal[idx]];
+                  providerFocus = { idx: other, offset: other + offset >= 0 && other + offset < providersVal.length ? offset : -offset };
+                  notifyUI();
+                },
+              }, [createSvg(doc, icon, 12)]);
+              if (providerFocus?.idx === idx && providerFocus.offset === offset) {
+                providerFocus = null;
+                queueMicrotask(() => { if (btn.isConnected) btn.focus(); });
+              }
+              return btn;
+            });
+            providerList.append(el(doc, "div", { class: "pf-provider-row" }, [
+              el(doc, "span", { class: "pf-rank", text: `#${idx + 1}` }),
+              pInput,
+              ...pMoveBtns,
+              el(doc, "button", {
+                type: "button",
+                class: "pf-icon-btn is-danger",
+                "aria-label": `移除服务商 ${idx + 1}`,
+                title: "移除",
+                onClick: () => {
+                  providersVal.splice(idx, 1);
+                  notifyUI();
+                },
+              }, [createSvg(doc, ICONS.trash, 12)]),
+            ]));
+          });
+          providersWrap.append(providerList);
+        } else {
+          providersWrap.append(el(doc, "span", {
+            class: "pf-hint",
+            text: hasProviders
+              ? "套用时将清空本机服务商列表。"
+              : "不修改本机当前服务商列表。",
+          }));
+        }
+        globals.append(providersWrap);
+
+        const rulePill = el(doc, "span", { class: "pf-pill" });
+        const ruleHint = el(doc, "span", { class: "pf-hint" });
+        const ruleClearBtn = el(doc, "button", { type: "button", class: "pf-btn is-xs is-ghost-danger", text: "清空规则" });
+        const ruleKeepBtn = el(doc, "button", { type: "button", class: "pf-btn is-xs is-ghost", text: "保持当前" });
+        const ruleInput = el(doc, "textarea", {
+          class: "pf-textarea pf-mono",
+          rows: "2",
+          placeholder: "留空不改；输入即替换",
+          "aria-label": "子代理路由规则",
+          onInput: e => {
+            draft.agentPool.rule = e.target.value;
+            syncRuleState();
+          },
+        });
+        ruleInput.value = typeof draft.agentPool.rule === "string" ? draft.agentPool.rule : "";
+        function syncRuleState() {
+          const val = draft.agentPool.rule;
+          if (typeof val !== "string") {
+            rulePill.className = "pf-pill";
+            rulePill.textContent = "保持当前";
+            ruleHint.textContent = "不修改本机当前规则。";
+            ruleClearBtn.style.display = "";
+            ruleKeepBtn.style.display = "none";
+          } else if (val === "") {
+            rulePill.className = "pf-pill is-warn";
+            rulePill.textContent = "将清除";
+            ruleHint.textContent = "套用时将清空本机当前规则；点「保持当前」可不修改。";
+            ruleClearBtn.style.display = "none";
+            ruleKeepBtn.style.display = "";
+          } else {
+            rulePill.className = "pf-pill is-accent";
+            rulePill.textContent = "将覆盖";
+            ruleHint.textContent = "套用时将更新该规则。";
+            ruleClearBtn.style.display = "";
+            ruleKeepBtn.style.display = "";
+          }
+        }
+        ruleClearBtn.addEventListener("click", () => {
+          draft.agentPool.rule = "";
+          ruleInput.value = "";
+          syncRuleState();
+        });
+        ruleKeepBtn.addEventListener("click", () => {
+          delete draft.agentPool.rule;
+          ruleInput.value = "";
+          syncRuleState();
+        });
+        syncRuleState();
+
+        globals.append(el(doc, "div", { class: "pf-field" }, [
+          el(doc, "div", { class: "pf-inline-head" }, [
+            el(doc, "div", { class: "pf-card-title-group" }, [
+              el(doc, "span", { class: "pf-label", text: "路由规则" }),
+              rulePill,
+            ]),
+            el(doc, "div", { class: "pf-actions" }, [ruleClearBtn, ruleKeepBtn]),
+          ]),
+          ruleInput,
+          ruleHint,
+        ]));
+
+        poolCard.append(globals);
+      }
+    } else if (draft.applyAgentPool) {
+      const hasV1Entries = Array.isArray(draft.agentPool.entries);
+      const entries = hasV1Entries ? draft.agentPool.entries : [];
       const effectiveDefault = resolveEffectiveDefaultModel(entries, draft.agentPool.defaultModel);
 
       poolCard.append(
         el(doc, "div", { class: "pf-card-head" }, [
           el(doc, "span", {
             class: "pf-label",
-            text: entries.length === 0 ? "模型池为空（套用时将清空模型池）" : `优先级列表（共 ${entries.length} 个模型）`,
+            text: !hasV1Entries
+              ? "未包含候选列表，保持本机当前设置不变"
+              : (entries.length === 0 ? "候选列表为空，套用时将清空候选" : `候选列表（共 ${entries.length} 个模型）`),
           }),
           el(doc, "div", { class: "pf-actions" }, [
             el(doc, "button", {
               type: "button",
               class: "pf-btn is-xs",
               onClick: () => {
-                const used = new Set(entries.map(e => e.key.trim()).filter(Boolean));
+                const targetEntries = Array.isArray(draft.agentPool.entries)
+                  ? draft.agentPool.entries
+                  : (draft.agentPool.entries = []);
+                const used = new Set(targetEntries.map(e => e.key.trim()).filter(Boolean));
                 const nextOpt = state.models.find(m => !used.has(m.key));
-                entries.push({
+                targetEntries.push({
                   rowId: nextId("pool"),
                   key: nextOpt ? nextOpt.key : "",
                   desc: "",
@@ -575,7 +1066,7 @@ export function createPanel({ ctx, state, panelRenderers, alive, notifyUI, setNo
                 notifyUI();
               },
             }, [createSvg(doc, ICONS.plus, 12), doc.createTextNode("添加模型")]),
-            entries.length > 0
+            hasV1Entries && entries.length > 0
               ? el(doc, "button", {
                 type: "button",
                 class: "pf-btn is-xs is-ghost-danger",
@@ -709,6 +1200,9 @@ export function createPanel({ ctx, state, panelRenderers, alive, notifyUI, setNo
         });
         poolCard.append(list);
       }
+    }
+
+    if (draft.applyAgentPool) {
 
       const timeoutHintEl = el(doc, "span", { class: "pf-hint" });
       const updateTimeoutHint = () => {
@@ -929,7 +1423,7 @@ export function createPanel({ ctx, state, panelRenderers, alive, notifyUI, setNo
       el(doc, "button", {
         type: "button",
         class: "pf-btn is-primary",
-        text: state.editingId ? "保存修改" : "保存预设",
+        text: state.savingDraft === draft ? "保存中…" : state.editingId ? "保存修改" : "保存预设",
         "data-pf-save": "true",
         disabled: state.savingDraft === draft,
         onClick: () => void saveDraftProfile(),
@@ -988,7 +1482,10 @@ export function createPanel({ ctx, state, panelRenderers, alive, notifyUI, setNo
       if (reason === "notice") return;
       if (reason === "background" && state.view === "edit" && renderedView === "edit" && renderedDraft === state.draft) {
         const save = footer.querySelector("[data-pf-save]");
-        if (save) save.disabled = state.savingDraft === state.draft;
+        if (save) {
+          save.disabled = state.savingDraft === state.draft;
+          save.textContent = save.disabled ? "保存中…" : state.editingId ? "保存修改" : "保存预设";
+        }
         return;
       }
       clearRenderedControls();

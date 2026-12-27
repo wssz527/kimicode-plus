@@ -422,18 +422,23 @@ test("Guard times out one session RPC, continues healthy sessions, and releases 
   const scan = h.commands.get(guard.COMMAND_SCAN_NOW)!;
   const first = scan();
   await flush();
-  assert.equal(signal?.aborted, false);
+  const initialSignal = signal;
+  assert.equal(initialSignal?.aborted, false);
+  await tick(1400);
+  assert.equal(initialSignal?.aborted, true);
+  await tick(150);
+  assert.notEqual(signal, initialSignal);
   await tick(1400);
   const result = await first as { highCount: number };
   assert.equal(signal?.aborted, true);
   assert.equal(result.highCount, 1);
-  assert.match(textOf(h.panel), /读取慢.*读取超时/);
+  assert.match(textOf(h.panel), /对话内容暂时未获取/);
   assert.match(textOf(h.panel), /已检查后续会话/);
   const reads = h.counts.gets;
   slow = false;
   await scan();
   assert.equal(h.counts.gets, reads, "recurring scans reuse settings");
-  assert.doesNotMatch(textOf(h.panel), /部分检查受限/);
+  assert.doesNotMatch(textOf(h.panel), /部分检查受限|暂时未获取|本次检查未完成/);
 });
 
 function cacheTurn(turnId: string, index: number, hits: number, total = 16_000) {

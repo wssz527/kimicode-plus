@@ -2,6 +2,8 @@ import { sanitizeHex } from "../../model/contrast.js";
 import { el } from "../../utils/dom.js";
 import { makeCheckRow, makeFieldRow, makeRange, makeSelect } from "../controls.js";
 
+const READING_FONT_VALUES = new Set(["skin", "default", "serif", "humanist", "mono"]);
+
 export function createLayoutView({ doc, runtime, onBack }) {
   const head = el(doc, "div", { class: "ekds-subhead" },
     el(doc, "button", { type: "button", class: "ekds-btn ekds-btn-ghost", text: "← 返回画廊", onClick: onBack }),
@@ -13,6 +15,31 @@ export function createLayoutView({ doc, runtime, onBack }) {
   const tidyCheck = el(doc, "input", { type: "checkbox", onChange: () => void runtime.updateTweaksConfig({ sidebarTidy: tidyCheck.checked }) });
   const densitySel = makeSelect(doc, [["default", "默认间距"], ["airy", "舒展（留白更多）"], ["compact", "紧凑（一屏看更多）"]], (v) => void runtime.updateTweaksConfig({ density: v }));
   const bodyScaleSel = makeSelect(doc, [["90", "较小 · 90%"], ["100", "默认 · 100%"], ["110", "舒适 · 110%"], ["120", "大字 · 120%"]], (v) => void runtime.updateTweaksConfig({ bodyFontScale: Number(v) }));
+  let readingFontSeq = 0;
+  const readingFontError = el(doc, "p", { class: "ekds-muted", hidden: true });
+  readingFontError.setAttribute("role", "alert");
+  const readingFontSel = makeSelect(doc, [
+    ["skin", "跟随当前皮肤"],
+    ["default", "系统默认"],
+    ["serif", "衬线体"],
+    ["humanist", "人文无衬线"],
+    ["mono", "等宽体"],
+  ], async (v) => {
+    const seq = ++readingFontSeq;
+    readingFontError.hidden = true;
+    readingFontError.textContent = "";
+    try {
+      const res = await runtime.updatePreferences({ readingFont: v });
+      if (seq !== readingFontSeq || !res || res.ok !== false) return;
+      readingFontError.textContent = res.error ? `正文阅读字体未保存：${res.error}` : "正文阅读字体未保存，仅当前会话生效。";
+      readingFontError.hidden = false;
+    } catch (err) {
+      if (seq !== readingFontSeq) return;
+      readingFontError.textContent = `正文阅读字体保存失败：${err?.message || err}`;
+      readingFontError.hidden = false;
+    }
+  });
+  readingFontSel.setAttribute("data-ekdp-layout-reading-font", "1");
   const codeScaleRange = makeRange(doc, { label: "代码块字号比例", min: 85, max: 120, step: 5, onInput: (v) => void runtime.updateTweaksConfig({ subtleCodeFontScale: v }) });
   const cornerSel = makeSelect(doc, [["default", "默认圆角"], ["soft", "柔和圆角 · 18px"], ["square", "利落直角 · 4px"]], (v) => void runtime.updateTweaksConfig({ cornerStyle: v }));
   const accentPresetSel = makeSelect(doc, [
@@ -66,6 +93,9 @@ export function createLayoutView({ doc, runtime, onBack }) {
       widthRange.el,
       makeFieldRow(doc, "对话间距", densitySel),
       makeFieldRow(doc, "正文字号", bodyScaleSel),
+      makeFieldRow(doc, "正文阅读字体", readingFontSel),
+      el(doc, "p", { class: "ekds-muted", text: "仅作用于非官方皮肤正文，不影响 UI 与代码字体。" }),
+      readingFontError,
       codeScaleRange.el,
       makeFieldRow(doc, "输入框与代码块圆角", cornerSel),
       makeCheckRow(doc, tidyCheck, "精简左侧栏顶部（自动避让其他控件）"),
@@ -104,6 +134,7 @@ export function createLayoutView({ doc, runtime, onBack }) {
       if (doc.activeElement !== customHexText) customHexText.value = c.customAccentHex || "";
     }
     if (p) {
+      readingFontSel.value = READING_FONT_VALUES.has(p.readingFont) ? p.readingFont : "skin";
       composerFxSel.value = p.composerEffect || "none";
       accentModeSel.value = p.accentOverrideMode;
       quickModeSel.value = p.quickSwitcherMode;

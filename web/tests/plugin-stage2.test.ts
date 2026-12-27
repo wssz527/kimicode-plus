@@ -5656,6 +5656,19 @@ test("plugin renderer applies theme before styling, updates existing subscribers
 });
 
 
+test("shared controls keep the same theme and switch geometry in the host and fallback", () => {
+  const host = readFileSync("src/plugin-runtime/ui/kit.css", "utf8");
+  const shared = readFileSync("src/plugin-runtime/ui/surface-css.ts", "utf8").split("`")[1]!.trim();
+  assert.ok(host.includes(shared));
+  for (const selector of [".ekdp-kit-switch", 'input.ekdp-p-switch[type="checkbox"]']) {
+    const rule = shared.split(`${selector} {`)[1]?.split("}")[0] ?? "";
+    assert.match(rule, /width:\s*32px;\s*height:\s*18px;/);
+  }
+  assert.match(shared, /input\.ekdp-p-switch:checked::after\s*\{\s*transform:translateX\(14px\)/);
+  assert.match(shared, /input\.ekdp-p-switch:focus-visible/);
+  assert.doesNotMatch(shared, /(?:^|\n)input\[type="checkbox"\]/);
+});
+
 test("both shared surface styles keep button labels and tab rows on one line", () => {
   const sheetPaths = ["src/plugin-runtime/ui/kit.css", "src/plugin-runtime/ui/surface-css.ts"];
   for (const path of sheetPaths) {

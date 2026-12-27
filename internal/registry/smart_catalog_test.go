@@ -2,9 +2,11 @@ package registry
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -176,7 +178,7 @@ func TestFourTierSmartCatalogMatchingAndCandidates(t *testing.T) {
 	if l3.DisplayName != "Claude Sonnet 4.5" || l3.Suggestion.MaxContextSize != 200000 || l3.Suggestion.MaxOutputSize != 64000 {
 		t.Fatalf("L3 claude metadata wrong: %+v", l3)
 	}
-	if l3.Suggestion.Thinking != "toggle" || l3.Suggestion.AdaptiveThinking == nil || !*l3.Suggestion.AdaptiveThinking || len(l3.Suggestion.SupportEfforts) == 0 {
+	if l3.Suggestion.Thinking != "toggle" || len(l3.Suggestion.SupportEfforts) == 0 {
 		t.Fatalf("L3 claude thinking enrichment missing: %+v", l3.Suggestion)
 	}
 
@@ -212,6 +214,19 @@ func TestFourTierSmartCatalogMatchingAndCandidates(t *testing.T) {
 	cands := s.ResolveModelCandidates(ctx, "", "", "", "claude-sonnet", 3)
 	if len(cands) == 0 || cands[0].DisplayName != "Claude Sonnet 4.5" {
 		t.Fatalf("fuzzy candidates failed: %+v", cands)
+	}
+}
+
+func TestThinkingRecommendationsDoNotChooseAProtocol(t *testing.T) {
+	for _, id := range []string{"claude-opus-4-5", "claude-sonnet-4-5", "claude-opus-4-6", "claude-sonnet-4-6"} {
+		match := MatchModelHeuristic(id)
+		if match == nil || match.Suggestion.Thinking != "toggle" || !slices.Contains(match.Suggestion.SupportEfforts, "high") {
+			t.Fatalf("missing ordinary thinking settings for %s: %+v", id, match)
+		}
+		data, err := json.Marshal(match.Suggestion)
+		if err != nil || strings.Contains(string(data), `"adaptive_thinking"`) {
+			t.Errorf("unexpected suggestion for %s: %s (%v)", id, data, err)
+		}
 	}
 }
 

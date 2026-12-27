@@ -1,6 +1,16 @@
 import { formatClock, formatDuration } from "../model/format.js";
 import { isNativeHudSurface } from "../services/hud-bridge.js";
-import { reconcileCardRows } from "./cards.js";
+import { parseTimestampMs } from "../model/format.js";
+import {
+  reconcileCardRows,
+  getSessionHoldState,
+  holdConfirmKey,
+  formatHoldUntil,
+  shortSessionId,
+  renderHoldConfirmBox,
+  HOLD_SCOPE_ON,
+  HOLD_SCOPE_OFF,
+} from "./cards.js";
 import { reconcileViewChildren } from "../state/store.js";
 import { cockpitEmptyTitle, COCKPIT_INTRO } from "./onboarding.js";
 import { canDismissIssue } from "../state/ignored-issues.js";
@@ -8,7 +18,7 @@ import { el, svgIcon, applyThemeToElement, ACTIVITY_ICON_PATH, REFRESH_ICON_PATH
 
 export function createCockpitPanel({ ctx, state, isDisposed, getTheme, styleRegistry, surfaceListeners, renderedRoots, watchSurface, hudControllers, surfaceRegistry,
   renderNativeHudBody, hasNativeHudApi, toggleHud, dismissHudHints, dismissAllIssues, openMainArea, refreshAll, closeMainArea, notifyRender, jumpToSession,
-  renderApprovalCard, renderStalledCard, renderRunningCard }) {
+  renderApprovalCard, renderStalledCard, renderRunningCard, setSessionHold, dismissAwaySummary }) {
   function renderCockpitSurface(element, { compact, isMainArea }) {
     const doc = element.ownerDocument || document;
     const removeStyle = styleRegistry.acquire(doc, element);
@@ -25,6 +35,10 @@ export function createCockpitPanel({ ctx, state, isDisposed, getTheme, styleRegi
     const inner = el(doc, "div", { class: "ekdp-ck-inner" });
     const bodyEl = el(doc, "div", { class: "ekdp-ck-body" });
     const sections = new Map();
+    const holdRowVersions = new WeakMap();
+    const awayRowVersions = new WeakMap();
+    let awayParts = null;
+    let holdsParts = null;
     function cardSection(group, label, heading, items, render) {
       let parts = sections.get(group);
       if (!parts) {
@@ -33,7 +47,7 @@ export function createCockpitPanel({ ctx, state, isDisposed, getTheme, styleRegi
         sections.set(group, parts = { section, list });
       }
       parts.section.setAttribute("aria-label", label);
-      reconcileCardRows(parts.list, [], items.map(item => [item, render]), state, isMainArea);
+      reconcileCardRows(parts.list, [], items.map(item => [item, render]), state, isMainArea, ctx);
       reconcileViewChildren(parts.section, [heading, parts.list]);
       return parts.section;
     }
@@ -207,10 +221,95 @@ export function createCockpitPanel({ ctx, state, isDisposed, getTheme, styleRegi
           }),
         ]));
       }
+      const scheduleFailures = state.error || state.disconnected ? null : state.scheduleFailures;
+      const scheduleFailed = typeof scheduleFailures?.failed === "number"
+        && Number.isInteger(scheduleFailures.failed) && scheduleFailures.failed > 0
+        ? scheduleFailures.failed : 0;
+      const scheduleSkipped = typeof scheduleFailures?.skipped === "number"
+        && Number.isInteger(scheduleFailures.skipped) && scheduleFailures.skipped > 0
+        ? scheduleFailures.skipped : 0;
+      if (scheduleFailed > 0 || scheduleSkipped > 0) {
+        const parts = [];
+        if (scheduleFailed > 0) parts.push(`失败 ${scheduleFailed} 条`);
+        if (scheduleSkipped > 0) parts.push(`跳过 ${scheduleSkipped} 条`);
+        bannerNodes.push(el(doc, "div", {
+          class: `ekdp-ck-banner ekdp-ck-schedule-banner ${scheduleFailed > 0 ? "is-danger" : "is-warning"}`,
+          role: "status",
+          "data-view-key": "banner:schedule-failures",
+        }, [
+          el(doc, "span", { class: "ekdp-ck-banner-text" }, [
+            el(doc, "span", { class: "ekdp-ck-schedule-counts", text: `定时任务未读：${parts.join("，")}` }),
+            "（无关联会话），请前往定时任务的运行记录查看。",
+          ]),
+        ]));
+      }
 
       const banners = el(doc, "div", { class: "ekdp-ck-banners" }, bannerNodes);
 
       const bodyChildren = [];
+      const away = state.awaySummary;
+      const awayItems = Array.isArray(away?.items) ? away.items : [];
+      const awayTotal = Number.isFinite(away?.total) ? away.total : awayItems.length;
+      if (away && (awayTotal > 0 || awayItems.length > 0)) {
+        if (!awayParts) {
+          awayParts = {
+            section: el(doc, "section", { class: "ekdp-ck-away", "aria-label": "离开期间摘要", "data-view-key": "section:away" }),
+            list: el(doc, "div", { class: "ekdp-ck-away-list" }),
+          };
+        }
+        const kindMeta = {
+          approval: { label: "待确认", tone: "is-warning" },
+          error: { label: "异常", tone: "is-danger" },
+          suspected: { label: "疑似无进展", tone: "is-warning" },
+        };
+        const existingAway = new Map([...awayParts.list.children].map(node => [node.getAttribute("data-view-key"), node]));
+        const nextAwayVersions = [];
+        const awayNodes = awayItems.map((item, idx) => {
+          const rowKey = "away:" + (item?.key || `${item?.kind || "item"}:${item?.sessionId || idx}`);
+          const sessionId = typeof item?.sessionId === "string" ? item.sessionId : "";
+          const rawTitle = typeof item?.title === "string" ? item.title.trim() : "";
+          const displayTitle = rawTitle || shortSessionId(sessionId);
+          const meta = kindMeta[item?.kind] || { label: "变动", tone: "" };
+          const disabled = !sessionId || state.busyActions.has(`open:${sessionId}`);
+          const sig = JSON.stringify([rowKey, sessionId, displayTitle, meta.label, meta.tone, disabled]);
+          nextAwayVersions.push(sig);
+          const prev = existingAway.get(rowKey);
+          if (prev && awayRowVersions.get(prev) === sig) return prev;
+          return el(doc, "button", {
+            type: "button",
+            class: "ekdp-ck-away-row",
+            disabled,
+            title: sessionId ? `打开会话：${rawTitle || sessionId}` : displayTitle,
+            "data-view-key": rowKey,
+            onClick: () => {
+              if (sessionId) void jumpToSession(sessionId, { closeMain: isMainArea });
+            },
+          }, [
+            el(doc, "span", { class: `ekdp-ck-badge ${meta.tone}`.trim(), text: meta.label }),
+            el(doc, "span", { class: `ekdp-ck-away-row-title${rawTitle ? "" : " is-mono"}`, text: displayTitle }),
+          ]);
+        });
+        reconcileViewChildren(awayParts.list, awayNodes);
+        nextAwayVersions.forEach((sig, i) => awayRowVersions.set(awayParts.list.children[i], sig));
+        const awayHead = el(doc, "div", { class: "ekdp-ck-away-head" }, [
+          el(doc, "span", { class: "ekdp-ck-away-title", text: `离开期间有 ${awayTotal} 项变动` }),
+          el(doc, "button", {
+            type: "button",
+            class: "ekdp-ck-icon-btn",
+            "aria-label": "关闭离开期间摘要",
+            title: "关闭摘要",
+            onClick: () => dismissAwaySummary?.(),
+          }, [svgIcon(doc, CLOSE_ICON_PATH, 12)]),
+        ]);
+        const extraCount = Math.max(0, awayTotal - awayItems.length);
+        reconcileViewChildren(awayParts.section, [
+          awayHead,
+          awayItems.length > 0 ? awayParts.list : null,
+          extraCount > 0 ? el(doc, "p", { class: "ekdp-ck-away-note", text: `其余 ${extraCount} 项请在下方分组查看` }) : null,
+        ].filter(Boolean));
+        bodyChildren.push(awayParts.section);
+      }
+
       if (state.loading && !state.lastUpdatedMs && !state.guardAlerts.length && !state.relayRun) {
         bodyChildren.push(el(doc, "div", { class: "ekdp-ck-state" }, [
           el(doc, "p", { class: "ekdp-ck-state-title", text: "正在读取所有对话状态…" }),
@@ -406,6 +505,132 @@ export function createCockpitPanel({ ctx, state, isDisposed, getTheme, styleRegi
             state.showRecentInActive ? renderRecentList(state.recentIdle.slice(0, 5)) : null,
           ]));
         }
+      }
+
+      const holdsSnapshot = state.sessionHolds;
+      const validHolds = Boolean(
+        holdsSnapshot && typeof holdsSnapshot === "object"
+        && typeof holdsSnapshot.revision === "string"
+        && Array.isArray(holdsSnapshot.items),
+      );
+      const heldItems = [];
+      if (validHolds) {
+        const seenIds = new Set();
+        for (const entry of holdsSnapshot.items) {
+          if (!entry || typeof entry.id !== "string" || !entry.id || seenIds.has(entry.id)) continue;
+          seenIds.add(entry.id);
+          heldItems.push({ id: entry.id, until: typeof entry.until === "string" ? entry.until : "" });
+        }
+      }
+      if (heldItems.length > 0) {
+        const titleById = new Map();
+        const collectTitle = (id, title) => {
+          if (!id || titleById.has(id)) return;
+          const trimmed = typeof title === "string" ? title.trim() : "";
+          if (trimmed) titleById.set(id, trimmed);
+        };
+        for (const list of [state.approvals, state.stalledOrError, state.suspected, state.running, state.recentIdle]) {
+          if (!Array.isArray(list)) continue;
+          for (const item of list) {
+            if (!item || item.source === "relay") continue;
+            collectTitle(item.sessionId, item.sessionTitle);
+          }
+        }
+        if (Array.isArray(away?.items)) {
+          for (const item of away.items) collectTitle(item?.sessionId, item?.title);
+        }
+        if (!holdsParts) {
+          holdsParts = {
+            section: el(doc, "section", { class: "ekdp-ck-section ekdp-ck-holds", "aria-label": "已接管会话", "data-view-key": "section:holds" }),
+            list: el(doc, "div", { class: "ekdp-ck-hold-list" }),
+          };
+        }
+        const existingHolds = new Map([...holdsParts.list.children].map(node => [node.getAttribute("data-view-key"), node]));
+        const nextHoldVersions = [];
+        const holdNodes = heldItems.map(entry => {
+          const rowKey = "hold-row:" + entry.id;
+          const realTitle = titleById.get(entry.id) || "";
+          const displayLabel = realTitle || shortSessionId(entry.id);
+          const holdState = getSessionHoldState(state, entry.id);
+          const busyKey = holdState.busyKey;
+          const isBusy = state.busyActions.has(busyKey);
+          const isReadback = state.readback.has(busyKey);
+          const armedRevision = holdState.revision;
+          const confirmKey = holdState.available ? holdConfirmKey(entry.id, false, armedRevision) : "";
+          const isArmed = Boolean(confirmKey && state.confirmKey === confirmKey && !isBusy);
+          const openDisabled = state.busyActions.has(`open:${entry.id}`);
+          const untilText = formatHoldUntil(entry.until);
+          const untilMs = parseTimestampMs(entry.until);
+          const expired = untilMs > 0 && untilMs <= Date.now();
+          const sig = JSON.stringify([entry.id, entry.until, realTitle, holdState.available, armedRevision, isArmed, isBusy, isReadback, openDisabled]);
+          nextHoldVersions.push(sig);
+          const prev = existingHolds.get(rowKey);
+          if (prev && holdRowVersions.get(prev) === sig) return prev;
+          return el(doc, "div", { class: "ekdp-ck-hold-item", "data-view-key": rowKey }, [
+            el(doc, "div", { class: "ekdp-ck-hold-row" }, [
+              el(doc, "div", { class: "ekdp-ck-hold-ident" }, [
+                el(doc, "button", {
+                  type: "button",
+                  class: `ekdp-ck-hold-session${realTitle ? "" : " is-mono"}`,
+                  disabled: openDisabled,
+                  title: realTitle ? `${realTitle}（${entry.id}）` : entry.id,
+                  text: displayLabel,
+                  onClick: () => void jumpToSession(entry.id, { closeMain: isMainArea }),
+                }),
+                el(doc, "span", {
+                  class: "ekdp-ck-hold-meta",
+                  title: entry.until || "",
+                  text: untilText ? (expired ? `已到 ${untilText}` : `暂停至 ${untilText}`) : "已暂停自动化",
+                }),
+              ]),
+              el(doc, "button", {
+                type: "button",
+                class: `ekdp-ck-btn is-xs${isArmed ? " is-active" : ""}`,
+                disabled: !holdState.available || isBusy,
+                "aria-expanded": isArmed ? "true" : "false",
+                title: HOLD_SCOPE_OFF,
+                text: isReadback ? "更新中…" : isBusy ? "恢复中…" : untilText && !expired ? "提前恢复" : "恢复自动",
+                onClick: () => {
+                  const latest = getSessionHoldState(state, entry.id);
+                  if (!latest.available || !latest.held || state.busyActions.has(busyKey) || state.readback.has(busyKey)) return;
+                  const nextKey = holdConfirmKey(entry.id, false, latest.revision);
+                  state.confirmKey = state.confirmKey === nextKey ? "" : nextKey;
+                  notifyRender();
+                },
+              }),
+            ]),
+            isArmed ? renderHoldConfirmBox(doc, {
+              targetHeld: false,
+              onConfirm: () => {
+                const latest = getSessionHoldState(state, entry.id);
+                if (!latest.available || latest.revision !== armedRevision || !latest.held) {
+                  state.confirmKey = "";
+                  notifyRender();
+                  return;
+                }
+                if (state.confirmKey !== confirmKey || state.busyActions.has(busyKey) || state.readback.has(busyKey)) return;
+                void setSessionHold?.(entry.id, false);
+              },
+              onCancel: () => {
+                state.confirmKey = "";
+                notifyRender();
+              },
+            }) : null,
+          ]);
+        });
+        reconcileViewChildren(holdsParts.list, holdNodes);
+        nextHoldVersions.forEach((sig, i) => holdRowVersions.set(holdsParts.list.children[i], sig));
+        reconcileViewChildren(holdsParts.section, [
+          el(doc, "div", { class: "ekdp-ck-section-head" }, [
+            el(doc, "h3", { class: "ekdp-ck-section-title", title: HOLD_SCOPE_ON }, [
+              el(doc, "span", { class: "ekdp-ck-dot is-warning", "aria-hidden": "true" }),
+              "已接管会话",
+              el(doc, "span", { class: "ekdp-ck-section-count", text: String(heldItems.length) }),
+            ]),
+          ]),
+          holdsParts.list,
+        ]);
+        bodyChildren.push(holdsParts.section);
       }
 
       const footer = el(doc, "footer", { class: "ekdp-ck-foot" }, [

@@ -215,6 +215,7 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
     panelContract,
     acquireSidebarCollapse,
     closeSessions,
+    mountSessions: slotEngine.mountSessions,
     openSettings,
     syncNativeEntries,
     removeEntry,

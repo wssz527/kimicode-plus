@@ -701,3 +701,36 @@ for (const transport of ["electron", "windows-cdp-loopback"]) {
     } finally { runtime.dispose(); }
   });
 }
+
+test("openBeside verifies source, target, permission and lifetime without normal navigation", async () => {
+  let source = "A";
+  let reply!: (data: unknown) => void;
+  const opened: string[][] = [];
+  const runtime = createPluginRuntime({
+    slots: {}, activeSession: () => source,
+    request: async path => {
+      assert.equal(path, "/plugin-runtime/sessions.open");
+      return new Promise(resolve => { reply = resolve; });
+    },
+    openSession: async () => { assert.fail("unwanted navigation"); },
+    openSessionBeside: async (id, from) => { opened.push([from, id]); },
+  });
+  let beside!: (id: string) => Promise<void>;
+  try {
+    await runtime.activate({ activate(ctx) { assert.equal(ctx.sessions?.openBeside, undefined); } },
+      { id: "test.denied", version: "2.0.0", token: "test", granted: ["sessions:history"] });
+    await runtime.activate({ activate(ctx) { beside = ctx.sessions!.openBeside!; } },
+      { id: "test.opener", version: "2.0.0", token: "test", granted: ["sessions:read"] });
+    await assert.rejects(beside("A"));
+    for (const step of ["drift", "mismatch", "ok", "disable"]) {
+      source = "A";
+      const run = beside("B");
+      if (step === "drift") source = "C";
+      if (step === "disable") runtime.deactivate("test.opener");
+      reply({ value: { id: step === "mismatch" ? "D" : "B" } });
+      if (step === "ok") await run;
+      else await assert.rejects(run);
+    }
+    assert.deepEqual(opened, [["A", "B"]]);
+  } finally { runtime.dispose(); }
+});

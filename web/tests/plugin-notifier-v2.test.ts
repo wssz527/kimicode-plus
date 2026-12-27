@@ -105,7 +105,7 @@ test("vault status preserves the focused credential editor, clears missing flags
   assert.equal(doc.activeElement, field);
   assert.equal(field.selectionStart, 3);
   assert.equal(field.value, "editing-token");
-  assert.match(text(doc.body.querySelector(".is-editor")!), /已加密保存 · api.telegram.org/);
+  assert.match(text(doc.body.querySelector(".is-editor")!), /已保存密钥 · api.telegram.org/);
   assert.deepEqual(doc.body.querySelectorAll(".nt-url-preview").map(node => node.textContent), ["api.telegram.org · Chat …3456", "凭据未保存"]);
   assert.ok(doc.body.querySelectorAll(".nt-chip").filter(node => node.textContent === "HMAC 加签").every(node => node.hidden));
   status = { unlocked: false, channels: {} };
@@ -136,6 +136,9 @@ test("dispatch distinguishes approval IDs and coalesces failure events with the 
   const instance = await notifier.activate(h.ctx);
   t.after(instance.dispose);
   const emit = h.subscriptions.get("activity")!;
+  for (const kind of ["question", "unsupported"]) {
+    emit({ type: "interaction.pending", session_id: "session", payload: { kind, interactionId: kind } });
+  }
   for (const id of ["a", "b", "a"]) emit({ type: "interaction.pending", session_id: "session", payload: { interactionId: id } });
   emit({ type: "turns.failed", session_id: "session", payload: { turnId: "failed", requestId: "request", code: 500, at: now - 1000 } });
   emit({ type: "turn.ended", session_id: "session", turn_id: "failed", payload: { state: "failed", at: now } });

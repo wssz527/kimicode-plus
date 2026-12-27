@@ -449,28 +449,15 @@ test("PluginSettings declares zero React hooks after conditional detail early re
   );
 });
 
-test("PluginSettings caches extBridge state to prevent spotlight flash and handles tab reselect", async () => {
+test("PluginSettings waits for this instance before showing the browser spotlight and handles tab reselect", async () => {
   const {
     isBrowserExtSpotlightDismissed,
     markBrowserExtSpotlightDismissed,
-    pluginSettingsCache,
-    resetPluginSettingsCache,
   } = await import("../src/lib/pluginCatalog.js");
-  assert.equal(pluginSettingsCache.extBridge, null);
-  pluginSettingsCache.extBridge = makeState() as any;
-  assert.ok(pluginSettingsCache.extBridge?.enabled);
-  resetPluginSettingsCache();
-  assert.equal(pluginSettingsCache.extBridge, null);
-
   const source = readFileSync("src/components/PluginSettings.tsx", "utf8");
-  assert.ok(
-    source.includes("useState<ExtBridgeState | null>(pluginSettingsCache.extBridge)"),
-    "PluginSettings must seed extBridgeState from pluginSettingsCache",
-  );
-  assert.ok(
-    source.includes("const extBridgeStatusKnown = !browserExtRecord || !browserExtRecord.enabled || extBridgeState !== null;"),
-    "PluginSettings must suppress browser-ext spotlight until bridge status is known",
-  );
+  assert.doesNotMatch(source, /pluginSettingsCache\.extBridge/);
+  assert.match(source, /extBridgeSettled && extBridgeState !== null/);
+  assert.match(source, /if \(current\?\.enabled !== true\) return/);
   assert.ok(
     source.includes('window.addEventListener("ekd:plugins-tab-reselect"'),
     "PluginSettings must return to list when the active KimiCode+ tab is clicked again",

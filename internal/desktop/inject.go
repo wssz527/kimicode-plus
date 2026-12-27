@@ -195,6 +195,12 @@ func resolveHost(ctx context.Context, options AttachOptions) (ProcessInfo, error
 }
 
 func AttachNative(ctx context.Context, options AttachOptions) (*AttachResult, error) {
+	if options.CoreVersion == "" {
+		options.CoreVersion, _ = probeCoreVersion(ctx, options.CoreURL, options.PairingToken)
+	}
+	if err := checkHostUIAttachVersion(options.CoreVersion); err != nil {
+		return nil, markAttachStateRecorded(err)
+	}
 	return attachNativePlatform(ctx, options)
 }
 

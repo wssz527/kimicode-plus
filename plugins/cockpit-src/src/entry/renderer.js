@@ -15,6 +15,9 @@ import { errorText, formatDuration, truncateText, firstNonEmptyString } from "..
 import { approvalListIdentity, approvalTurnMatches, normalizeSessionItem, viewHasActiveApprovals, stripApprovalsFromView, classifyCockpitSessions, assembleCockpitClassification } from "../model/session-classifier.js";
 import { HUD_COMPACT_EXPANDED_MIN_HEIGHT, HUD_EXPANDED_WIDTH, HUD_COLLAPSED_WIDTH, HUD_COLLAPSED_SUSPECTED_WIDTH, HUD_COLLAPSED_DISCONNECTED_WIDTH, HUD_RESIZE_EPSILON_PX, HUD_RESIZE_DEBOUNCE_MS, hasHostFeature, resolveCollapsedLayoutMode, measureHudTargetHeight, isNativeHudSurface } from "../services/hud-bridge.js";
 import { createSessionRefresh } from "../services/sessions.js";
+import { createAwaySummary } from "../model/away-summary.js";
+import { parallelEdits } from "../model/parallel-edits.js";
+import { verificationForView } from "../model/verification.js";
 import { safeSubscribe, turnIdOf, activityTime, applyTurnBoundary, rememberEndedInteraction } from "../services/activity.js";
 import { applyThemeToElement, createStyleRegistry, ACTIVITY_ICON_PATH } from "../ui/dom.js";
 
@@ -69,6 +72,9 @@ export async function activate(ctx) {
     "subagent.started", "subagent.completed", "subagent.failed", "turn.updated", "turn.step.completed",
   ]);
   const visibleRoots = new Set();
+  const focusTarget = typeof window !== "undefined" && typeof window.addEventListener === "function"
+    ? window
+    : (typeof globalThis.addEventListener === "function" ? globalThis : null);
   let mainHandle = null;
   let mainHostEl = null;
   let panelHandle = null;
@@ -109,6 +115,20 @@ export async function activate(ctx) {
 
   const hudControllers = new WeakMap();
   const observedHeights = new WeakMap();
+  const verificationCache = new WeakMap();
+  let editOverlaps = new Map();
+  const awaySummary = createAwaySummary();
+  let hasTrustedSnapshot = false;
+  let awayActive = false;
+  let pendingAwayReturn = false;
+  let refreshSeq = 0;
+  let activeRefreshSeq = 0;
+  let activeRefreshForced = false;
+  let awayReturnMinSeq = 0;
+  let holdsSeq = 0;
+  let holdsAppliedSeq = 0;
+  let holdsRefreshInFlight = null;
+  let holdsRefreshQueued = null;
   const confirmedHeightCache = new Map();
   const guardBindings = new Map();
   let guardGlobalGen = 0;
@@ -158,6 +178,9 @@ export async function activate(ctx) {
     relayRun: null,
     relaySnapshotUpdatedAt: 0,
     readback: new Set(),
+    awaySummary: null,
+    sessionHolds: null,
+    scheduleFailures: null,
   };
 
   function trackCleanup(item) {
@@ -1105,6 +1128,16 @@ export async function activate(ctx) {
       if (!activeApprovalKeys.has(key) && !liveIds.has(key)) state.cardErrors.delete(key);
     }
 
+    const edits = [];
+    if (!state.disconnected && !state.error && !isCurrentWindowHud()) {
+      for (const [sessionId, view] of viewsById) {
+        const cached = viewCache.get(sessionId);
+        if (!liveIds.has(sessionId) || !cached?.displayCurrent || cached.error) continue;
+        const cwd = view.session?.cwd;
+        if (cwd && (!cached.listCwd || cached.listCwd === cwd)) edits.push({ sessionId, cwd, view });
+      }
+    }
+    editOverlaps = parallelEdits(edits);
     state.approvals = assembled.approvals.map(decorateSessionBadges);
     state.stalledOrError = assembled.stalledOrError.map(decorateSessionBadges);
     state.suspected = assembled.suspected.map(decorateSessionBadges);
@@ -1160,12 +1193,228 @@ export async function activate(ctx) {
     return true;
   }
 
+  function verificationForSession(sessionId) {
+    const entry = viewCache.get(sessionId);
+    if (!entry?.view || typeof entry.view !== "object" || !entry.displayCurrent || entry.error) return null;
+    if (verificationCache.has(entry.view)) return verificationCache.get(entry.view);
+    const badge = verificationForView(entry.view) || null;
+    verificationCache.set(entry.view, badge);
+    return badge;
+  }
+
   function decorateSessionBadges(item) {
     if (!item || !item.sessionId) return item;
     const keepaliveTag = keepaliveById.get(item.sessionId) || "";
     const recoveryTag = recoveryById.get(item.sessionId) || "";
-    if (!keepaliveTag && !recoveryTag) return item;
-    return { ...item, keepaliveTag, recoveryTag };
+    const verification = verificationForSession(item.sessionId);
+    const overlap = item.source === "relay" ? 0 : editOverlaps.get(item.sessionId);
+    if (!keepaliveTag && !recoveryTag && !verification && !overlap) return item;
+    return { ...item, keepaliveTag, recoveryTag, verification, overlap };
+  }
+
+  function normalizeHoldsSnapshot(raw) {
+    if (!raw || typeof raw !== "object" || typeof raw.revision !== "string" || !raw.revision.trim() || !Array.isArray(raw.items) || raw.items.length > 64) {
+      return null;
+    }
+    const items = [];
+    for (const item of raw.items) {
+      if (!item || typeof item !== "object") return null;
+      const id = firstNonEmptyString(item.id);
+      const until = firstNonEmptyString(item.until);
+      if (!id || !Number.isFinite(Date.parse(until)) || items.some(entry => entry.id === id)) return null;
+      if (Date.parse(until) <= Date.now()) continue;
+      items.push({ id, until });
+    }
+    return { revision: raw.revision, items };
+  }
+
+  function sameHoldsSnapshot(a, b) {
+    if (a === b) return true;
+    if (!a || !b || a.revision !== b.revision || a.items.length !== b.items.length) return false;
+    for (let i = 0; i < a.items.length; i += 1) {
+      if (a.items[i].id !== b.items[i].id || a.items[i].until !== b.items[i].until) return false;
+    }
+    return true;
+  }
+
+  function applySessionHoldsSnapshot(snap) {
+    if (!snap || sameHoldsSnapshot(state.sessionHolds, snap)) return false;
+    state.sessionHolds = snap;
+    notifyRender();
+    return true;
+  }
+
+  function refreshSessionHolds({ afterCurrent = false } = {}) {
+    if (disposed || typeof ctx?.core?.request !== "function") return Promise.resolve(false);
+    if (!holdsRefreshInFlight) {
+      const seq = ++holdsSeq;
+      holdsRefreshInFlight = Promise.resolve()
+        .then(() => ctx.core.request("automation.holds", {}))
+        .then(raw => {
+          if (disposed || seq < holdsAppliedSeq) return false;
+          const snap = normalizeHoldsSnapshot(raw);
+          if (!snap) return false;
+          holdsAppliedSeq = seq;
+          applySessionHoldsSnapshot(snap);
+          return true;
+        })
+        .catch(() => false)
+        .finally(() => {
+          holdsRefreshInFlight = null;
+          if (!holdsRefreshQueued) return;
+          const next = holdsRefreshQueued;
+          holdsRefreshQueued = null;
+          if (disposed) {
+            next.resolve(false);
+            return;
+          }
+          refreshSessionHolds().then(next.resolve, () => next.resolve(false));
+        });
+      return holdsRefreshInFlight;
+    }
+    if (!afterCurrent) return holdsRefreshInFlight;
+    if (!holdsRefreshQueued) {
+      holdsRefreshQueued = {};
+      holdsRefreshQueued.promise = new Promise(resolve => {
+        holdsRefreshQueued.resolve = resolve;
+      });
+    }
+    return holdsRefreshQueued.promise;
+  }
+
+  function isHoldConflictError(cause) {
+    const status = Number(cause?.status ?? cause?.statusCode ?? cause?.httpStatus ?? 0);
+    if (status === 409) return true;
+    const code = String(cause?.code || "").toUpperCase();
+    if (code === "409" || code.includes("CONFLICT") || code.includes("REVISION_MISMATCH") || code.includes("STALE_REVISION")) {
+      return true;
+    }
+    return /\b409\b/.test(errorText(cause));
+  }
+
+  async function setSessionHold(id, held) {
+    const sessionId = firstNonEmptyString(id);
+    if (!sessionId || disposed || typeof ctx?.core?.request !== "function") return false;
+    const actionKey = `hold:${sessionId}`;
+    if (state.busyActions.has(actionKey)) return false;
+    const nextHeld = Boolean(held);
+    state.busyActions.add(actionKey);
+    state.cardErrors.delete(sessionId);
+    notifyRender();
+    try {
+      if (!state.sessionHolds) {
+        await refreshSessionHolds();
+        if (disposed) return false;
+      }
+      if (!state.sessionHolds) {
+        const msg = `${nextHeld ? "暂停自动化" : "恢复自动化"}失败：当前核心暂不支持`;
+        state.cardErrors.set(sessionId, msg);
+        setNotice(msg, "warning");
+        return false;
+      }
+      const expectedRevision = state.sessionHolds.revision;
+      const writeSeq = ++holdsSeq;
+      const raw = await ctx.core.request("automation.hold.set", {
+        id: sessionId,
+        held: nextHeld,
+        expectedRevision,
+      });
+      if (disposed) return false;
+      const snap = normalizeHoldsSnapshot(raw);
+      if (snap && writeSeq >= holdsAppliedSeq) {
+        holdsAppliedSeq = writeSeq;
+        applySessionHoldsSnapshot(snap);
+      }
+      state.readback.add(actionKey);
+      notifyRender();
+      const readbackOk = await refreshSessionHolds({ afterCurrent: true });
+      if (disposed) return false;
+      if (!readbackOk && !snap) {
+        const msg = `${nextHeld ? "暂停自动化" : "恢复自动化"}的结果暂时无法确认，请刷新查看`;
+        state.cardErrors.set(sessionId, msg);
+        setNotice(msg, "warning");
+        return false;
+      }
+      const actualHeld = Boolean(state.sessionHolds?.items?.some(item => item.id === sessionId));
+      if (!readbackOk) {
+        setNotice("暂时无法确认是否生效，请刷新查看。", "warning");
+      } else if (actualHeld === nextHeld) {
+        setNotice(nextHeld ? "本会话的自动化已暂停，1 小时后自动恢复。" : "本会话的自动化已恢复。", "success");
+      } else {
+        setNotice("接管状态已更新，请以最新状态为准。", "neutral");
+      }
+      return true;
+    } catch (cause) {
+      if (disposed) return false;
+      if (isHoldConflictError(cause)) {
+        const refreshed = await refreshSessionHolds({ afterCurrent: true });
+        if (disposed) return false;
+        const msg = cause?.code === "SESSION_AUTOMATION_IN_FLIGHT" || cause?.code === "HOLD_LIMIT_REACHED"
+          ? errorText(cause) : refreshed ? "接管状态已变更，已刷新最新状态，请确认后重试。" : "接管状态未能核实，请刷新后重试。";
+        state.cardErrors.set(sessionId, msg);
+        setNotice(msg, "warning");
+        return false;
+      }
+      const msg = `${nextHeld ? "暂停自动化" : "恢复自动化"}失败：${errorText(cause)}`;
+      state.cardErrors.set(sessionId, msg);
+      setNotice(msg, "danger");
+      return false;
+    } finally {
+      state.readback.delete(actionKey);
+      state.busyActions.delete(actionKey);
+      if (!disposed) notifyRender();
+    }
+  }
+
+  function syncAwaySummary() {
+    const next = awaySummary.read() || null;
+    if (next === state.awaySummary) return false;
+    state.awaySummary = next;
+    notifyRender();
+    return true;
+  }
+
+  function recordAwayLeave() {
+    if (disposed || isCurrentWindowHud() || awayActive || !hasTrustedSnapshot) return;
+    // A failed first refresh still owns the original baseline, even while disconnected.
+    if (!pendingAwayReturn && (state.loading || state.disconnected || state.refreshing || state.error || state.partialErrorCount)) return;
+    awayActive = true;
+    if (pendingAwayReturn) {
+      pendingAwayReturn = false;
+      return;
+    }
+    awaySummary.leave(state);
+    syncAwaySummary();
+  }
+
+  function handleAwayReturn() {
+    if (disposed || isCurrentWindowHud() || !awayActive || !canRefreshSurfaces()) return false;
+    awayActive = false;
+    pendingAwayReturn = true;
+    awayReturnMinSeq = refreshSeq + 1;
+    void refreshAll({ forceViews: true, afterCurrent: true });
+    return true;
+  }
+
+  function handleSnapshotReady() {
+    if (disposed || isCurrentWindowHud()) return;
+    hasTrustedSnapshot = true;
+    if (awayActive) return;
+    if (pendingAwayReturn) {
+      if (activeRefreshSeq < awayReturnMinSeq || (activeRefreshSeq === awayReturnMinSeq && !activeRefreshForced)) return;
+      pendingAwayReturn = false;
+      awaySummary.returnTo(state);
+      syncAwaySummary();
+      return;
+    }
+    awaySummary.update(state);
+    syncAwaySummary();
+  }
+
+  function dismissAwaySummary() {
+    if (disposed) return;
+    awaySummary.dismiss();
+    syncAwaySummary();
   }
 
   function refreshKeepAliveListOnly() {
@@ -1180,9 +1429,31 @@ export async function activate(ctx) {
       .catch(() => {});
   }
 
+  let readingSummary = false;
+  async function refreshScheduleSummary() {
+    if (readingSummary || disposed || isCurrentWindowHud()) return;
+    readingSummary = true;
+    let next = null;
+    try {
+      const raw = await ctx.core.request("schedule.summary", {});
+      if ([raw?.failed, raw?.skipped].every(n => Number.isSafeInteger(n) && n >= 0)) {
+        next = { failed: raw.failed, skipped: raw.skipped };
+      }
+    } catch {
+      // An older host or an unavailable scheduler cannot attest to the counts.
+    } finally {
+      readingSummary = false;
+    }
+    if (disposed || (state.scheduleFailures?.failed === next?.failed && state.scheduleFailures?.skipped === next?.skipped)) return;
+    state.scheduleFailures = next;
+    notifyRender();
+  }
+
   function refreshAuxiliaryStatus() {
     if (disposed || typeof ctx?.core?.request !== "function") return;
     refreshKeepAliveListOnly();
+    void refreshScheduleSummary();
+    void refreshSessionHolds();
     void Promise.resolve()
       .then(() => ctx.core.request("recovery.get", {}))
       .then(raw => {
@@ -1377,6 +1648,7 @@ export async function activate(ctx) {
       scheduleProviderCheck();
       const nowVisible = canRefreshSurfaces();
       const returnedFromHidden = nowVisible && !wasVisible;
+      const leftVisible = !nowVisible && wasVisible;
       wasVisible = nowVisible;
       if (nowVisible) {
         // P1-07: immediately re-evaluate terminal TTLs & snoozes AND render on becoming visible.
@@ -1394,12 +1666,15 @@ export async function activate(ctx) {
             if (initialRefreshState === "in_flight") initialRefreshState = "done";
           });
         } else if (returnedFromHidden) {
-          // Only refresh on genuine hidden->visible transition (not duplicate callbacks during initial in-flight).
-          scheduleRefresh(true);
+          if (!handleAwayReturn()) {
+            // Only refresh on genuine hidden->visible transition (not duplicate callbacks during initial in-flight).
+            scheduleRefresh(true);
+          }
         }
         restoreGuardAlerts();
         restoreRelaySnapshot();
       } else {
+        if (leftVisible) recordAwayLeave();
         clearTrackedTimeout(activityDebounceTimer);
         activityDebounceTimer = null;
         clearTrackedTimeout(expiryTimer);
@@ -1440,13 +1715,33 @@ export async function activate(ctx) {
     };
     const attachDocTheme = Boolean(doc && (typeof document === "undefined" || doc !== document) && typeof doc.addEventListener === "function");
     if (attachDocTheme) doc.addEventListener("ekd:theme-change", onDocThemeChange);
+    const docWindow = doc?.defaultView;
+    const attachDocWindowFocus = Boolean(
+      docWindow
+      && docWindow !== focusTarget
+      && typeof docWindow.addEventListener === "function",
+    );
+    const onDocWindowBlur = () => recordAwayLeave();
+    const onDocWindowFocus = () => { handleAwayReturn(); };
+    if (attachDocWindowFocus) {
+      docWindow.addEventListener("blur", onDocWindowBlur);
+      docWindow.addEventListener("focus", onDocWindowFocus);
+    }
     return () => {
       observer?.disconnect();
       globalThis.removeEventListener?.("pagehide", onPageHide);
       globalThis.removeEventListener?.("pageshow", onPageShow);
       doc.removeEventListener?.("visibilitychange", onVisibility);
       if (attachDocTheme) doc.removeEventListener?.("ekd:theme-change", onDocThemeChange);
+      if (attachDocWindowFocus) {
+        docWindow.removeEventListener?.("blur", onDocWindowBlur);
+        docWindow.removeEventListener?.("focus", onDocWindowFocus);
+      }
       visibleRoots.delete(root);
+      if (wasVisible && !canRefreshSurfaces()) {
+        wasVisible = false;
+        recordAwayLeave();
+      }
       resetPollTimer();
     };
   }
@@ -1894,9 +2189,14 @@ export async function activate(ctx) {
     setSessions(sessions) { latestSessions = sessions; hasSessionSnapshot = true; },
     refreshAuxiliaryStatus,
     viewCache, tasksCache, activityById, runningSinceMap, updateSessionClassification, maybeAutoShowHud, notifyRender, setNotice,
+    onSnapshotReady: handleSnapshotReady,
   });
-  const refreshAll = createRefreshQueue(refreshSnapshot, refreshPaused);
-  const cards = createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender, submitApproval, jumpToSession, stopBackgroundTask, setNotice, abortSession, showHudHint, openRelayRunner, dismissIssue, snoozeIssue });
+  const refreshAll = createRefreshQueue(options => {
+    activeRefreshSeq = ++refreshSeq;
+    activeRefreshForced = Boolean(options?.forceViews);
+    return refreshSnapshot(options);
+  }, refreshPaused);
+  const cards = createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender, submitApproval, jumpToSession, stopBackgroundTask, setNotice, abortSession, showHudHint, openRelayRunner, dismissIssue, snoozeIssue, setSessionHold });
   const { renderNativeHudBody, renderFloatingHud } = createCockpitHud({
     ctx, state, isDisposed: () => disposed, getTheme: () => currentTheme, styleRegistry, renderedRoots, visibleRoots, surfaceListeners,
     surfaceRegistry, watchSurface, hudControllers, observedHeights, scheduleHudResizeFromDom, applyCollapsedLayoutClass,
@@ -1907,7 +2207,7 @@ export async function activate(ctx) {
   const renderCockpitSurface = createCockpitPanel({
     ctx, state, isDisposed: () => disposed, getTheme: () => currentTheme, styleRegistry, renderedRoots, surfaceListeners,
     surfaceRegistry, watchSurface, hudControllers, renderNativeHudBody, hasNativeHudApi, toggleHud, dismissHudHints, dismissAllIssues, openMainArea, refreshAll,
-    closeMainArea, notifyRender, jumpToSession, ...cards,
+    closeMainArea, notifyRender, jumpToSession, setSessionHold, dismissAwaySummary, ...cards,
   });
   ctx?.onDispose?.(dispose);
   if (disposed) return { status: "disposed", dispose };
@@ -1954,9 +2254,18 @@ export async function activate(ctx) {
         notifyRender();
       }
     };
+    window.addEventListener("resize", onResize);
+    trackCleanup(() => {
+      window.removeEventListener("resize", onResize);
+    });
+  }
+  if (focusTarget) {
+    const onBlur = () => recordAwayLeave();
     const onFocus = () => {
+      if (disposed) return;
+      const returnedFromAway = handleAwayReturn();
       const now = Date.now();
-      if (disposed || now - lastFocusRefresh < 1000) return;
+      if (now - lastFocusRefresh < 1000) return;
       lastFocusRefresh = now;
       void loadSettings(true);
       void ignoredIssues.reload(now).then(changed => {
@@ -1965,13 +2274,13 @@ export async function activate(ctx) {
           notifyRender();
         }
       });
-      if (canRefreshSurfaces()) scheduleRefresh();
+      if (!returnedFromAway && canRefreshSurfaces()) scheduleRefresh();
     };
-    window.addEventListener("resize", onResize);
-    window.addEventListener("focus", onFocus);
+    focusTarget.addEventListener("blur", onBlur);
+    focusTarget.addEventListener("focus", onFocus);
     trackCleanup(() => {
-      window.removeEventListener("resize", onResize);
-      window.removeEventListener("focus", onFocus);
+      focusTarget.removeEventListener("blur", onBlur);
+      focusTarget.removeEventListener("focus", onFocus);
     });
   }
 
@@ -1991,6 +2300,8 @@ export async function activate(ctx) {
     if (disposed || !event || typeof event !== "object") return;
     if (event.type === "keepalive.changed" || event.type === "keepalive.reset") {
       void refreshKeepAliveListOnly();
+    } else if (event.type === "holds.changed") {
+      void refreshSessionHolds({ afterCurrent: true });
     }
   }));
   trackCleanup(watchPluginSettings(PLUGIN_ID, () => { if (!disposed) void loadSettings(true); }));
@@ -2136,6 +2447,11 @@ export async function activate(ctx) {
     hudSnapshotsReady = false;
     finishHudRetry?.();
     clearConfirm();
+    awaySummary.reset();
+    state.awaySummary = null;
+    state.sessionHolds = null;
+    awayActive = false;
+    pendingAwayReturn = false;
     ignoredIssues.dispose();
     if (activeJumpCtrl) {
       try { activeJumpCtrl.abort(); } catch { /* ignore */ }

@@ -1,4 +1,4 @@
-import { decodeSkinShareCode, normalizeSkin, sanitizeSkinId, serializeSkinForExport } from "../model/skin-schema.js";
+import { decodeSkinShareCode, getActiveMediaFlags, normalizeSkin, sanitizeSkinId, serializeSkinForExport } from "../model/skin-schema.js";
 import { buildZipArchive } from "../model/zip-writer.js";
 import { base64ToBytes, bytesToBase64, decodeUtf8, formatBytes } from "../utils/encoding.js";
 
@@ -294,7 +294,7 @@ export function createBlobAssetManager(ctx) {
       try {
         rawJson = JSON.parse(decodedText);
       } catch {
-        const decoded = decodeSkinShareCode(decodedText);
+        const decoded = decodeSkinShareCode(decodedText, { keepAssetNames: true });
         if (!decoded.ok) throw new Error(decoded.error);
         rawJson = decoded.skin;
       }
@@ -303,33 +303,86 @@ export function createBlobAssetManager(ctx) {
       throw new Error("ZIP 内的 skin.json 解析失败，请检查 JSON 语法");
     }
 
+    if (!rawJson || typeof rawJson !== "object" || Array.isArray(rawJson)) {
+      await rollbackAll();
+      throw new Error("ZIP 内的 skin.json 格式无效");
+    }
+
     await ctx.storage.blobs.delete?.(skinJsonItem.id).catch(() => {});
 
     const mediaItems = importedItems.filter((item) => item.id !== skinJsonItem.id);
-    const findMedia = (wantedName, fallbackPredicate) => {
+    const findMedia = (wantedName, fallbackPredicate, type = "image") => {
+      const matching = mediaItems.filter((item) => String(item.contentType || "").startsWith(`${type}/`));
       if (wantedName) {
         const target = String(wantedName).replace(/\\/g, "/").toLowerCase();
         const targetBase = baseName(target);
-        const exact = mediaItems.find((item) => {
-          const itemPath = String(item.name || "").toLowerCase();
-          return itemPath.endsWith(`/${target}`) || baseName(itemPath) === targetBase;
+        const byPath = matching.find((item) => {
+          const itemPath = String(item.name || "").replace(/\\/g, "/").toLowerCase();
+          return itemPath === target || itemPath.endsWith(`/${target}`);
         });
-        if (exact) return exact;
+        if (byPath) return byPath;
+        const byBase = matching.find((item) => baseName(String(item.name || "").replace(/\\/g, "/")).toLowerCase() === targetBase);
+        if (byBase) return byBase;
       }
-      return fallbackPredicate ? mediaItems.find(fallbackPredicate) : null;
+      return fallbackPredicate ? matching.find(fallbackPredicate) : null;
     };
 
-    const wallpaperBlob = findMedia(
-      rawJson?.wallpaper?.assetName || rawJson?.hero,
-      rawJson?.wallpaper?.mode === "blob" || rawJson?.hero
-        ? (it) => String(it.contentType || "").startsWith("image/")
-        : null,
-    );
-    const stickerBlob = findMedia(rawJson?.sticker?.assetName, null);
-    const startAudio = findMedia(rawJson?.sound?.startAssetName, null);
-    const completeAudio = findMedia(rawJson?.sound?.completeAssetName, null);
-    const approvalAudio = findMedia(rawJson?.sound?.approvalAssetName, null);
-    const errorAudio = findMedia(rawJson?.sound?.errorAssetName, null);
+    const rawWallpaper = rawJson.wallpaper && typeof rawJson.wallpaper === "object" ? rawJson.wallpaper : {};
+    const rawSticker = rawJson.sticker && typeof rawJson.sticker === "object" ? rawJson.sticker : {};
+    const rawSound = rawJson.sound && typeof rawJson.sound === "object" ? rawJson.sound : {};
+
+    const wallpaperEnabled = rawWallpaper.mode === "blob" || (!rawWallpaper.mode && Boolean(rawJson.hero));
+    const stickerEnabled = rawSticker.enabled === true;
+    const soundCustomEnabled = rawSound.enabled === true && rawSound.preset === "custom";
+
+    const disabledStickerBase = !stickerEnabled && rawSticker.assetName
+      ? baseName(String(rawSticker.assetName).replace(/\\/g, "/")).toLowerCase()
+      : "";
+
+    const stickerBlob = stickerEnabled ? findMedia(rawSticker.assetName, null) : null;
+    const wallpaperBlob = wallpaperEnabled
+      ? findMedia(
+          rawWallpaper.assetName || rawJson.hero || "",
+          !rawWallpaper.assetName && !rawJson.hero
+            ? (it) => {
+                if (!String(it.contentType || "").startsWith("image/")) return false;
+                if (stickerBlob && it.id === stickerBlob.id) return false;
+                if (disabledStickerBase && baseName(it.name).toLowerCase() === disabledStickerBase) return false;
+                return true;
+              }
+            : null,
+        )
+      : null;
+
+    const startAudio = soundCustomEnabled && rawSound.onStart !== false ? findMedia(rawSound.startAssetName, null, "audio") : null;
+    const completeAudio = soundCustomEnabled && rawSound.onComplete !== false ? findMedia(rawSound.completeAssetName, null, "audio") : null;
+    const approvalAudio = soundCustomEnabled && rawSound.onApproval !== false ? findMedia(rawSound.approvalAssetName, null, "audio") : null;
+    const errorAudio = soundCustomEnabled && rawSound.onError !== false ? findMedia(rawSound.errorAssetName, null, "audio") : null;
+
+    const hasMediaRef = (assetName, blobId) =>
+      Boolean((typeof assetName === "string" && assetName.trim()) || (typeof blobId === "string" && blobId.trim()));
+    const missingAssets = [];
+    if (wallpaperEnabled && !wallpaperBlob) missingAssets.push("壁纸");
+    if (stickerEnabled && !stickerBlob) missingAssets.push("立绘");
+    if (soundCustomEnabled) {
+      if (rawSound.onStart !== false && hasMediaRef(rawSound.startAssetName, rawSound.startBlobId) && !startAudio) missingAssets.push("开始提示音");
+      if (rawSound.onComplete !== false && hasMediaRef(rawSound.completeAssetName, rawSound.completeBlobId) && !completeAudio) missingAssets.push("完成提示音");
+      if (rawSound.onApproval !== false && hasMediaRef(rawSound.approvalAssetName, rawSound.approvalBlobId) && !approvalAudio) missingAssets.push("审批提示音");
+      if (rawSound.onError !== false && hasMediaRef(rawSound.errorAssetName, rawSound.errorBlobId) && !errorAudio) missingAssets.push("错误提示音");
+    }
+    if (missingAssets.length > 0) {
+      await rollbackAll();
+      throw new Error(`ZIP 皮肤包缺少已启用的素材（${missingAssets.join("、")}），已取消导入`);
+    }
+
+    const usedBlobIds = new Set();
+    for (const item of [wallpaperBlob, stickerBlob, startAudio, completeAudio, approvalAudio, errorAudio]) {
+      if (item?.id) usedBlobIds.add(item.id);
+    }
+    const unusedItems = mediaItems.filter((item) => !usedBlobIds.has(item.id));
+    if (unusedItems.length > 0) {
+      await Promise.all(unusedItems.map((it) => ctx.storage.blobs.delete?.(it.id).catch(() => {})));
+    }
 
     const normalized = normalizeSkin({
       ...rawJson,
@@ -337,54 +390,138 @@ export function createBlobAssetManager(ctx) {
       builtin: false,
       tier: "custom",
       wallpaper: {
-        ...(rawJson?.wallpaper || {}),
-        mode: wallpaperBlob ? "blob" : (rawJson?.wallpaper?.mode || "none"),
+        ...rawWallpaper,
+        mode: wallpaperBlob ? "blob" : (rawWallpaper.mode === "procedural" ? "procedural" : "none"),
         blobId: wallpaperBlob ? wallpaperBlob.id : "",
-        assetName: wallpaperBlob ? baseName(wallpaperBlob.name) : (rawJson?.wallpaper?.assetName || ""),
+        assetName: wallpaperBlob ? baseName(wallpaperBlob.name) : "",
       },
       sticker: {
-        ...(rawJson?.sticker || {}),
-        enabled: stickerBlob ? (rawJson?.sticker?.enabled !== false) : Boolean(rawJson?.sticker?.enabled && rawJson?.sticker?.blobId),
+        ...rawSticker,
+        enabled: Boolean(stickerBlob),
         blobId: stickerBlob ? stickerBlob.id : "",
-        assetName: stickerBlob ? baseName(stickerBlob.name) : (rawJson?.sticker?.assetName || ""),
+        assetName: stickerBlob ? baseName(stickerBlob.name) : "",
       },
       sound: {
-        ...(rawJson?.sound || {}),
+        ...rawSound,
         startBlobId: startAudio ? startAudio.id : "",
         completeBlobId: completeAudio ? completeAudio.id : "",
         approvalBlobId: approvalAudio ? approvalAudio.id : "",
         errorBlobId: errorAudio ? errorAudio.id : "",
+        startAssetName: startAudio ? baseName(startAudio.name) : "",
+        completeAssetName: completeAudio ? baseName(completeAudio.name) : "",
+        approvalAssetName: approvalAudio ? baseName(approvalAudio.name) : "",
+        errorAssetName: errorAudio ? baseName(errorAudio.name) : "",
       },
     });
 
-    return { skin: normalized, importedMediaCount: mediaItems.length };
+    return { skin: normalized, importedMediaCount: usedBlobIds.size };
   }
 
   async function exportSkinAsZip(skin) {
-    const portable = serializeSkinForExport(skin, { includeBlobIds: false });
+    const portable = serializeSkinForExport(skin, { includeBlobIds: false, includeAssetNames: false });
     const entries = [];
+    const missing = [];
+    const activeFlags = getActiveMediaFlags(skin);
 
-    const attachBlob = async (blobId, fallbackName, assignName) => {
-      if (!blobId || !ctx?.storage?.blobs?.get) return;
+    const attachBlob = async ({ slot, label, blobId, assetName, fallbackExt, required, assignName }) => {
+      const cleanId = typeof blobId === "string" ? blobId.trim() : "";
+      const cleanAssetName = typeof assetName === "string" ? assetName.trim() : "";
+      if (!required && !cleanId && !cleanAssetName) return;
+      if (!cleanId || !ctx?.storage?.blobs?.get) {
+        missing.push(label);
+        return;
+      }
       try {
-        const fetched = await ctx.storage.blobs.get(blobId);
-        if (!fetched?.dataBase64) return;
+        const fetched = await ctx.storage.blobs.get(cleanId);
+        if (!fetched?.dataBase64) {
+          missing.push(label);
+          return;
+        }
         const bytes = base64ToBytes(fetched.dataBase64);
-        const filename = sanitizeAssetFileName(fetched.name || fallbackName, fileExt(fallbackName) || ".png");
-        const entryPath = `assets/${filename}`;
+        if (!bytes || bytes.length === 0) {
+          missing.push(label);
+          return;
+        }
+        const rawExt = fileExt(fetched.name) || fileExt(cleanAssetName) || fallbackExt;
+        const ext = /^[.][a-z0-9]{1,8}$/.test(rawExt) ? rawExt : fallbackExt;
+        const entryPath = `assets/${slot}${ext}`;
         assignName(entryPath);
         entries.push({ name: entryPath, data: bytes });
       } catch {
-        // skip missing blob gracefully
+        missing.push(label);
       }
     };
 
-    await attachBlob(skin.wallpaper?.blobId, skin.wallpaper?.assetName || "wallpaper.webp", (p) => { portable.wallpaper.assetName = p; });
-    await attachBlob(skin.sticker?.blobId, skin.sticker?.assetName || "sticker.png", (p) => { portable.sticker.assetName = p; });
-    await attachBlob(skin.sound?.startBlobId, skin.sound?.startAssetName || "start.mp3", (p) => { portable.sound.startAssetName = p; });
-    await attachBlob(skin.sound?.completeBlobId, skin.sound?.completeAssetName || "complete.mp3", (p) => { portable.sound.completeAssetName = p; });
-    await attachBlob(skin.sound?.approvalBlobId, skin.sound?.approvalAssetName || "approval.mp3", (p) => { portable.sound.approvalAssetName = p; });
-    await attachBlob(skin.sound?.errorBlobId, skin.sound?.errorAssetName || "error.mp3", (p) => { portable.sound.errorAssetName = p; });
+    if (activeFlags.wallpaper) {
+      await attachBlob({
+        slot: "wallpaper",
+        label: "壁纸",
+        blobId: skin.wallpaper?.blobId,
+        assetName: skin.wallpaper?.assetName,
+        fallbackExt: ".webp",
+        required: true,
+        assignName: (p) => { portable.wallpaper.assetName = p; },
+      });
+    }
+    if (activeFlags.sticker) {
+      await attachBlob({
+        slot: "sticker",
+        label: "立绘",
+        blobId: skin.sticker?.blobId,
+        assetName: skin.sticker?.assetName,
+        fallbackExt: ".png",
+        required: true,
+        assignName: (p) => { portable.sticker.assetName = p; },
+      });
+    }
+    if (activeFlags.soundStart) {
+      await attachBlob({
+        slot: "start",
+        label: "开始提示音",
+        blobId: skin.sound?.startBlobId,
+        assetName: skin.sound?.startAssetName,
+        fallbackExt: ".mp3",
+        required: false,
+        assignName: (p) => { portable.sound.startAssetName = p; },
+      });
+    }
+    if (activeFlags.soundComplete) {
+      await attachBlob({
+        slot: "complete",
+        label: "完成提示音",
+        blobId: skin.sound?.completeBlobId,
+        assetName: skin.sound?.completeAssetName,
+        fallbackExt: ".mp3",
+        required: false,
+        assignName: (p) => { portable.sound.completeAssetName = p; },
+      });
+    }
+    if (activeFlags.soundApproval) {
+      await attachBlob({
+        slot: "approval",
+        label: "审批提示音",
+        blobId: skin.sound?.approvalBlobId,
+        assetName: skin.sound?.approvalAssetName,
+        fallbackExt: ".mp3",
+        required: false,
+        assignName: (p) => { portable.sound.approvalAssetName = p; },
+      });
+    }
+    if (activeFlags.soundError) {
+      await attachBlob({
+        slot: "error",
+        label: "错误提示音",
+        blobId: skin.sound?.errorBlobId,
+        assetName: skin.sound?.errorAssetName,
+        fallbackExt: ".mp3",
+        required: false,
+        assignName: (p) => { portable.sound.errorAssetName = p; },
+      });
+    }
+
+    if (missing.length > 0) {
+      throw new Error(`导出失败：已开启的${missing.join("、")}素材缺失或无法读取，请重新上传或关闭后再导出`);
+    }
 
     entries.unshift({ name: "skin.json", data: JSON.stringify(portable, null, 2) });
     const zipBytes = buildZipArchive(entries);
@@ -408,7 +545,7 @@ export function createBlobAssetManager(ctx) {
     let reclaimedBytes = 0;
     for (const item of listed.items) {
       if (!referenced.has(item.id)) {
-        await ctx.storage.blobs.delete(item.id).catch(() => {});
+        try { await ctx.storage.blobs.delete(item.id); } catch { continue; }
         revokeBlob(item.id);
         deletedCount += 1;
         reclaimedBytes += Number(item.size) || 0;

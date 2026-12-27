@@ -156,6 +156,8 @@ function createSettingsPopover(ctx, engine, blocks) {
     auto.className = "ekdp-kct-check";
     const autoInput = document.createElement("input");
     autoInput.type = "checkbox";
+    autoInput.className = "ekdp-p-switch";
+    autoInput.setAttribute("role", "switch");
     autoInput.checked = engine.settings.autoTranslate !== false;
     autoInput.addEventListener("change", () => void apply({ autoTranslate: autoInput.checked }));
     auto.append(autoInput, document.createTextNode(" 展开后自动翻译"));
@@ -261,11 +263,11 @@ function createSettingsPopover(ctx, engine, blocks) {
       const entry = Array.isArray(result?.items) ? result.items.find(item => item?.name === CREDENTIAL) : null;
       node.textContent = entry?.stored
         ? entry.unlocked
-          ? "密钥已保存，请求时由核心注入。"
-          : "密钥已保存，但凭据库处于锁定状态；解锁后才能请求。"
-        : "尚未保存密钥；多数自定义服务需要密钥。";
+          ? "密钥已保存，当前可用，插件不留存，按设置发给所选服务。"
+          : "密钥已保存，当前已锁定，解锁后可用。"
+        : "尚未保存密钥，多数自定义服务需要密钥。";
     } catch (error) {
-      node.textContent = `无法读取凭据状态：${messageOf(error)}`;
+      node.textContent = `无法读取密钥状态，${messageOf(error)}`;
     }
   }
 

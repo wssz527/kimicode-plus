@@ -2,7 +2,7 @@
 
 ## 身份卡
 
-- `kimicode-plus.worktree`，分支冲突提醒，`1.0.2`。按需签名安装的官方扩展，支持独立热更（源树见 [worktree-src](../worktree-src/AGENTS.md)）。
+- `kimicode-plus.worktree`，分支冲突提醒，`1.0.4`。按需签名安装的官方扩展，支持独立热更（源树见 [worktree-src](../worktree-src/AGENTS.md)）。
 - `apiVersion: 2`，`executionMode: sandbox`，`minCoreVersion: 0.2.15`，`hostVersions: ["1.*"]`。
 - 运行时文件为 `plugin.json`、`frame.js`、`LICENSE`。`entry.frame` 为 `frame.js`，宿主按 `worktree-panel` 贡献点打开右侧面板。
 
@@ -42,3 +42,5 @@ go test ./plugins -run '^TestOfficialCatalogMatchesCurrentPluginPackages$' -coun
 go test ./internal/plugins -run 'TestStage4(WorkspaceReadWorktreesAndConflicts|SandboxManifestValidation)$' -count=1
 (cd web && npm run test:build && node --test .test-build/web/tests/plugin-worktree-v2.test.js .test-build/web/tests/plugin-sandbox.test.js)
 ```
+
+单个工作目录不再显示重复目录警告，多个会话可能指向同一位置时再提醒。

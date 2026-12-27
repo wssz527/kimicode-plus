@@ -185,12 +185,20 @@ func (e *SchedulerExecutor) SendPrompt(ctx context.Context, sessionID, text, mod
 	if permissionMode != "" {
 		input["permissionMode"] = permissionMode
 	}
+	// A scheduled delivery is automatic even when the target is an existing
+	// conversation. Keep manual sends on their separate, unrestricted path.
+	release, err := e.service.beginSessionAutomation(ctx, sessionID)
+	if err != nil {
+		return scheduler.SendPromptReceipt{}, err
+	}
+	defer release()
 	raw, err := e.service.sendPrompt(ctx, input)
 	if err != nil {
 		return scheduler.SendPromptReceipt{}, err
 	}
 	receipt := scheduler.SendPromptReceipt{}
 	if body, ok := raw.(map[string]any); ok {
+		receipt.PromptID = firstNonEmpty(decodedString(body, "prompt_id"), decodedString(body, "promptId"))
 		if id, ok := body["user_message_id"].(string); ok {
 			receipt.UserMessageID = strings.TrimSpace(id)
 		}
@@ -216,6 +224,10 @@ func (e *SchedulerExecutor) ArchiveSessions(ctx context.Context, sessionIDs []st
 		e.service.markSessionExplicitlyRemoved(sessionIDs...)
 	}
 	return nil
+}
+
+func (e *SchedulerExecutor) AbortPrompt(ctx context.Context, sessionID, promptID string) error {
+	return e.service.kap.AbortPrompt(ctx, sessionID, promptID)
 }
 
 func (e *SchedulerExecutor) AbortSession(ctx context.Context, sessionID string) error {

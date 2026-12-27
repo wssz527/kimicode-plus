@@ -41,6 +41,10 @@ func parseTOMLDocument(src string) (map[string]any, error) {
 	return tomlcfg.ParseTOMLDocument(src)
 }
 
+func rewriteOrderedPool(original []byte, entries []agentPoolEntry, providers []string, followMain bool, rule string, fields []tomlIntFieldPatch) ([]byte, error) {
+	return tomlcfg.RewriteOrderedPool(original, entries, providers, followMain, rule, fields)
+}
+
 func rewriteAgentPoolConfigTOML(original []byte, clearPool bool, entries []agentPoolEntry, defaultModel string) ([]byte, error) {
 	return tomlcfg.RewriteAgentPoolConfigTOML(original, clearPool, entries, defaultModel)
 }

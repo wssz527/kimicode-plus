@@ -19,8 +19,12 @@ var (
 )
 
 type agentPoolSnapshot struct {
+	PoolVersion     int              `json:"poolVersion"`
 	Revision        string           `json:"revision"`
 	Entries         []agentPoolEntry `json:"entries"`
+	Providers       []string         `json:"providers"`
+	FollowMain      bool             `json:"followMain"`
+	Rule            string           `json:"rule"`
 	DefaultModel    string           `json:"defaultModel"`
 	TimeoutMinutes  int              `json:"timeoutMinutes"`
 	TimeoutMs       int              `json:"timeoutMs"`
@@ -28,8 +32,12 @@ type agentPoolSnapshot struct {
 }
 
 type agentPoolSetResult struct {
+	PoolVersion     int              `json:"poolVersion"`
 	Revision        string           `json:"revision"`
 	Entries         []agentPoolEntry `json:"entries"`
+	Providers       []string         `json:"providers"`
+	FollowMain      bool             `json:"followMain"`
+	Rule            string           `json:"rule"`
 	DefaultModel    string           `json:"defaultModel"`
 	TimeoutMinutes  int              `json:"timeoutMinutes"`
 	TimeoutMs       int              `json:"timeoutMs"`
@@ -52,18 +60,7 @@ func agentConfigConflict() *NativeError {
 }
 
 func agentPoolRevision(entries []agentPoolEntry, defaultModel string, timeoutMs, maxStepsPerTurn int) string {
-	stable := map[string]any{
-		"entries":         entries,
-		"defaultModel":    defaultModel,
-		"timeoutMs":       timeoutMs,
-		"maxStepsPerTurn": maxStepsPerTurn,
-	}
-	encoded, err := json.Marshal(stable)
-	if err != nil {
-		return ""
-	}
-	sum := sha256.Sum256(encoded)
-	return hex.EncodeToString(sum[:])
+	return agentPoolStateRevision(entries, nil, false, "", defaultModel, timeoutMs, maxStepsPerTurn)
 }
 
 // readSecondaryModel scans the official /config with a raw token decoder so the
@@ -76,7 +73,8 @@ func readSecondaryModel(raw json.RawMessage) (json.RawMessage, error) {
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
-	secondary := json.RawMessage("null")
+	var snakeVal, camelVal json.RawMessage
+	hasSnake, hasCamel := false, false
 	var scan func() error
 	scan = func() error {
 		token, err := decoder.Token()
@@ -96,8 +94,13 @@ func readSecondaryModel(raw json.RawMessage) (json.RawMessage, error) {
 			if err := decoder.Decode(&value); err != nil {
 				return err
 			}
-			if key == "secondary_model" {
-				secondary = value
+			switch key {
+			case "secondary_model":
+				snakeVal = value
+				hasSnake = true
+			case "secondaryModel":
+				camelVal = value
+				hasCamel = true
 			}
 		}
 		if _, err := decoder.Token(); err != nil {
@@ -108,7 +111,13 @@ func readSecondaryModel(raw json.RawMessage) (json.RawMessage, error) {
 	if err := scan(); err != nil {
 		return nil, err
 	}
-	return secondary, nil
+	if hasSnake && !isJSONNull(snakeVal) {
+		return snakeVal, nil
+	}
+	if hasCamel && !isJSONNull(camelVal) {
+		return camelVal, nil
+	}
+	return json.RawMessage("null"), nil
 }
 func skipJSONValue(decoder *json.Decoder) error {
 	token, err := decoder.Token()
@@ -135,6 +144,9 @@ func skipJSONValue(decoder *json.Decoder) error {
 type agentSecondaryModel struct {
 	Models       json.RawMessage
 	DefaultModel string
+	Providers    []string
+	FollowMain   bool
+	Rule         string
 }
 
 type agentConfigState struct {
@@ -175,8 +187,10 @@ func (s *NativeService) readAgentConfigState(ctx context.Context) (agentConfigSt
 }
 
 func decodeAgentSecondaryModel(raw json.RawMessage) agentSecondaryModel {
-	result := agentSecondaryModel{}
-	if len(raw) == 0 || !json.Valid(raw) || string(raw) == "null" {
+	result := agentSecondaryModel{
+		Providers: []string{},
+	}
+	if isJSONNull(raw) || !json.Valid(raw) {
 		return result
 	}
 	var fields map[string]json.RawMessage
@@ -193,6 +207,27 @@ func decodeAgentSecondaryModel(raw json.RawMessage) agentSecondaryModel {
 				result.DefaultModel = strings.TrimSpace(text)
 				break
 			}
+		}
+	}
+	if rawProviders, ok := fields["providers"]; ok && !isJSONNull(rawProviders) {
+		var providers []string
+		if json.Unmarshal(rawProviders, &providers) == nil {
+			result.Providers = nonNilStrings(providers)
+		}
+	}
+	for _, key := range []string{"follow_main", "followMain"} {
+		if rawFollow, ok := fields[key]; ok && !isJSONNull(rawFollow) {
+			var follow bool
+			if json.Unmarshal(rawFollow, &follow) == nil {
+				result.FollowMain = follow
+				break
+			}
+		}
+	}
+	if rawRule, ok := fields["rule"]; ok && !isJSONNull(rawRule) {
+		var rule string
+		if json.Unmarshal(rawRule, &rule) == nil {
+			result.Rule = rule
 		}
 	}
 	return result
@@ -231,13 +266,15 @@ func orderedModelEntries(raw json.RawMessage) []agentPoolEntry {
 			return entries
 		}
 		desc := ""
+		effort := ""
 		switch item := value.(type) {
 		case string:
 			desc = item
 		case map[string]any:
 			_, desc = agentModelDescription(item)
+			effort = agentModelEffort(item)
 		}
-		entries = append(entries, agentPoolEntry{Key: key, Desc: desc})
+		entries = append(entries, agentPoolEntry{Key: key, Desc: desc, Effort: effort})
 	}
 	return entries
 }
@@ -321,9 +358,15 @@ func (s *NativeService) agentsPoolGet(ctx context.Context) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	entries := nonNilAgentPoolEntries(state.entries)
+	providers := nonNilStrings(state.parsed.Providers)
 	return agentPoolSnapshot{
-		Revision:        agentPoolRevision(state.entries, state.parsed.DefaultModel, state.timeoutMs, state.maxSteps),
-		Entries:         state.entries,
+		PoolVersion:     agentPoolVersionV2,
+		Revision:        agentPoolStateRevision(entries, providers, state.parsed.FollowMain, state.parsed.Rule, state.parsed.DefaultModel, state.timeoutMs, state.maxSteps),
+		Entries:         entries,
+		Providers:       providers,
+		FollowMain:      state.parsed.FollowMain,
+		Rule:            state.parsed.Rule,
 		DefaultModel:    state.parsed.DefaultModel,
 		TimeoutMinutes:  state.timeoutMs / 60000,
 		TimeoutMs:       state.timeoutMs,
@@ -332,34 +375,13 @@ func (s *NativeService) agentsPoolGet(ctx context.Context) (any, error) {
 }
 
 func agentPoolEntriesFromInput(raw any, allowEmpty bool) ([]agentPoolEntry, error) {
-	items, ok := raw.([]any)
-	if !ok {
-		return nil, errors.New("entries 需要列表")
+	inputs, err := agentPoolEntryInputsFromInput(raw, allowEmpty, false)
+	if err != nil {
+		return nil, err
 	}
-	if len(items) == 0 {
-		if allowEmpty {
-			return []agentPoolEntry{}, nil
-		}
-		return nil, errors.New("entries 需要非空列表，清空模型池请传 clearPool: true")
-	}
-	entries := make([]agentPoolEntry, 0, len(items))
-	seen := make(map[string]bool, len(items))
-	for _, item := range items {
-		object, ok := item.(map[string]any)
-		if !ok {
-			return nil, errors.New("entries 每一项必须是对象")
-		}
-		key, _ := object["key"].(string)
-		key = strings.TrimSpace(key)
-		if key == "" {
-			return nil, errors.New("entries 不允许空 key")
-		}
-		if seen[key] {
-			return nil, fmt.Errorf("entries 中模型 %s 重复", key)
-		}
-		seen[key] = true
-		desc, _ := object["desc"].(string)
-		entries = append(entries, agentPoolEntry{Key: key, Desc: strings.TrimSpace(desc)})
+	entries := make([]agentPoolEntry, len(inputs))
+	for i, item := range inputs {
+		entries[i] = item.Entry
 	}
 	return entries, nil
 }
@@ -379,6 +401,9 @@ func agentInputInt(raw any, present bool, name string, min, max int) (int, bool,
 }
 
 func agentPoolSetPayload(input map[string]any) (agentPoolSetRequest, error) {
+	if _, hasVersion := input["poolVersion"]; hasVersion {
+		return agentPoolSetPayloadV2(input)
+	}
 	request := agentPoolSetRequest{}
 	allowed := map[string]bool{
 		"revision": true, "entries": true, "defaultModel": true,
@@ -406,15 +431,19 @@ func agentPoolSetPayload(input map[string]any) (agentPoolSetRequest, error) {
 				return request, errors.New("清空模型池请显式传 clearPool: true")
 			}
 		} else {
-			entries, err := agentPoolEntriesFromInput(rawEntries, request.ClearPool)
+			entryInputs, err := agentPoolEntryInputsFromInput(rawEntries, request.ClearPool, false)
 			if err != nil {
 				return request, err
 			}
-			if request.ClearPool && len(entries) > 0 {
+			if request.ClearPool && len(entryInputs) > 0 {
 				return request, errors.New("clearPool 与非空 entries 不能同时提交")
 			}
-			if len(entries) > 0 {
-				request.Entries = entries
+			if len(entryInputs) > 0 {
+				request.EntryInputs = entryInputs
+				request.Entries = make([]agentPoolEntry, len(entryInputs))
+				for i, item := range entryInputs {
+					request.Entries[i] = item.Entry
+				}
 				request.HasEntries = true
 			}
 		}
@@ -494,9 +523,17 @@ func agentPoolSetPayload(input map[string]any) (agentPoolSetRequest, error) {
 }
 
 type agentPoolSetRequest struct {
+	PoolVersion        int
 	Revision           string
 	Entries            []agentPoolEntry
+	EntryInputs        []agentPoolEntryInput
 	HasEntries         bool
+	Providers          []string
+	HasProviders       bool
+	FollowMain         bool
+	HasFollowMain      bool
+	Rule               string
+	HasRule            bool
 	DefaultModel       string
 	HasDefaultModel    bool
 	ClearPool          bool
@@ -522,7 +559,7 @@ func normalizeAgentPoolEntries(entries []agentPoolEntry) []agentPoolEntry {
 		if desc == "" {
 			desc = entry.Key
 		}
-		out[i] = agentPoolEntry{Key: entry.Key, Desc: desc}
+		out[i] = agentPoolEntry{Key: entry.Key, Desc: desc, Effort: entry.Effort}
 	}
 	return out
 }
@@ -572,18 +609,25 @@ func buildAgentPoolPatch(request agentPoolSetRequest, currentSecondary json.RawM
 	} else if request.HasEntries || request.HasDefaultModel {
 		targetEntries := currentEntries
 		if request.HasEntries {
-			targetEntries = normalizeAgentPoolEntries(request.Entries)
+			mergedEntries := inheritAgentPoolEntriesEffort(request.Entries, request.EntryInputs, currentEntries)
+			targetEntries = normalizeAgentPoolEntries(mergedEntries)
 		}
 		if len(targetEntries) == 0 {
 			return nil, nil, "", false, errors.New("当前模型池为空，修改 defaultModel 需同时提供 entries")
 		}
-		expectedDefault = resolveSecondaryDefaultModel(request, targetEntries, currentDefault)
+		if !request.HasDefaultModel && currentDefault == "" && hasModernSecondaryModelFields(currentSecondary) {
+			expectedDefault = ""
+		} else {
+			expectedDefault = resolveSecondaryDefaultModel(request, targetEntries, currentDefault)
+		}
 		// Profiles echoes the full list even for a runtime-only difference.
 		// KAP deep-merges the patch. Never replay unrelated fields such as
 		// providers, followMain or rule from a possibly stale snapshot.
 		updates := map[string]json.RawMessage{}
 		if !sameAgentEntries(currentEntries, targetEntries) {
-			updates["models"] = orderedJSONObject(targetEntries, decodeAgentSecondaryModel(currentSecondary).Models)
+			original := decodeAgentSecondaryModel(currentSecondary).Models
+			updates["models"] = orderedJSONObject(targetEntries, original)
+
 		}
 		if expectedDefault != currentDefault {
 			updates["default_model"] = marshalJSONValue(expectedDefault)
@@ -657,12 +701,7 @@ func marshalJSONValue(value any) json.RawMessage {
 }
 
 func orderedJSONObject(entries []agentPoolEntry, current json.RawMessage) json.RawMessage {
-	var models map[string]any
-	if len(current) > 0 {
-		decoder := json.NewDecoder(bytes.NewReader(current))
-		decoder.UseNumber()
-		_ = decoder.Decode(&models)
-	}
+	rawModels := rawJSONObjectFields(current)
 	var out bytes.Buffer
 	out.WriteByte('{')
 	for index, entry := range entries {
@@ -672,20 +711,15 @@ func orderedJSONObject(entries []agentPoolEntry, current json.RawMessage) json.R
 		encodedKey, _ := json.Marshal(entry.Key)
 		out.Write(encodedKey)
 		out.WriteByte(':')
-		desc := entry.Desc
-		if desc == "" {
+		normalized := entry
+		if normalized.Desc == "" {
 			// The official config stores one entry per pool model; reuse the key as
 			// the value when the client sent no description so the write stays lossless.
-			desc = entry.Key
+			normalized.Desc = normalized.Key
 		}
-		if existing, ok := models[entry.Key].(map[string]any); ok {
-			// POST /config deep-merges objects. A string here would silently
-			// replace the entire model, including effort and future fields.
-			key, _ := agentModelDescription(existing)
-			out.Write(marshalJSONValue(map[string]string{key: desc}))
-		} else {
-			out.Write(marshalJSONValue(desc))
-		}
+		// Official 1.8 replaces the entire per-model object on write, so always
+		// preserve effort and any unknown extension fields when updating description.
+		out.Write(encodeAgentModelEntry(normalized, rawModels[entry.Key], false))
 	}
 	out.WriteByte('}')
 	return json.RawMessage(out.Bytes())
@@ -802,10 +836,11 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 	origStepsField := state.stepsField
 	timeoutMs := state.timeoutMs
 	maxStepsPerTurn := state.maxSteps
-	live := agentPoolRevision(entries, state.parsed.DefaultModel, timeoutMs, maxStepsPerTurn)
+	live := agentPoolStateRevision(entries, state.parsed.Providers, state.parsed.FollowMain, state.parsed.Rule, state.parsed.DefaultModel, timeoutMs, maxStepsPerTurn)
 	if request.Revision == "" || request.Revision != live {
 		return nil, agentConfigConflict()
 	}
+	modern := request.PoolVersion == agentPoolVersionV2
 
 	validateDefault := func(list []agentPoolEntry, defaultModel string) error {
 		if defaultModel == "" {
@@ -831,51 +866,68 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 		}
 	}
 
-	patch, expectedEntries, expectedDefault, needsReset, err := buildAgentPoolPatch(request, secondary, entries, state.parsed.DefaultModel)
-	if err != nil {
-		return nil, &NativeError{Code: "AGENT_CONFIG_INVALID", Message: err.Error(), Status: http.StatusBadRequest}
-	}
-	hasExistingSecondary := len(secondary) > 0 && string(secondary) != "null"
-	needsTOMLReplace := needsReset || (request.ClearPool && hasExistingSecondary) || (request.ClearTimeout && origTimeoutField.present) || (request.ClearMaxSteps && origStepsField.present)
-
-	expectedTimeoutMs := timeoutMs
-	if request.ClearTimeout {
-		expectedTimeoutMs = 0
-	} else if request.HasTimeout {
-		expectedTimeoutMs = request.TargetTimeoutMs
-	}
-	expectedSteps := maxStepsPerTurn
-	if request.ClearMaxSteps {
-		expectedSteps = 0
-	} else if request.HasMaxStepsPerTurn {
-		expectedSteps = request.MaxStepsPerTurn
-	}
-
-	readBackStateCtx := func(rctx context.Context) ([]agentPoolEntry, string, int, int, agentRawIntField, agentRawIntField, error) {
-		s.invalidateOfficialConfigCache()
-		after, stateErr := s.readAgentConfigState(rctx)
-		if stateErr != nil {
-			return nil, "", 0, 0, agentRawIntField{}, agentRawIntField{}, stateErr
+	var patch map[string]json.RawMessage
+	var expectedEntries []agentPoolEntry
+	var expectedDefault, expectedRule string
+	var expectedProviders []string
+	var expectedFollowMain, needsTOMLReplace bool
+	var expectedTimeoutMs, expectedSteps int
+	var v2 agentPoolPatchV2Plan
+	hasExistingSecondary := !isJSONNull(secondary)
+	if modern {
+		v2, err = buildAgentPoolPatchV2(request, state)
+		if err != nil {
+			return nil, &NativeError{Code: "AGENT_CONFIG_INVALID", Message: err.Error(), Status: http.StatusBadRequest}
 		}
-		return after.entries, after.parsed.DefaultModel, after.timeoutMs, after.maxSteps, after.timeoutField, after.stepsField, nil
+		patch = v2.PostPatch
+		needsTOMLReplace = v2.Reorder || v2.NeedsRuntimeTOML
+		expectedEntries, expectedProviders, expectedFollowMain, expectedRule = v2.ExpectedEntries, v2.ExpectedProviders, v2.ExpectedFollowMain, v2.ExpectedRule
+		expectedTimeoutMs, expectedSteps = v2.ExpectedTimeoutMs, v2.ExpectedSteps
+		if !v2.HasSecondaryPatch && !v2.Reorder {
+			expectedDefault = state.parsed.DefaultModel
+		}
+	} else {
+		var needsReset bool
+		patch, expectedEntries, expectedDefault, needsReset, err = buildAgentPoolPatch(request, secondary, entries, state.parsed.DefaultModel)
+		if err != nil {
+			return nil, &NativeError{Code: "AGENT_CONFIG_INVALID", Message: err.Error(), Status: http.StatusBadRequest}
+		}
+
+		needsTOMLReplace = needsReset || (request.ClearPool && hasExistingSecondary) || (request.ClearTimeout && origTimeoutField.present) || (request.ClearMaxSteps && origStepsField.present)
+
+		expectedProviders = nonNilStrings(state.parsed.Providers)
+		expectedFollowMain = state.parsed.FollowMain
+		expectedRule = state.parsed.Rule
+		if request.ClearPool {
+			expectedProviders = []string{}
+			expectedFollowMain = false
+			expectedRule = ""
+		}
+		expectedTimeoutMs = timeoutMs
+		if request.ClearTimeout {
+			expectedTimeoutMs = 0
+		} else if request.HasTimeout {
+			expectedTimeoutMs = request.TargetTimeoutMs
+		}
+		expectedSteps = maxStepsPerTurn
+		if request.ClearMaxSteps {
+			expectedSteps = 0
+		} else if request.HasMaxStepsPerTurn {
+			expectedSteps = request.MaxStepsPerTurn
+		}
+
 	}
-	readBack := func() ([]agentPoolEntry, string, int, int, error) {
-		ae, ad, at, as, _, _, err := readBackStateCtx(ctx)
-		return ae, ad, at, as, err
+	readBackStateCtx := func(rctx context.Context) (agentConfigState, error) {
+		s.invalidateOfficialConfigCache()
+		return s.readAgentConfigState(rctx)
 	}
 
-	var afterEntries []agentPoolEntry
-	var afterDefault string
-	var afterTimeoutMs, afterSteps int
+	var afterState agentConfigState
 
 	if needsTOMLReplace {
-		// KAP POST /config calls config.set (deepMerge) where null returns the
-		// existing value and object patches keep removed keys and original key order.
-		// Deleting, reordering, or clearing [secondary_model] therefore writes the
-		// pool and any requested subagent/loop_control runtime fields together in a
-		// single atomic <KIMI_CODE_HOME>/config.toml replacement (eliminating any
-		// two-phase POST commit window), waits for KAP's file watcher reload, and
-		// atomically rolls back if reload fails or is cancelled.
+		// A modern patch can delete individual aliases but cannot reorder old
+		// ones. Runtime resets also require removal of the actual TOML keys.
+		// Use one atomic transaction for the entire operation in both cases.
 		homeRoot, openErr := openSafeKimiHomeRoot(s.kap.Home())
 		if openErr != nil {
 			return nil, &NativeError{Code: "AGENT_CONFIG_UNAVAILABLE", Message: openErr.Error(), Status: http.StatusConflict}
@@ -967,25 +1019,37 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 		}
 
 		_, writesPool := patch["secondary_model"]
-		if writesPool {
-			// The legacy TOML pool writer can only emit strings. Do not turn
-			// retained structured entries into descriptions during a reorder.
-			pool, _ := origDoc["secondary_model"].(map[string]any)
-			models, _ := pool["models"].(map[string]any)
-			var liveModels map[string]json.RawMessage
-			if len(state.parsed.Models) > 0 {
-				_ = json.Unmarshal(state.parsed.Models, &liveModels)
+		writesPool = writesPool || v2.Reorder
+		if modern && writesPool && !diskPoolMatchesSnapshot(originalTOML, origDoc, state) {
+			return nil, agentConfigConflict()
+		}
+		for _, f := range rollbackRuntimePatches {
+			actual := state.timeoutField
+			if f.Section == "loop_control" {
+				actual = state.stepsField
 			}
-			for _, entry := range expectedEntries {
-				if _, structured := models[entry.Key].(map[string]any); structured || isJSONObject(liveModels[entry.Key]) {
-					return nil, &NativeError{Code: "AGENT_CONFIG_CONFLICT", Status: http.StatusConflict,
-						Message: "此次替换会丢失子代理模型的思考等级或扩展字段，已取消写入。请在官方智能体设置中修改模型池。"}
-				}
+			disk := f.RestoreEntries
+			if len(disk) > 0 && (!actual.present || disk[len(disk)-1].Value != actual.value) {
+				return nil, agentConfigConflict()
 			}
+			if modern && len(disk) == 0 && actual.present && !(f.Section == "subagent" && actual.value == 7200000) {
+				return nil, agentConfigConflict()
+			}
+		}
+		origHasModernData := hasModernSecondaryModelData(secondary, origDoc, entries)
+		if !modern && writesPool && !request.ClearPool && hasModernSecondaryModelData(secondary, origDoc, expectedEntries) {
+			// The legacy TOML pool writer can only emit string models and default_model.
+			// Refuse before writing so modern fields (effort, providers, follow_main,
+			// rule, or unknown extensions) are never silently destroyed.
+			return nil, &NativeError{Code: "AGENT_CONFIG_CONFLICT", Status: http.StatusConflict,
+				Message: "此次替换会丢失子代理模型池的思考等级、全局配置或扩展字段，已取消写入。请使用新版接口或在官方智能体设置中修改模型池。"}
 		}
 		rewrite := func(src []byte, clear bool, pool []agentPoolEntry, def string, fields []tomlIntFieldPatch) ([]byte, error) {
 			if !writesPool {
 				return rewriteAgentRuntimeTOML(src, fields)
+			}
+			if modern {
+				return rewriteOrderedPool(src, pool, expectedProviders, expectedFollowMain, expectedRule, fields)
 			}
 			return rewriteAgentPoolConfigTOMLWithRuntime(src, clear, pool, def, fields)
 		}
@@ -1008,6 +1072,9 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 				if bytes.Equal(currentDisk, rewrittenTOML) {
 					targetTOML = originalTOML
 				} else if sameManagedTOMLState(currentDisk, rewrittenTOML, runtimePatches) {
+					if writesPool && (modern || origHasModernData) {
+						return errors.New("原始配置包含现代模型池字段且文件已被并发修改，拒绝有损合并回滚以保护原配置")
+					}
 					merged, mergeErr := rewrite(currentDisk, !hasExistingSecondary, entries, state.parsed.DefaultModel, rollbackRuntimePatches)
 					if mergeErr != nil {
 						return fmt.Errorf("合并恢复原配置失败：%w", mergeErr)
@@ -1033,13 +1100,17 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 			rbDeadline := time.Now().Add(agentPoolReloadTimeout)
 			var lastVerifyErr error
 			for {
-				ae, ad, _, _, curTimeout, curSteps, verifyErr := readBackStateCtx(rbCtx)
+				curState, verifyErr := readBackStateCtx(rbCtx)
 				if verifyErr != nil {
 					lastVerifyErr = verifyErr
 				} else {
-					poolOK := sameAgentEntries(entries, ae) && state.parsed.DefaultModel == ad
-					timeoutOK := !(request.HasTimeout || request.ClearTimeout) || (curTimeout.present == origTimeoutField.present && (!origTimeoutField.present || curTimeout.value == origTimeoutField.value))
-					stepsOK := !(request.HasMaxStepsPerTurn || request.ClearMaxSteps) || (curSteps.present == origStepsField.present && (!origStepsField.present || curSteps.value == origStepsField.value))
+					poolOK := sameAgentEntries(entries, curState.entries) &&
+						state.parsed.DefaultModel == curState.parsed.DefaultModel &&
+						sameStringSlice(state.parsed.Providers, curState.parsed.Providers) &&
+						state.parsed.FollowMain == curState.parsed.FollowMain &&
+						state.parsed.Rule == curState.parsed.Rule
+					timeoutOK := !(request.HasTimeout || request.ClearTimeout) || (curState.timeoutField.present == origTimeoutField.present && (!origTimeoutField.present || curState.timeoutField.value == origTimeoutField.value))
+					stepsOK := !(request.HasMaxStepsPerTurn || request.ClearMaxSteps) || (curState.stepsField.present == origStepsField.present && (!origStepsField.present || curState.stepsField.value == origStepsField.value))
 					if poolOK && timeoutOK && stepsOK {
 						return nil
 					}
@@ -1086,23 +1157,30 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 		allReloaded := false
 		var lastReadErr error
 		for {
-			ae, ad, at, as, curTimeout, curSteps, rbErr := readBackStateCtx(ctx)
+			curState, rbErr := readBackStateCtx(ctx)
 			if rbErr != nil {
 				lastReadErr = rbErr
 			} else {
-				afterEntries, afterDefault, afterTimeoutMs, afterSteps = ae, ad, at, as
-				poolMatched := sameAgentEntries(expectedEntries, afterEntries) && expectedDefault == afterDefault
+				afterState = curState
+				poolMatched := sameAgentEntries(expectedEntries, afterState.entries) &&
+					expectedDefault == afterState.parsed.DefaultModel &&
+					sameStringSlice(expectedProviders, afterState.parsed.Providers) &&
+					expectedFollowMain == afterState.parsed.FollowMain &&
+					expectedRule == afterState.parsed.Rule
 				timeoutMatched := true
 				if request.ClearTimeout {
-					timeoutMatched = !curTimeout.present && afterTimeoutMs == 0
+					timeoutMatched = !afterState.timeoutField.present && afterState.timeoutMs == 0
 				} else if request.HasTimeout {
-					timeoutMatched = curTimeout.present && curTimeout.value == targetTimeoutMs && expectedTimeoutMs == afterTimeoutMs
+					timeoutMatched = afterState.timeoutField.present && afterState.timeoutField.value == targetTimeoutMs && expectedTimeoutMs == afterState.timeoutMs
 				}
 				stepsMatched := true
 				if request.ClearMaxSteps {
-					stepsMatched = !curSteps.present && afterSteps == 0
+					stepsMatched = !afterState.stepsField.present && afterState.maxSteps == 0
 				} else if request.HasMaxStepsPerTurn {
-					stepsMatched = curSteps.present && curSteps.value == targetMaxSteps && expectedSteps == afterSteps
+					stepsMatched = afterState.stepsField.present && afterState.stepsField.value == targetMaxSteps && expectedSteps == afterState.maxSteps
+				}
+				if modern {
+					poolMatched = sameAgentPoolStateV2(request, v2, afterState)
 				}
 				if poolMatched && timeoutMatched && stepsMatched {
 					allReloaded = true
@@ -1145,20 +1223,37 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 			}
 			postPatch[key] = value
 		}
+		// A controller may strip unrecognised fields when it replaces an entire
+		// entry. Only a runtime-only patch is safe in that case.
+		if _, changesPool := postPatch["secondary_model"]; changesPool && !request.ClearPool {
+			for _, raw := range rawJSONObjectFields(state.parsed.Models) {
+				for key := range rawJSONObjectFields(raw) {
+					if key != "description" && key != "effort" {
+						return nil, &NativeError{Code: "AGENT_CONFIG_CONFLICT", Status: http.StatusConflict, Message: "模型池含有当前版本无法保留的候选字段，未修改配置。"}
+					}
+				}
+			}
+		}
 		if len(postPatch) > 0 {
 			if _, postErr := s.kap.Request(ctx, http.MethodPost, "/config", postPatch); postErr != nil {
 				return nil, postErr
 			}
 		}
 		var rbErr error
-		afterEntries, afterDefault, afterTimeoutMs, afterSteps, rbErr = readBack()
+		afterState, rbErr = readBackStateCtx(ctx)
 		if rbErr != nil {
 			return nil, fmt.Errorf("已提交，无法读回核对：%w", rbErr)
 		}
-		matched := sameAgentEntries(expectedEntries, afterEntries) &&
-			expectedDefault == afterDefault &&
-			expectedTimeoutMs == afterTimeoutMs &&
-			expectedSteps == afterSteps
+		matched := sameAgentEntries(expectedEntries, afterState.entries) &&
+			expectedDefault == afterState.parsed.DefaultModel &&
+			sameStringSlice(expectedProviders, afterState.parsed.Providers) &&
+			expectedFollowMain == afterState.parsed.FollowMain &&
+			expectedRule == afterState.parsed.Rule &&
+			expectedTimeoutMs == afterState.timeoutMs &&
+			expectedSteps == afterState.maxSteps
+		if modern {
+			matched = sameAgentPoolStateV2(request, v2, afterState)
+		}
 		if !matched {
 			return nil, &NativeError{
 				Code:    "AGENT_CONFIG_CONFLICT",
@@ -1168,13 +1263,19 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 		}
 	}
 
+	afterEntries := nonNilAgentPoolEntries(afterState.entries)
+	afterProviders := nonNilStrings(afterState.parsed.Providers)
 	return agentPoolSetResult{
-		Revision:        agentPoolRevision(afterEntries, afterDefault, afterTimeoutMs, afterSteps),
+		PoolVersion:     agentPoolVersionV2,
+		Revision:        agentPoolStateRevision(afterEntries, afterProviders, afterState.parsed.FollowMain, afterState.parsed.Rule, afterState.parsed.DefaultModel, afterState.timeoutMs, afterState.maxSteps),
 		Entries:         afterEntries,
-		DefaultModel:    afterDefault,
-		TimeoutMinutes:  afterTimeoutMs / 60000,
-		TimeoutMs:       afterTimeoutMs,
-		MaxStepsPerTurn: afterSteps,
+		Providers:       afterProviders,
+		FollowMain:      afterState.parsed.FollowMain,
+		Rule:            afterState.parsed.Rule,
+		DefaultModel:    afterState.parsed.DefaultModel,
+		TimeoutMinutes:  afterState.timeoutMs / 60000,
+		TimeoutMs:       afterState.timeoutMs,
+		MaxStepsPerTurn: afterState.maxSteps,
 		ReadbackMatched: true,
 	}, nil
 }
@@ -1184,7 +1285,9 @@ func sameAgentEntries(expected, actual []agentPoolEntry) bool {
 		return false
 	}
 	for index := range expected {
-		if expected[index].Key != actual[index].Key || expected[index].Desc != actual[index].Desc {
+		if expected[index].Key != actual[index].Key ||
+			expected[index].Desc != actual[index].Desc ||
+			expected[index].Effort != actual[index].Effort {
 			return false
 		}
 	}

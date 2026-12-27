@@ -66,8 +66,9 @@ func lockConfigTOMLDir(dirPath string) (*flock.Flock, error) {
 
 // AgentPoolEntry identifies one model in Kimi Code's [secondary_model.models] pool.
 type AgentPoolEntry struct {
-	Key  string `json:"key"`
-	Desc string `json:"desc"`
+	Key    string `json:"key"`
+	Desc   string `json:"desc"`
+	Effort string `json:"effort,omitempty"`
 }
 
 type SectionBlock struct {
@@ -1043,6 +1044,7 @@ func SplitLinesPreserveEmpty(s string) []string {
 }
 
 type tomlScanState struct {
+	comment            string
 	inMultilineBasic   bool
 	inMultilineLiteral bool
 	bracketDepth       int
@@ -1055,6 +1057,7 @@ func (st *tomlScanState) atStatementBoundary() bool {
 }
 
 func (st *tomlScanState) advanceLine(line string) {
+	st.comment = ""
 	if st.syntaxErr != nil {
 		return
 	}
@@ -1113,6 +1116,7 @@ func (st *tomlScanState) advanceLine(line string) {
 		}
 		ch := line[i]
 		if ch == '#' {
+			st.comment = line[i:]
 			return
 		}
 		if strings.HasPrefix(line[i:], `"""`) {
@@ -2039,6 +2043,10 @@ func ValidateRewrittenAgentPoolTOMLWithRuntime(
 		}
 	}
 
+	return validateTOMLRuntimeIntPatches(normalized, doc, runtimePatches)
+}
+
+func validateTOMLRuntimeIntPatches(normalized string, doc map[string]any, runtimePatches []IntFieldPatch) error {
 	for _, patch := range runtimePatches {
 		if patch.Op == IntFieldKeep {
 			continue

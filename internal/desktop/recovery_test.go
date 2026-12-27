@@ -310,6 +310,8 @@ func TestCompactionPersistenceAndUncertainErrorClassification(t *testing.T) {
 				switch r.URL.Path {
 				case "/api/v1/sessions/s1":
 					writeNativeTestEnvelope(w, sess)
+				case "/api/v1/sessions/s1/goal":
+					writeNativeTestEnvelope(w, nil)
 				case "/api/v1/sessions/s1:compact":
 					w.WriteHeader(tc.statusCode)
 					_ = json.NewEncoder(w).Encode(map[string]any{"code": tc.statusCode, "msg": "compact err"})

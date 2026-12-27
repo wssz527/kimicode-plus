@@ -160,34 +160,276 @@ func saveRecoveryIntentWithGuard(ctx context.Context, s *NativeService, kind, id
 	return tx.Commit()
 }
 
-func upsertRecovery(ctx context.Context, s *NativeService, settings *AutomationSettings, kind, id, model, revision, title, status, note string, now time.Time) (bool, error) {
+func recoveryIntentBlocksDowngrade(intentRevision, intentState, revision string) bool {
+	if intentRevision == "" || intentRevision != revision {
+		return false
+	}
+	switch intentState {
+	case "pending", "unknown", "completed":
+		return true
+	default:
+		return false
+	}
+}
+
+func recoveryIntentBlocksCommit(intentRevision, intentState, revision string) bool {
+	if intentRevision == "" || intentRevision != revision {
+		return false
+	}
+	switch intentState {
+	case "pending", "unknown", "completed", "cancelled", "blocked":
+		return true
+	default:
+		return false
+	}
+}
+
+func recoveryIntentPreservedOnCancel(intentState string) bool {
+	switch intentState {
+	case "pending", "unknown", "completed":
+		return true
+	default:
+		return false
+	}
+}
+
+func recoveryUnconfirmedNote(kind, intentState string) string {
+	if kind == "planner" {
+		if intentState == "pending" {
+			return "上一轮规划重试结果尚未确认，为避免重复提交已暂停自动重试，请查看原任务进度，状态未变化时不会自动重试"
+		}
+		return "核心重启后无法确认旧重试结果，请查看原任务进度，状态未变化时不会自动重试"
+	}
+	if intentState == "pending" {
+		return "上一轮续跑请求结果尚未确认，为避免重复发送已暂停自动续跑，请查看原任务进度，状态未变化时不会自动重试"
+	}
+	return "核心重启后无法确认旧续跑结果，请查看原任务进度，状态未变化时不会自动重试"
+}
+
+func loadRecoveryIntentState(ctx context.Context, s *NativeService, kind, id string) (string, string, bool, error) {
+	if s.db == nil {
+		return "", "", false, nil
+	}
+	var revision, state string
+	err := s.db.QueryRowContext(ctx, `SELECT context_revision,state FROM automation_intents WHERE id=?`, recoveryIntentID(kind, id)).Scan(&revision, &state)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", false, nil
+	}
+	if err != nil {
+		return "", "", false, err
+	}
+	return revision, state, true, nil
+}
+
+func planRecoveryUpsert(settings *AutomationSettings, kind, id, revision, title, status, note, intentRevision, intentState string, now time.Time) (bool, bool) {
 	entryID := recoveryEntryID(kind, id)
 	entry := recoveryEntry(settings.Recovery.Entries, kind, id)
-	changed := false
 	nextAt := now.Add(time.Duration(settings.Recovery.IntervalSeconds) * time.Second).UTC().Format(time.RFC3339)
-	var intentRevision, intentState string
-	err := s.db.QueryRowContext(ctx, `SELECT context_revision,state FROM automation_intents WHERE id=?`, recoveryIntentID(kind, id)).Scan(&intentRevision, &intentState)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return false, err
-	}
 	if entry == nil {
-		if status == "WAITING" && intentRevision == revision && (intentState == "completed" || intentState == "unknown" || intentState == "cancelled") {
-			return false, nil
+		if recoveryIntentBlocksDowngrade(intentRevision, intentState, revision) {
+			return false, false
+		}
+		if status == "WAITING" && intentRevision == revision && intentState == "cancelled" {
+			return false, false
 		}
 		settings.Recovery.Entries = append(settings.Recovery.Entries, RecoveryEntry{ID: entryID, Kind: kind, Title: title, Status: status, NextAt: nextAt, Note: note})
-		changed = true
-	} else if intentRevision != revision {
+		return true, true
+	}
+	if intentRevision != revision {
+		entry.Title = title
 		entry.Status = status
 		entry.Note = note
 		entry.NextAt = nextAt
-		changed = true
+		return true, true
 	}
-	if changed {
+	if intentState == "pending" || intentState == "unknown" {
+		entryNote := entry.Note
+		if entry.Status != "UNKNOWN" || strings.TrimSpace(entryNote) == "" {
+			entryNote = recoveryUnconfirmedNote(kind, intentState)
+		}
+		return setRecoveryState(entry, "UNKNOWN", entryNote, ""), false
+	}
+	if status == "WAITING" && (intentState == "completed" || intentState == "cancelled") {
+		var removed bool
+		settings.Recovery.Entries, removed = removeRecovery(settings.Recovery.Entries, kind, id)
+		return removed, false
+	}
+	return false, false
+}
+
+func planManualWatchRecovery(settings *AutomationSettings, kind, id, revision, title, status, note, intentRevision, intentState string, now time.Time) (bool, bool) {
+	entry := recoveryEntry(settings.Recovery.Entries, kind, id)
+	nextAt := now.Add(time.Duration(settings.Recovery.IntervalSeconds) * time.Second).UTC().Format(time.RFC3339)
+	switch {
+	case intentRevision == revision && (intentState == "pending" || intentState == "unknown"):
+		unconfirmedNote := recoveryUnconfirmedNote(kind, intentState)
+		if entry == nil {
+			settings.Recovery.Entries = append(settings.Recovery.Entries, RecoveryEntry{
+				ID:     recoveryEntryID(kind, id),
+				Kind:   kind,
+				Title:  title,
+				Status: "UNKNOWN",
+				NextAt: "",
+				Note:   unconfirmedNote,
+			})
+			return true, false
+		}
+		entryNote := entry.Note
+		if entry.Status != "UNKNOWN" || strings.TrimSpace(entryNote) == "" {
+			entryNote = unconfirmedNote
+		}
+		changed := false
+		if entry.Title != title {
+			entry.Title = title
+			changed = true
+		}
+		if setRecoveryState(entry, "UNKNOWN", entryNote, "") {
+			changed = true
+		}
+		return changed, false
+	case intentRevision == revision && intentState == "completed":
+		if status == "WAITING" {
+			var removed bool
+			settings.Recovery.Entries, removed = removeRecovery(settings.Recovery.Entries, kind, id)
+			return removed, false
+		}
+		if entry == nil {
+			settings.Recovery.Entries = append(settings.Recovery.Entries, RecoveryEntry{
+				ID:     recoveryEntryID(kind, id),
+				Kind:   kind,
+				Title:  title,
+				Status: status,
+				NextAt: nextAt,
+				Note:   note,
+			})
+			return true, false
+		}
+		changed := false
+		if entry.Title != title {
+			entry.Title = title
+			changed = true
+		}
+		entryNextAt := entry.NextAt
+		if entryNextAt == "" {
+			entryNextAt = nextAt
+		}
+		if setRecoveryState(entry, status, note, entryNextAt) {
+			changed = true
+		}
+		return changed, false
+	case intentRevision == revision && entry != nil && intentState == "waiting":
+		changed := false
+		if entry.Title != title {
+			entry.Title = title
+			changed = true
+		}
+		if entry.Status == "WATCHING" && status == "WAITING" {
+			entryNextAt := entry.NextAt
+			if entryNextAt == "" {
+				entryNextAt = nextAt
+			}
+			if setRecoveryState(entry, status, note, entryNextAt) {
+				changed = true
+			}
+		} else if entry.Status == "ERROR" || entry.Status == "BLOCKED" {
+			if setRecoveryState(entry, status, note, nextAt) {
+				changed = true
+			}
+		}
+		return changed, false
+	default:
+		if entry == nil {
+			settings.Recovery.Entries = append(settings.Recovery.Entries, RecoveryEntry{
+				ID:     recoveryEntryID(kind, id),
+				Kind:   kind,
+				Title:  title,
+				Status: status,
+				NextAt: nextAt,
+				Note:   note,
+			})
+		} else {
+			entry.Title, entry.Status, entry.Note = title, status, note
+			entry.NextAt = nextAt
+		}
+		return true, true
+	}
+}
+
+func planUnwatchRecovery(settings *AutomationSettings, kind, id, intentState string) (bool, bool) {
+	var removed bool
+	settings.Recovery.Entries, removed = removeRecovery(settings.Recovery.Entries, kind, id)
+	if !removed {
+		return false, false
+	}
+	return true, !recoveryIntentPreservedOnCancel(intentState)
+}
+
+func canCommitRecoverySend(settings AutomationSettings, kind, id, revision, intentRevision, intentState string, intentErr error) bool {
+	if !settings.Recovery.Enabled || recoveryEntry(settings.Recovery.Entries, kind, id) == nil || intentErr != nil {
+		return false
+	}
+	if recoveryIntentBlocksCommit(intentRevision, intentState, revision) {
+		return false
+	}
+	if intentRevision != "" && intentRevision != revision {
+		return false
+	}
+	return true
+}
+
+func planContinueFallbackDecision(settings AutomationSettings, kind, id, revision, intentRevision, intentState string, intentErr error) (bool, string, string) {
+	if intentErr != nil || intentRevision != revision || intentState != "pending" {
+		return false, "", ""
+	}
+	if recoveryEntry(settings.Recovery.Entries, kind, id) == nil {
+		return false, "cancelled", "降级发送前用户已停止监听，已取消自动续跑"
+	}
+	if !settings.Recovery.Enabled {
+		return false, "waiting", "降级发送前自动恢复已关闭，已暂停续跑"
+	}
+	return true, "", ""
+}
+
+func planDefiniteRecoveryFailure(settings *AutomationSettings, kind, id, errMsg string, now time.Time) (string, string, bool) {
+	entry := recoveryEntry(settings.Recovery.Entries, kind, id)
+	if entry == nil {
+		return "cancelled", "用户已停止监听且上一轮恢复请求未被接受：" + errMsg, false
+	}
+	nextAt := ""
+	if settings.Recovery.Enabled {
+		nextAt = now.Add(time.Duration(settings.Recovery.IntervalSeconds) * time.Second).UTC().Format(time.RFC3339)
+	}
+	return "failed", errMsg, setRecoveryState(entry, "ERROR", errMsg, nextAt)
+}
+
+func applyRecoveryEntryUpdate(settings *AutomationSettings, kind, id, revision, intentRevision, intentState string, intentErr error, status, note, nextAt string) bool {
+	entry := recoveryEntry(settings.Recovery.Entries, kind, id)
+	if entry == nil {
+		return false
+	}
+	if status != "UNKNOWN" {
+		if intentErr != nil || recoveryIntentBlocksCommit(intentRevision, intentState, revision) {
+			return false
+		}
+		if !settings.Recovery.Enabled {
+			nextAt = ""
+		}
+	}
+	return setRecoveryState(entry, status, note, nextAt)
+}
+
+func upsertRecovery(ctx context.Context, s *NativeService, settings *AutomationSettings, kind, id, model, revision, title, status, note string, now time.Time) (bool, error) {
+	intentRevision, intentState, _, err := loadRecoveryIntentState(ctx, s, kind, id)
+	if err != nil {
+		return false, err
+	}
+	entryChanged, writeWaiting := planRecoveryUpsert(settings, kind, id, revision, title, status, note, intentRevision, intentState, now)
+	if writeWaiting {
 		if err := saveRecoveryIntent(ctx, s, kind, id, model, revision, "waiting", note, now); err != nil {
 			return false, err
 		}
 	}
-	return changed, nil
+	return entryChanged, nil
 }
 
 func removeRecovery(entries []RecoveryEntry, kind, id string) ([]RecoveryEntry, bool) {
@@ -245,31 +487,28 @@ func (s *NativeService) watchRecovery(ctx context.Context, input map[string]any)
 		s.automationMu.Unlock()
 		return settings.Recovery, err
 	}
-	changed, err := upsertRecovery(ctx, s, &settings, kind, id, model, revision, title, status, note, now)
+	intentRevision, intentState, _, err := loadRecoveryIntentState(ctx, s, kind, id)
 	if err != nil {
 		s.automationMu.Unlock()
 		return settings.Recovery, err
 	}
-	if !changed {
-		entry := recoveryEntry(settings.Recovery.Entries, kind, id)
-		nextAt := now.Add(time.Duration(settings.Recovery.IntervalSeconds) * time.Second).Format(time.RFC3339)
-		if entry == nil {
-			settings.Recovery.Entries = append(settings.Recovery.Entries, RecoveryEntry{ID: recoveryEntryID(kind, id), Kind: kind, Title: title, Status: status, NextAt: nextAt, Note: note})
-		} else {
-			entry.Title, entry.Status, entry.Note = title, status, note
-			entry.NextAt = nextAt
-		}
+	settingsChanged, writeWaiting := planManualWatchRecovery(&settings, kind, id, revision, title, status, note, intentRevision, intentState, now)
+	if writeWaiting {
 		if err = saveRecoveryIntent(ctx, s, kind, id, model, revision, "waiting", note, now); err != nil {
 			s.automationMu.Unlock()
 			return settings.Recovery, err
 		}
 	}
-	if err = s.storeAutomationSettings(ctx, settings); err != nil {
-		s.automationMu.Unlock()
-		return settings.Recovery, err
+	if settingsChanged {
+		if err = s.storeAutomationSettings(ctx, settings); err != nil {
+			s.automationMu.Unlock()
+			return settings.Recovery, err
+		}
 	}
 	s.automationMu.Unlock()
-	s.publishAutomationSettings(settings)
+	if settingsChanged {
+		s.publishAutomationSettings(settings)
+	}
 	return settings.Recovery, nil
 }
 
@@ -287,21 +526,22 @@ func (s *NativeService) unwatchRecovery(ctx context.Context, input map[string]an
 		s.automationMu.Unlock()
 		return settings.Recovery, err
 	}
-	var revision string
-	if err = s.db.QueryRowContext(ctx, `SELECT context_revision FROM automation_intents WHERE id=?`, recoveryIntentID(kind, id)).Scan(&revision); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	revision, intentState, _, err := loadRecoveryIntentState(ctx, s, kind, id)
+	if err != nil {
 		s.automationMu.Unlock()
 		return settings.Recovery, err
 	}
-	var removed bool
-	settings.Recovery.Entries, removed = removeRecovery(settings.Recovery.Entries, kind, id)
+	removed, writeCancelled := planUnwatchRecovery(&settings, kind, id, intentState)
 	if !removed {
 		s.automationMu.Unlock()
 		return settings.Recovery, nil
 	}
 	now := time.Now().UTC()
-	if err = saveRecoveryIntent(ctx, s, kind, id, "", revision, "cancelled", "用户已停止监听当前额度状态", now); err != nil {
-		s.automationMu.Unlock()
-		return settings.Recovery, err
+	if writeCancelled {
+		if err = saveRecoveryIntent(ctx, s, kind, id, "", revision, "cancelled", "用户已停止监听当前额度状态", now); err != nil {
+			s.automationMu.Unlock()
+			return settings.Recovery, err
+		}
 	}
 	if err = s.storeAutomationSettings(ctx, settings); err != nil {
 		s.automationMu.Unlock()
@@ -790,8 +1030,32 @@ func (s *NativeService) continueSessionLocked(ctx context.Context, input map[str
 		s.automationMu.Unlock()
 		return nil, errors.New("当前状态不允许执行会话续跑")
 	}
-	var intentRevision, intentState string
-	_ = s.db.QueryRowContext(ctx, `SELECT context_revision,state FROM automation_intents WHERE id=?`, recoveryIntentID("session", id)).Scan(&intentRevision, &intentState)
+	latestSnap, latestOK := s.automationSnapshot(id)
+	if !latestOK || !latestSnap.quota || contextRevision(latestSnap) != revision {
+		s.automationMu.Unlock()
+		return map[string]any{
+			"continued":       false,
+			"alreadyAdvanced": true,
+			"reason":          "session_state_changed",
+			"currentRevision": contextRevision(latestSnap),
+		}, nil
+	}
+	if goalAutomationBlocked(latestSnap) {
+		s.automationMu.Unlock()
+		if !latestSnap.goalKnown {
+			return nil, errors.New("Goal 状态不可用，无法确认硬预算，已拒绝续跑")
+		}
+		return nil, errors.New("Goal 已停止或达到硬预算，已拒绝续跑")
+	}
+	if latestSnap.session.Busy || latestSnap.session.MainTurnActive || pendingNativeInteraction(latestSnap) {
+		s.automationMu.Unlock()
+		return nil, errors.New("会话正在运行或等待处理，请先核对会话状态")
+	}
+	intentRevision, intentState, _, intentErr := loadRecoveryIntentState(ctx, s, "session", id)
+	if intentErr != nil {
+		s.automationMu.Unlock()
+		return nil, fmt.Errorf("无法核对续跑去重状态，已中止续跑：%w", intentErr)
+	}
 	if intentRevision == revision {
 		if intentState == "completed" {
 			s.automationMu.Unlock()
@@ -832,13 +1096,15 @@ func (s *NativeService) continueSessionLocked(ctx context.Context, input map[str
 	if sendErr != nil {
 		if isUncertainRecoveryError(sendErr) || ctx.Err() != nil {
 			persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			note := "多账号接力续跑结果未确认：" + sendErr.Error()
 			_ = saveRecoveryIntentWithGuard(persistCtx, s, "session", id, "", revision, "unknown", string(guardBytes), automationIntentReceipt{
 				Origin:    "recovery_continue",
 				TurnID:    snap.quotaTurnID,
 				State:     "unknown",
-				Note:      "多账号接力续跑结果未确认：" + sendErr.Error(),
+				Note:      note,
 				UpdatedAt: storage.SortableTime(time.Now().UTC()),
 			}, time.Now().UTC())
+			s.setRecoveryEntryState(persistCtx, "session", id, "UNKNOWN", note, "")
 			persistCancel()
 			return nil, sendErr
 		}
@@ -854,7 +1120,8 @@ func (s *NativeService) continueSessionLocked(ctx context.Context, input map[str
 		return nil, sendErr
 	}
 
-	_ = saveRecoveryIntentWithGuard(ctx, s, "session", id, "", revision, "completed", string(guardBytes), automationIntentReceipt{
+	persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	_ = saveRecoveryIntentWithGuard(persistCtx, s, "session", id, "", revision, "completed", string(guardBytes), automationIntentReceipt{
 		Origin:    "recovery_continue",
 		TurnID:    snap.quotaTurnID,
 		State:     "completed",
@@ -863,17 +1130,18 @@ func (s *NativeService) continueSessionLocked(ctx context.Context, input map[str
 	}, time.Now().UTC())
 	var publishSettings *AutomationSettings
 	s.automationMu.Lock()
-	if settings, readErr := s.automationSettings(ctx); readErr == nil {
+	if settings, readErr := s.automationSettings(persistCtx); readErr == nil {
 		var removed bool
 		settings.Recovery.Entries, removed = removeRecovery(settings.Recovery.Entries, "session", id)
 		if removed {
-			if storeErr := s.storeAutomationSettings(ctx, settings); storeErr == nil {
+			if storeErr := s.storeAutomationSettings(persistCtx, settings); storeErr == nil {
 				copied := settings
 				publishSettings = &copied
 			}
 		}
 	}
 	s.automationMu.Unlock()
+	persistCancel()
 	if publishSettings != nil {
 		s.publishAutomationSettings(*publishSettings)
 	}
@@ -974,6 +1242,102 @@ func (s *NativeService) setRecoveryEntryState(ctx context.Context, kind, id, sta
 		}
 		return setRecoveryState(entry, status, note, nextAt)
 	})
+}
+
+func (s *NativeService) setRecoveryEntryStateForRevision(ctx context.Context, kind, id, revision, status, note, nextAt string) {
+	_ = s.mutateRecoveryEntry(ctx, kind, id, func(settings *AutomationSettings, _ *RecoveryEntry) bool {
+		intentRevision, intentState, _, loadErr := loadRecoveryIntentState(ctx, s, kind, id)
+		return applyRecoveryEntryUpdate(settings, kind, id, revision, intentRevision, intentState, loadErr, status, note, nextAt)
+	})
+}
+
+func (s *NativeService) cancelRecoveryEntryAndIntent(ctx context.Context, kind, id, revision, note string, now time.Time) {
+	s.automationMu.Lock()
+	settings, err := s.automationSettings(ctx)
+	if err != nil {
+		s.automationMu.Unlock()
+		return
+	}
+	_, intentState, _, loadErr := loadRecoveryIntentState(ctx, s, kind, id)
+	var removed bool
+	settings.Recovery.Entries, removed = removeRecovery(settings.Recovery.Entries, kind, id)
+	if loadErr == nil && !recoveryIntentPreservedOnCancel(intentState) {
+		_ = saveRecoveryIntent(ctx, s, kind, id, "", revision, "cancelled", note, now)
+	}
+	var publish *AutomationSettings
+	if removed {
+		if storeErr := s.storeAutomationSettings(ctx, settings); storeErr == nil {
+			copied := settings
+			publish = &copied
+		}
+	}
+	s.automationMu.Unlock()
+	if publish != nil {
+		s.publishAutomationSettings(*publish)
+	}
+}
+
+func (s *NativeService) blockRecoveryEntryAndIntent(ctx context.Context, kind, id, revision, note string, now time.Time) {
+	s.automationMu.Lock()
+	settings, err := s.automationSettings(ctx)
+	if err != nil {
+		s.automationMu.Unlock()
+		return
+	}
+	intentRevision, intentState, _, loadErr := loadRecoveryIntentState(ctx, s, kind, id)
+	if loadErr != nil || recoveryIntentBlocksDowngrade(intentRevision, intentState, revision) || (intentRevision == revision && intentState == "cancelled") {
+		s.automationMu.Unlock()
+		return
+	}
+	entry := recoveryEntry(settings.Recovery.Entries, kind, id)
+	if entry == nil {
+		s.automationMu.Unlock()
+		return
+	}
+	_ = saveRecoveryIntent(ctx, s, kind, id, "", revision, "blocked", note, now)
+	var publish *AutomationSettings
+	if setRecoveryState(entry, "BLOCKED", note, "") {
+		if storeErr := s.storeAutomationSettings(ctx, settings); storeErr == nil {
+			copied := settings
+			publish = &copied
+		}
+	}
+	s.automationMu.Unlock()
+	if publish != nil {
+		s.publishAutomationSettings(*publish)
+	}
+}
+
+func (s *NativeService) finishDefiniteRecoveryFailure(ctx context.Context, kind, id, model, revision, guardJSON, origin, turnID, errMsg string, now time.Time) {
+	persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer persistCancel()
+
+	s.automationMu.Lock()
+	settings, readErr := s.automationSettings(persistCtx)
+	state := "failed"
+	receiptNote := errMsg
+	var publish *AutomationSettings
+	if readErr == nil {
+		var changed bool
+		state, receiptNote, changed = planDefiniteRecoveryFailure(&settings, kind, id, errMsg, now)
+		if changed {
+			if storeErr := s.storeAutomationSettings(persistCtx, settings); storeErr == nil {
+				copied := settings
+				publish = &copied
+			}
+		}
+	}
+	_ = saveRecoveryIntentWithGuard(persistCtx, s, kind, id, model, revision, state, guardJSON, automationIntentReceipt{
+		Origin:    origin,
+		TurnID:    turnID,
+		State:     state,
+		Note:      receiptNote,
+		UpdatedAt: storage.SortableTime(time.Now().UTC()),
+	}, time.Now().UTC())
+	s.automationMu.Unlock()
+	if publish != nil {
+		s.publishAutomationSettings(*publish)
+	}
 }
 
 func (s *NativeService) clearRecoveryRetry(ctx context.Context, kind, id string) {
@@ -1079,32 +1443,39 @@ func (s *NativeService) recoveryTick(ctx context.Context, settings AutomationSet
 		}
 		kind, id := pending.Kind, strings.TrimPrefix(pending.ID, pending.Kind+":")
 		if kind == "planner" {
+			if planner == nil {
+				continue
+			}
 			thread, exists := threadByID[id]
 			if !exists || thread.Status != "quota" {
-				s.removeRecoveryEntry(ctx, kind, id)
-				_ = saveRecoveryIntent(ctx, s, kind, id, "", "", "cancelled", "线程已离开额度等待，不自动重发", now)
+				cancelRevision := ""
+				if exists {
+					cancelRevision = strconv.FormatUint(thread.Revision, 10)
+				}
+				s.cancelRecoveryEntryAndIntent(ctx, kind, id, cancelRevision, "线程已离开额度等待，不自动重发", now)
 				continue
 			}
 			revision := strconv.FormatUint(thread.Revision, 10)
-			var intentRevision, intentState string
-			_ = s.db.QueryRowContext(ctx, `SELECT context_revision,state FROM automation_intents WHERE id=?`, recoveryIntentID(kind, id)).Scan(&intentRevision, &intentState)
+			intentRevision, intentState, _, intentErr := loadRecoveryIntentState(ctx, s, kind, id)
+			if intentErr != nil {
+				continue
+			}
 			if intentRevision != revision {
-				_ = s.mutateRecoveryEntry(ctx, kind, id, func(st *AutomationSettings, _ *RecoveryEntry) bool {
+				_ = s.mutateRecoveryEntry(ctx, kind, id, func(st *AutomationSettings, entry *RecoveryEntry) bool {
+					if entry == nil {
+						return false
+					}
 					updated, _ := upsertRecovery(ctx, s, st, kind, id, thread.Model, revision, thread.Title, "WAITING", "规划线程产生了新的额度等待", now)
 					return updated
 				})
 				continue
 			}
-			if intentState == "completed" {
+			if intentState == "completed" || intentState == "cancelled" {
 				s.removeRecoveryEntry(ctx, kind, id)
 				continue
 			}
 			if intentState == "unknown" || intentState == "pending" {
-				note := "核心重启后无法确认旧重试结果，请核对后重新监听"
-				if intentState == "pending" {
-					note = "上一轮规划重试结果尚未确认，为避免重复提交已暂停自动重试，请核对后重新监听"
-				}
-				s.setRecoveryEntryState(ctx, kind, id, "UNKNOWN", note, "")
+				s.setRecoveryEntryState(ctx, kind, id, "UNKNOWN", recoveryUnconfirmedNote(kind, intentState), "")
 				continue
 			}
 			if !recoveryEnabled {
@@ -1121,7 +1492,7 @@ func (s *NativeService) recoveryTick(ctx context.Context, settings AutomationSet
 			if !consumeOK {
 				leaveCommit()
 				nextAt := now.Add(time.Duration(intervalSeconds) * time.Second).Format(time.RFC3339)
-				s.setRecoveryEntryState(ctx, kind, id, "WAITING", "当前账号已有正在进行的自动消费操作，稍后重试", nextAt)
+				s.setRecoveryEntryStateForRevision(ctx, kind, id, revision, "WAITING", "当前账号已有正在进行的自动消费操作，稍后重试", nextAt)
 				continue
 			}
 
@@ -1132,21 +1503,22 @@ func (s *NativeService) recoveryTick(ctx context.Context, settings AutomationSet
 				leaveCommit()
 				return nil
 			}
-			curRev, curState := "", ""
-			_ = s.db.QueryRowContext(ctx, `SELECT context_revision,state FROM automation_intents WHERE id=?`, recoveryIntentID(kind, id)).Scan(&curRev, &curState)
-			if curRev == revision && (curState == "pending" || curState == "unknown" || curState == "completed") {
+			curSettings, settingsErr := s.automationSettings(ctx)
+			curRev, curState, _, curIntentErr := loadRecoveryIntentState(ctx, s, kind, id)
+			if settingsErr != nil || !canCommitRecoverySend(curSettings, kind, id, revision, curRev, curState, curIntentErr) {
 				s.automationMu.Unlock()
 				releaseConsume()
 				leaveCommit()
 				continue
 			}
+			intervalSeconds = curSettings.Recovery.IntervalSeconds
 			guardBytes, _ := json.Marshal(automationIntentGuard{
 				Principal:        binding,
 				ExpectedRevision: revision,
 				OriginKind:       "planner_retry",
 			})
 			nextAt := now.Add(time.Duration(intervalSeconds) * time.Second).Format(time.RFC3339)
-			intentErr := saveRecoveryIntentWithGuard(ctx, s, kind, id, thread.Model, revision, "pending", string(guardBytes), automationIntentReceipt{
+			intentErr = saveRecoveryIntentWithGuard(ctx, s, kind, id, thread.Model, revision, "pending", string(guardBytes), automationIntentReceipt{
 				Origin:    "recovery_planner",
 				State:     "pending",
 				Note:      "受控重试已提交",
@@ -1156,18 +1528,21 @@ func (s *NativeService) recoveryTick(ctx context.Context, settings AutomationSet
 				s.automationMu.Unlock()
 				releaseConsume()
 				leaveCommit()
-				s.setRecoveryEntryState(ctx, kind, id, "ERROR", "无法记录规划重试意图，已跳过本轮重试："+intentErr.Error(), nextAt)
+				s.setRecoveryEntryStateForRevision(ctx, kind, id, revision, "ERROR", "无法记录规划重试意图，已跳过本轮重试："+intentErr.Error(), nextAt)
 				continue
 			}
-			if curSettings, readErr := s.automationSettings(ctx); readErr == nil {
-				if curEntry := recoveryEntry(curSettings.Recovery.Entries, kind, id); curEntry != nil {
-					curEntry.NextAt = nextAt
-					if s.storeAutomationSettings(ctx, curSettings) == nil {
-						s.publishAutomationSettings(curSettings)
-					}
+			var publishCommitSettings *AutomationSettings
+			if curEntry := recoveryEntry(curSettings.Recovery.Entries, kind, id); curEntry != nil {
+				curEntry.NextAt = nextAt
+				if s.storeAutomationSettings(ctx, curSettings) == nil {
+					copied := curSettings
+					publishCommitSettings = &copied
 				}
 			}
 			s.automationMu.Unlock()
+			if publishCommitSettings != nil {
+				s.publishAutomationSettings(*publishCommitSettings)
+			}
 
 			_, retryErr := planner.PlannerAction(ctx, "planner.retry", []byte(fmt.Sprintf(`{"id":%q,"revision":%d}`, id, thread.Revision)))
 			releaseConsume()
@@ -1175,7 +1550,7 @@ func (s *NativeService) recoveryTick(ctx context.Context, settings AutomationSet
 
 			if retryErr != nil {
 				if isUncertainRecoveryError(retryErr) || ctx.Err() != nil {
-					note := "规划重试请求结果不确定，为避免重复提交已暂停自动重试，请核对后重新监听"
+					note := "规划重试请求结果不确定，为避免重复提交已暂停自动重试，请查看原任务进度，状态未变化时不会自动重试"
 					persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 					persistErr := saveRecoveryIntentWithGuard(persistCtx, s, kind, id, thread.Model, revision, "unknown", string(guardBytes), automationIntentReceipt{
 						Origin:    "recovery_planner",
@@ -1183,35 +1558,32 @@ func (s *NativeService) recoveryTick(ctx context.Context, settings AutomationSet
 						Note:      note,
 						UpdatedAt: storage.SortableTime(time.Now().UTC()),
 					}, time.Now().UTC())
-					persistCancel()
 					if persistErr != nil {
 						note += "（状态落盘失败，已保留 pending 保护：" + persistErr.Error() + "）"
 					}
-					s.setRecoveryEntryState(ctx, kind, id, "UNKNOWN", note, "")
+					s.setRecoveryEntryState(persistCtx, kind, id, "UNKNOWN", note, "")
+					persistCancel()
 					continue
 				}
-				persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-				_ = saveRecoveryIntentWithGuard(persistCtx, s, kind, id, thread.Model, revision, "failed", string(guardBytes), automationIntentReceipt{
-					Origin:    "recovery_planner",
-					State:     "failed",
-					Note:      retryErr.Error(),
-					UpdatedAt: storage.SortableTime(time.Now().UTC()),
-				}, time.Now().UTC())
-				persistCancel()
-				s.setRecoveryEntryState(ctx, kind, id, "ERROR", retryErr.Error(), nextAt)
+				s.finishDefiniteRecoveryFailure(ctx, kind, id, thread.Model, revision, string(guardBytes), "recovery_planner", "", retryErr.Error(), now)
 				continue
 			}
-			_ = saveRecoveryIntentWithGuard(ctx, s, kind, id, thread.Model, revision, "completed", string(guardBytes), automationIntentReceipt{
+			persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			_ = saveRecoveryIntentWithGuard(persistCtx, s, kind, id, thread.Model, revision, "completed", string(guardBytes), automationIntentReceipt{
 				Origin:    "recovery_planner",
 				State:     "completed",
 				Note:      "规划器已接受原任务重试，未追加重复用户消息",
 				UpdatedAt: storage.SortableTime(time.Now().UTC()),
 			}, time.Now().UTC())
-			s.removeRecoveryEntry(ctx, kind, id)
+			s.removeRecoveryEntry(persistCtx, kind, id)
+			persistCancel()
 			continue
 		}
 
 		// Session recovery Prepare phase (NO automationMu, NO commit barrier).
+		if s.sessionAutomationHeld(ctx, id) {
+			continue
+		}
 		snapshot, exists := s.automationSnapshot(id)
 		if !exists {
 			s.mu.Lock()
@@ -1221,7 +1593,15 @@ func (s *NativeService) recoveryTick(ctx context.Context, settings AutomationSet
 			if readErr != nil {
 				s.endSessionRead(id)
 				nextAt := now.Add(time.Duration(intervalSeconds) * time.Second).Format(time.RFC3339)
-				s.setRecoveryEntryState(ctx, kind, id, "ERROR", readErr.Error(), nextAt)
+				_ = s.mutateRecoveryEntry(ctx, kind, id, func(st *AutomationSettings, entry *RecoveryEntry) bool {
+					if entry == nil || entry.Status == "UNKNOWN" {
+						return false
+					}
+					if !st.Recovery.Enabled {
+						nextAt = ""
+					}
+					return setRecoveryState(entry, "ERROR", readErr.Error(), nextAt)
+				})
 				continue
 			}
 			s.mu.Lock()
@@ -1255,43 +1635,41 @@ func (s *NativeService) recoveryTick(ctx context.Context, settings AutomationSet
 		}
 		if !snapshot.quota {
 			if pending.Status != "WATCHING" {
-				s.removeRecoveryEntry(ctx, kind, id)
-				_ = saveRecoveryIntent(ctx, s, kind, id, "", contextRevision(snapshot), "cancelled", "会话已由新活动接管或不再处于额度错误，不自动续跑", now)
+				s.cancelRecoveryEntryAndIntent(ctx, kind, id, contextRevision(snapshot), "会话已由新活动接管或不再处于额度错误，不自动续跑", now)
 			}
 			continue
 		}
 		revision := contextRevision(snapshot)
-		var intentRevision, intentState string
-		_ = s.db.QueryRowContext(ctx, `SELECT context_revision,state FROM automation_intents WHERE id=?`, recoveryIntentID(kind, id)).Scan(&intentRevision, &intentState)
+		intentRevision, intentState, _, intentErr := loadRecoveryIntentState(ctx, s, kind, id)
+		if intentErr != nil {
+			continue
+		}
 		if intentRevision != revision {
-			_ = s.mutateRecoveryEntry(ctx, kind, id, func(st *AutomationSettings, _ *RecoveryEntry) bool {
+			_ = s.mutateRecoveryEntry(ctx, kind, id, func(st *AutomationSettings, entry *RecoveryEntry) bool {
+				if entry == nil {
+					return false
+				}
 				updated, _ := upsertRecovery(ctx, s, st, kind, id, "", revision, snapshot.session.Title, "WAITING", "官方会话产生了新的额度等待", now)
 				return updated
 			})
 			continue
 		}
-		if intentState == "completed" {
+		if intentState == "completed" || intentState == "cancelled" {
 			s.removeRecoveryEntry(ctx, kind, id)
 			continue
 		}
 		if intentState == "unknown" || intentState == "pending" {
-			note := "核心重启后无法确认旧续跑结果，请核对后重新监听"
-			if intentState == "pending" {
-				note = "上一轮续跑请求结果尚未确认，为避免重复发送已暂停自动续跑，请核对后重新监听"
-			}
-			s.setRecoveryEntryState(ctx, kind, id, "UNKNOWN", note, "")
+			s.setRecoveryEntryState(ctx, kind, id, "UNKNOWN", recoveryUnconfirmedNote(kind, intentState), "")
 			continue
 		}
 		attr := s.classifySessionRateLimit(ctx, snapshot, cfg)
 		if attr.FailureClass == "keepalive_probe" {
-			s.removeRecoveryEntry(ctx, kind, id)
-			_ = saveRecoveryIntent(ctx, s, kind, id, "", revision, "cancelled", "保活探针触发的 429 不自动续跑", now)
+			s.cancelRecoveryEntryAndIntent(ctx, kind, id, revision, "保活探针触发的 429 不自动续跑", now)
 			continue
 		}
 		if attr.ProviderType != ProviderTypeSubscription {
 			note := "非订阅或未知提供商的 429 不得自动触发 Kimi 订阅恢复"
-			s.setRecoveryEntryState(ctx, kind, id, "BLOCKED", note, "")
-			_ = saveRecoveryIntent(ctx, s, kind, id, "", revision, "blocked", note, now)
+			s.blockRecoveryEntryAndIntent(ctx, kind, id, revision, note, now)
 			continue
 		}
 		if !snapshot.goalKnown {
@@ -1306,16 +1684,16 @@ func (s *NativeService) recoveryTick(ctx context.Context, settings AutomationSet
 			if !snapshot.goalKnown {
 				note = "Goal 状态不可用，无法确认硬预算，未自动续跑"
 			}
-			s.setRecoveryEntryState(ctx, kind, id, "BLOCKED", note, "")
-			_ = saveRecoveryIntent(ctx, s, kind, id, "", revision, "blocked", note, now)
+			s.blockRecoveryEntryAndIntent(ctx, kind, id, revision, note, now)
 			continue
 		}
 		if snapshot.session.Busy || snapshot.session.MainTurnActive || pendingNativeInteraction(snapshot) {
-			_ = s.mutateRecoveryEntry(ctx, kind, id, func(_ *AutomationSettings, entry *RecoveryEntry) bool {
+			_ = s.mutateRecoveryEntry(ctx, kind, id, func(st *AutomationSettings, entry *RecoveryEntry) bool {
 				if entry == nil {
 					return false
 				}
-				return setRecoveryState(entry, "PAUSED", "会话运行中或等待审批，不自动续跑", entry.NextAt)
+				curRev, curState, _, loadErr := loadRecoveryIntentState(ctx, s, kind, id)
+				return applyRecoveryEntryUpdate(st, kind, id, revision, curRev, curState, loadErr, "PAUSED", "会话运行中或等待审批，不自动续跑", entry.NextAt)
 			})
 			continue
 		}
@@ -1327,20 +1705,19 @@ func (s *NativeService) recoveryTick(ctx context.Context, settings AutomationSet
 		binding, bindingOK, bindingErr := s.resolveLivePrincipalBinding(ctx)
 		if bindingErr != nil || !bindingOK {
 			nextAt := now.Add(time.Duration(intervalSeconds) * time.Second).Format(time.RFC3339)
-			s.setRecoveryEntryState(ctx, kind, id, "WAITING", "无法确认当前订阅账号绑定，已暂停自动续跑", nextAt)
+			s.setRecoveryEntryStateForRevision(ctx, kind, id, revision, "WAITING", "无法确认当前订阅账号绑定，已暂停自动续跑", nextAt)
 			continue
 		}
 		if attr.BillingPrincipal != "" && attr.BillingPrincipal != principalKey(binding.UserID, binding.WorkspaceID) {
 			note := "当前活动订阅账号与 429 所属计费主体不一致，已停止自动恢复（如需跨账号请使用接力续跑）"
-			s.setRecoveryEntryState(ctx, kind, id, "BLOCKED", note, "")
-			_ = saveRecoveryIntent(ctx, s, kind, id, "", revision, "blocked", note, now)
+			s.blockRecoveryEntryAndIntent(ctx, kind, id, revision, note, now)
 			continue
 		}
 
 		loadUsage()
 		if usageErr != nil {
 			nextAt := now.Add(time.Duration(intervalSeconds) * time.Second).Format(time.RFC3339)
-			s.setRecoveryEntryState(ctx, kind, id, "ERROR", usageErr.Error(), nextAt)
+			s.setRecoveryEntryStateForRevision(ctx, kind, id, revision, "ERROR", usageErr.Error(), nextAt)
 			continue
 		}
 		available, reset, known := managedQuotaAvailability(usage, now)
@@ -1353,19 +1730,19 @@ func (s *NativeService) recoveryTick(ctx context.Context, settings AutomationSet
 			if !reset.IsZero() {
 				nextAt = reset.Format(time.RFC3339)
 			}
-			s.setRecoveryEntryState(ctx, kind, id, "WAITING", note, nextAt)
+			s.setRecoveryEntryStateForRevision(ctx, kind, id, revision, "WAITING", note, nextAt)
 			continue
 		}
 		if s.quota != nil {
 			summary, summaryOK := s.readCombinedSubscriptionQuota(ctx, binding, now, true)
 			if !summaryOK {
 				nextAt := now.Add(time.Duration(intervalSeconds) * time.Second).Format(time.RFC3339)
-				s.setRecoveryEntryState(ctx, kind, id, "WAITING", "订阅额度状态暂不可用，等待实时刷新确认", nextAt)
+				s.setRecoveryEntryStateForRevision(ctx, kind, id, revision, "WAITING", "订阅额度状态暂不可用，等待实时刷新确认", nextAt)
 				continue
 			}
 			if _, admOK, _, admReason := evaluateSubscriptionQuotaAdmission(summary, false, 1, now); !admOK {
 				nextAt := now.Add(time.Duration(intervalSeconds) * time.Second).Format(time.RFC3339)
-				s.setRecoveryEntryState(ctx, kind, id, "WAITING", admReason, nextAt)
+				s.setRecoveryEntryStateForRevision(ctx, kind, id, revision, "WAITING", admReason, nextAt)
 				continue
 			}
 		}
@@ -1379,7 +1756,7 @@ func (s *NativeService) recoveryTick(ctx context.Context, settings AutomationSet
 		if !consumeOK {
 			leaveCommit()
 			nextAt := now.Add(time.Duration(intervalSeconds) * time.Second).Format(time.RFC3339)
-			s.setRecoveryEntryState(ctx, kind, id, "WAITING", "当前账号已有正在进行的自动消费操作，稍后重试", nextAt)
+			s.setRecoveryEntryStateForRevision(ctx, kind, id, revision, "WAITING", "当前账号已有正在进行的自动消费操作，稍后重试", nextAt)
 			continue
 		}
 
@@ -1389,6 +1766,14 @@ func (s *NativeService) recoveryTick(ctx context.Context, settings AutomationSet
 			releaseConsume()
 			leaveCommit()
 			return nil
+		}
+		curSettings, settingsErr := s.automationSettings(ctx)
+		curRev, curState, _, curIntentErr := loadRecoveryIntentState(ctx, s, kind, id)
+		if settingsErr != nil || !canCommitRecoverySend(curSettings, kind, id, revision, curRev, curState, curIntentErr) {
+			s.automationMu.Unlock()
+			releaseConsume()
+			leaveCommit()
+			continue
 		}
 		latestSnap, latestOK := s.automationSnapshot(id)
 		if !latestOK || !latestSnap.quota || contextRevision(latestSnap) != revision || goalAutomationBlocked(latestSnap) || latestSnap.session.Busy || latestSnap.session.MainTurnActive || pendingNativeInteraction(latestSnap) {
@@ -1410,14 +1795,17 @@ func (s *NativeService) recoveryTick(ctx context.Context, settings AutomationSet
 			leaveCommit()
 			continue
 		}
-		var curRev, curState string
-		_ = s.db.QueryRowContext(ctx, `SELECT context_revision,state FROM automation_intents WHERE id=?`, recoveryIntentID(kind, id)).Scan(&curRev, &curState)
-		if curRev == revision && (curState == "pending" || curState == "unknown" || curState == "completed") {
+		// Reserve through native continue and its optional fallback. No hold lock spans I/O.
+		releaseSession, holdErr := s.beginSessionAutomation(ctx, id)
+		if holdErr != nil {
 			s.automationMu.Unlock()
 			releaseConsume()
 			leaveCommit()
 			continue
 		}
+		releaseAccount := releaseConsume
+		releaseConsume = func() { releaseSession(); releaseAccount() }
+		intervalSeconds = curSettings.Recovery.IntervalSeconds
 		guardBytes, _ := json.Marshal(automationIntentGuard{
 			Principal:        binding,
 			ExpectedTurnID:   latestSnap.quotaTurnID,
@@ -1437,7 +1825,7 @@ func (s *NativeService) recoveryTick(ctx context.Context, settings AutomationSet
 			releaseConsume()
 			leaveCommit()
 			nextAt := now.Add(time.Duration(intervalSeconds) * time.Second).Format(time.RFC3339)
-			s.setRecoveryEntryState(ctx, kind, id, "ERROR", "无法写入续跑意图，已中止本次提交："+err.Error(), nextAt)
+			s.setRecoveryEntryStateForRevision(ctx, kind, id, revision, "ERROR", "无法写入续跑意图，已中止本次提交："+err.Error(), nextAt)
 			continue
 		}
 		s.automationMu.Unlock()
@@ -1453,16 +1841,55 @@ func (s *NativeService) recoveryTick(ctx context.Context, settings AutomationSet
 			} else if !latestExists2 || !latestSnap2.quota || contextRevision(latestSnap2) != revision || goalAutomationBlocked(latestSnap2) || latestSnap2.session.Busy || latestSnap2.session.MainTurnActive || pendingNativeInteraction(latestSnap2) || s.isSafe() || s.isAutomationPausedForSwitch() || liveErr2 != nil || !liveOK2 || !SameExecutionBinding(binding, liveBinding2) {
 				releaseConsume()
 				leaveCommit()
-				s.removeRecoveryEntry(ctx, kind, id)
-				_ = saveRecoveryIntentWithGuard(ctx, s, kind, id, "", revision, "cancelled", string(guardBytes), automationIntentReceipt{
+				persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				s.removeRecoveryEntry(persistCtx, kind, id)
+				_ = saveRecoveryIntentWithGuard(persistCtx, s, kind, id, "", revision, "cancelled", string(guardBytes), automationIntentReceipt{
 					Origin:    "recovery_continue",
 					TurnID:    latestSnap.quotaTurnID,
 					State:     "cancelled",
 					Note:      "降级发送前检测到会话状态或账号绑定已变化，已取消自动续跑",
 					UpdatedAt: storage.SortableTime(time.Now().UTC()),
 				}, time.Now().UTC())
+				persistCancel()
 				continue
 			} else {
+				s.automationMu.Lock()
+				fbSettings, fbSettingsErr := s.automationSettings(ctx)
+				fbRev, fbState, _, fbIntentErr := loadRecoveryIntentState(ctx, s, kind, id)
+				allowFallback := false
+				abortState, abortNote := "", ""
+				if fbSettingsErr == nil {
+					allowFallback, abortState, abortNote = planContinueFallbackDecision(fbSettings, kind, id, revision, fbRev, fbState, fbIntentErr)
+				}
+				var publishFallback *AutomationSettings
+				if !allowFallback && abortState != "" {
+					persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+					_ = saveRecoveryIntentWithGuard(persistCtx, s, kind, id, "", revision, abortState, string(guardBytes), automationIntentReceipt{
+						Origin:    "recovery_continue",
+						TurnID:    latestSnap.quotaTurnID,
+						State:     abortState,
+						Note:      abortNote,
+						UpdatedAt: storage.SortableTime(time.Now().UTC()),
+					}, time.Now().UTC())
+					if abortState == "waiting" {
+						if fbEntry := recoveryEntry(fbSettings.Recovery.Entries, kind, id); fbEntry != nil && setRecoveryState(fbEntry, fbEntry.Status, fbEntry.Note, "") {
+							if s.storeAutomationSettings(persistCtx, fbSettings) == nil {
+								copied := fbSettings
+								publishFallback = &copied
+							}
+						}
+					}
+					persistCancel()
+				}
+				s.automationMu.Unlock()
+				if !allowFallback {
+					releaseConsume()
+					leaveCommit()
+					if publishFallback != nil {
+						s.publishAutomationSettings(*publishFallback)
+					}
+					continue
+				}
 				resumeMode = "prompt"
 				resumeNote = "续跑消息已被官方接收；任务结果仍以会话事件为准"
 				resumeRes, sendErr = s.sendPrompt(ctx, map[string]any{"id": id, "text": "额度已恢复，请继续上一个未完成的任务。先核对已有结果和工具状态，不要重复已完成的操作。", "mode": "inherit"})
@@ -1482,48 +1909,42 @@ func (s *NativeService) recoveryTick(ctx context.Context, settings AutomationSet
 					Note:      note,
 					UpdatedAt: storage.SortableTime(time.Now().UTC()),
 				}, time.Now().UTC())
-				persistCancel()
 				if persistErr != nil {
 					note += "（状态落盘失败，已保留 pending 保护：" + persistErr.Error() + "）"
 				}
-				s.setRecoveryEntryState(ctx, kind, id, "UNKNOWN", note, "")
+				s.setRecoveryEntryState(persistCtx, kind, id, "UNKNOWN", note, "")
+				persistCancel()
 				continue
 			}
 			var nativeErr *NativeError
 			if errors.As(sendErr, &nativeErr) && nativeErr.NativeCode == 40940 {
 				if latestSnap3, latestExists3, refErr := s.refreshAutomationSnapshot(ctx, id, time.Now().UTC()); refErr == nil && (!latestExists3 || !latestSnap3.quota || contextRevision(latestSnap3) != revision) {
-					s.removeRecoveryEntry(ctx, kind, id)
-					_ = saveRecoveryIntentWithGuard(ctx, s, kind, id, "", revision, "cancelled", string(guardBytes), automationIntentReceipt{
+					persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+					s.removeRecoveryEntry(persistCtx, kind, id)
+					_ = saveRecoveryIntentWithGuard(persistCtx, s, kind, id, "", revision, "cancelled", string(guardBytes), automationIntentReceipt{
 						Origin:    "recovery_" + resumeMode,
 						TurnID:    latestSnap.quotaTurnID,
 						State:     "cancelled",
 						Note:      "目标回合已不可续跑且会话已有新进展，已取消自动续跑",
 						UpdatedAt: storage.SortableTime(time.Now().UTC()),
 					}, time.Now().UTC())
+					persistCancel()
 					continue
 				}
 			}
-			nextAt := now.Add(time.Duration(intervalSeconds) * time.Second).Format(time.RFC3339)
-			persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			_ = saveRecoveryIntentWithGuard(persistCtx, s, kind, id, "", revision, "failed", string(guardBytes), automationIntentReceipt{
-				Origin:    "recovery_" + resumeMode,
-				TurnID:    latestSnap.quotaTurnID,
-				State:     "failed",
-				Note:      sendErr.Error(),
-				UpdatedAt: storage.SortableTime(time.Now().UTC()),
-			}, time.Now().UTC())
-			persistCancel()
-			s.setRecoveryEntryState(ctx, kind, id, "ERROR", sendErr.Error(), nextAt)
+			s.finishDefiniteRecoveryFailure(ctx, kind, id, "", revision, string(guardBytes), "recovery_"+resumeMode, latestSnap.quotaTurnID, sendErr.Error(), now)
 			continue
 		}
-		_ = saveRecoveryIntentWithGuard(ctx, s, kind, id, "", revision, "completed", string(guardBytes), automationIntentReceipt{
+		persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		_ = saveRecoveryIntentWithGuard(persistCtx, s, kind, id, "", revision, "completed", string(guardBytes), automationIntentReceipt{
 			Origin:    "recovery_" + resumeMode,
 			TurnID:    latestSnap.quotaTurnID,
 			State:     "completed",
 			Note:      resumeNote,
 			UpdatedAt: storage.SortableTime(time.Now().UTC()),
 		}, time.Now().UTC())
-		s.removeRecoveryEntry(ctx, kind, id)
+		s.removeRecoveryEntry(persistCtx, kind, id)
+		persistCancel()
 		resumedTurnID := extractResumedTurnID(resumeRes)
 		s.bus.Publish("recovery", func() map[string]any {
 			eventID, at := newEventIdentity()

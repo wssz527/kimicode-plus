@@ -715,6 +715,22 @@ function createOnboardingGuide(doc, { defaultFlow = "keepalive", initialOpen = f
 
 // plugins/cache-guard-src/src/ui/session-card.js
 var WHEEL_ITEM_HEIGHT = 36;
+function getViewHours(view) {
+  if (!view || typeof view !== "object") return null;
+  if (view.pinned && Number(view.pinnedDurationMinutes) > 0) {
+    return clampLeaseHours(Math.round(Number(view.pinnedDurationMinutes) / 60));
+  }
+  if (view.untilAt) {
+    const ms = new Date(view.untilAt).getTime() - Date.now();
+    if (Number.isFinite(ms) && ms > 0) {
+      return clampLeaseHours(Math.round(ms / 36e5));
+    }
+  }
+  if (Number(view.durationMinutes) > 0) {
+    return clampLeaseHours(Math.round(Number(view.durationMinutes) / 60));
+  }
+  return null;
+}
 function createSessionLeaseCard(ctx, doc, controller, options = {}) {
   const { state } = controller;
   const kit = ctx.ui?.kit;
@@ -785,6 +801,7 @@ function createSessionLeaseCard(ctx, doc, controller, options = {}) {
       if (Date.now() < ignoreScrollUntil) return;
       clearTimeout(snapTimer);
       snapTimer = setTimeout(() => {
+        if (state.saving) return;
         const idx = Math.max(0, Math.min(HOUR_OPTIONS.length - 1, Math.round((wheelCol.scrollTop || 0) / WHEEL_ITEM_HEIGHT)));
         const h = HOUR_OPTIONS[idx];
         if (h !== state.hoursDraft) controller.setHours(h);
@@ -861,7 +878,10 @@ function createSessionLeaseCard(ctx, doc, controller, options = {}) {
   errorTextEl.setAttribute("role", "alert");
   const retryBtn = createNode(doc, "button", "ekdp-cg-btn ekdp-cg-btn--ghost", "重试读取");
   retryBtn.type = "button";
-  disposers.push(listen(retryBtn, "click", () => void controller.load(true)));
+  disposers.push(listen(retryBtn, "click", () => {
+    if (state.saving || state.loading || !state.id) return;
+    void controller.load(true);
+  }));
   errorBox.append(errorTextEl, retryBtn);
   errorBox.hidden = true;
   wheelSection.append(wheelHeader, wheelFrame, presetRow, wheelHint, actionStopped, actionRunning, statusLine, alertBox, errorBox);
@@ -883,19 +903,39 @@ function createSessionLeaseCard(ctx, doc, controller, options = {}) {
     const view = state.view;
     const hours = clampLeaseHours(state.hoursDraft);
     const hasSession = Boolean(state.id);
-    const isRunning = Boolean(view?.inFlight || view?.leaseId && view.effectiveEnabled && view.state !== "stopped");
-    const isPinned = Boolean(view?.pinned);
-    const stopAlert = friendlyStopAlert(view?.stoppedReason, view?.stoppedDetail);
+    const hasView = Boolean(
+      hasSession && view && typeof view === "object" && view.sessionId === state.id && typeof view.effectiveEnabled === "boolean"
+    );
+    const isUnconfirmed = Boolean(state.saveUnconfirmed);
+    const isReadFailed = Boolean(state.readFailed);
+    const hasReliableView = hasSession && hasView && !isReadFailed && !isUnconfirmed;
+    const canMutate = hasReliableView && !state.saving && !state.loading;
+    const isRunning = hasReliableView && Boolean(view.inFlight || view.leaseId && view.effectiveEnabled && view.state !== "stopped");
+    const isPinned = hasReliableView && Boolean(view.pinned);
+    const stopAlert = hasReliableView ? friendlyStopAlert(view.stoppedReason, view.stoppedDetail) : "";
+    const activeHours = isRunning ? getViewHours(view) : null;
+    const atMaxHours = (activeHours !== null ? activeHours : hours) >= MAX_LEASE_HOURS;
     const sessionTitle = options.getSessionTitle?.(state.id) || state.pinnedItems?.find?.((item) => item.sessionId === state.id)?.title || "";
     subtitleEl.textContent = !hasSession ? "请先打开一个对话，再在这里开启保活或标记常驻。" : sessionTitle || "单次保活到期自动结束；标记常驻后聊完离开自动续保。";
     if (!hasSession) {
       renderBadge("未打开会话", "neutral");
-    } else if (state.loading && !view) {
+    } else if (state.saving) {
+      renderBadge("保存中…", "neutral");
+    } else if (state.loading && !hasView) {
       renderBadge("读取中…", "neutral");
+    } else if (state.loading) {
+      renderBadge("刷新中…", "neutral");
+    } else if (isUnconfirmed) {
+      renderBadge("状态待确认", "warning");
+    } else if (isReadFailed) {
+      renderBadge("读取失败", "warning");
+    } else if (!hasView) {
+      renderBadge("状态未知", "warning");
     } else if (isRunning) {
-      renderBadge(`${isPinned ? "常驻保活中" : "单次保活中"} · ${hours} 小时`, "success");
+      const modeLabel = isPinned ? "常驻保活中" : "单次保活中";
+      renderBadge(activeHours !== null ? `${modeLabel} · ${activeHours} 小时` : modeLabel, "success");
     } else if (isPinned) {
-      renderBadge(view?.globalEnabled ? "离开后自动续保" : "已标记（全局已停）", view?.globalEnabled ? "info" : "neutral");
+      renderBadge(view.globalEnabled ? "离开后自动续保" : "已标记（全局已停）", view.globalEnabled ? "info" : "neutral");
     } else if (stopAlert) {
       renderBadge("保活已暂停", "warning");
     } else {
@@ -903,9 +943,9 @@ function createSessionLeaseCard(ctx, doc, controller, options = {}) {
     }
     pinBtn.hidden = !hasSession;
     pinBtn.classList.toggle("is-pinned", isPinned);
-    pinBtn.setAttribute("aria-pressed", String(isPinned));
-    pinBtn.textContent = isPinned ? "★ 已标记常驻" : "☆ 标记常驻";
-    pinBtn.disabled = state.saving || !hasSession;
+    pinBtn.setAttribute("aria-pressed", hasReliableView ? String(isPinned) : "mixed");
+    pinBtn.textContent = !hasReliableView ? state.loading ? "常驻状态读取中" : "常驻状态未知" : isPinned ? "★ 已标记常驻" : "☆ 标记常驻";
+    pinBtn.disabled = !canMutate;
     wheelSection.hidden = !hasSession;
     wheelReadout.textContent = `${hours} 小时`;
     for (const [h, item] of wheelItems) {
@@ -937,22 +977,39 @@ function createSessionLeaseCard(ctx, doc, controller, options = {}) {
       btn.setAttribute("aria-pressed", String(active));
       btn.disabled = state.saving;
     }
-    const untilShort = isRunning && view?.untilAt ? formatShortTime(view.untilAt) : "";
-    wheelHint.textContent = untilShort ? `约每 25 分钟静默续一次 · 本轮最多保活至 ${untilShort}` : `约每 25 分钟静默续一次 · 最多保活至 ${formatEndClock(hours * 60)}`;
+    const untilShort = isRunning && view.untilAt ? formatShortTime(view.untilAt) : "";
+    if (state.loading && !hasView) {
+      wheelHint.textContent = "正在读取状态，确认后可操作";
+    } else if (state.loading) {
+      wheelHint.textContent = "正在刷新状态";
+    } else if (isUnconfirmed) {
+      wheelHint.textContent = "上次结果未确认，不会自动重试，请刷新核对";
+    } else if (isReadFailed) {
+      wheelHint.textContent = "读取失败，请重试后再操作";
+    } else if (!hasView) {
+      wheelHint.textContent = "状态未知，请刷新核对";
+    } else {
+      wheelHint.textContent = untilShort ? `约每 25 分钟静默续一次 · 本轮最多保活至 ${untilShort}` : `约每 25 分钟静默续一次 · 最多保活至 ${formatEndClock(hours * 60)}`;
+    }
     actionStopped.hidden = isRunning;
     actionRunning.hidden = !isRunning;
-    startBtn.disabled = state.saving || !hasSession;
-    startBtn.textContent = state.saving ? "保存中…" : isPinned ? `开始常驻保活（每次 ${hours} 小时）` : `单次保活 ${hours} 小时`;
-    extendBtn.disabled = state.saving || !hasSession || hours >= MAX_LEASE_HOURS;
-    extendBtn.textContent = hours >= MAX_LEASE_HOURS ? "已达最长 8 小时" : "延长 1 小时";
-    stopBtn.disabled = state.saving || !hasSession;
-    statusLine.textContent = state.loading && !view ? "正在读取当前会话保活状态…" : state.message;
+    startBtn.disabled = !canMutate;
+    startBtn.textContent = state.saving ? "保存中…" : state.loading ? "读取中…" : !hasReliableView ? "等待状态确认" : isPinned ? `开始常驻保活（每次 ${hours} 小时）` : `单次保活 ${hours} 小时`;
+    extendBtn.disabled = !canMutate || atMaxHours;
+    extendBtn.textContent = atMaxHours ? "已达最长 8 小时" : "延长 1 小时";
+    stopBtn.disabled = !canMutate;
+    statusLine.textContent = state.loading && !hasView ? "正在读取状态" : state.loading ? "正在刷新状态" : hasReliableView ? state.message : "";
     statusLine.hidden = !statusLine.textContent;
     alertBox.textContent = stopAlert;
     alertBox.hidden = !stopAlert;
-    errorTextEl.textContent = state.error;
-    retryBtn.hidden = !state.readFailed;
-    errorBox.hidden = !state.error;
+    const needsRefresh = hasSession && (isReadFailed || isUnconfirmed || !state.loading && !hasView);
+    const fallbackUnknownText = needsRefresh && !state.error ? isUnconfirmed ? "上次提交未确认，请刷新核对" : "状态暂不可用，请刷新核对" : "";
+    const showRefresh = needsRefresh || hasSession && Boolean(state.error);
+    errorTextEl.textContent = state.error || fallbackUnknownText;
+    retryBtn.textContent = isReadFailed && !isUnconfirmed ? "重试读取" : "刷新状态";
+    retryBtn.hidden = !showRefresh;
+    retryBtn.disabled = state.saving || state.loading || !hasSession;
+    errorBox.hidden = !errorTextEl.textContent && !showRefresh;
   }
   const unsubscribe = controller.subscribe(render);
   disposers.push(unsubscribe);
@@ -2525,7 +2582,7 @@ function createKeepAliveService(ctx) {
     }
   }
   function publish(id, view) {
-    if (disposed || !id || !view || typeof view !== "object" || view.sessionId && view.sessionId !== id) return;
+    if (disposed || !id || !view || typeof view !== "object" || view.sessionId !== id || typeof view.effectiveEnabled !== "boolean") return;
     const now = Date.now();
     prune(now);
     views.delete(id);
@@ -2599,7 +2656,7 @@ function createKeepAliveService(ctx) {
       if (opts.pinnedDurationMinutes !== void 0) payload.pinnedDurationMinutes = opts.pinnedDurationMinutes;
       const previous = views.get(id);
       const view = await coreRequest(ctx, "keepalive.session.set", payload, controller.signal);
-      if (disposed || writeGenerations.get(id) !== gen) return peek(id);
+      if (disposed || writeGenerations.get(id) !== gen) return;
       const latest = views.get(id);
       if (latest && latest !== previous && matchesKeepAliveLeaseView(latest.view, view, payload)) {
         return latest.view;
@@ -2610,6 +2667,8 @@ function createKeepAliveService(ctx) {
     }
   }
   function invalidateAll() {
+    writeGenerations.clear();
+    for (const controller of writes) controller.abort();
     for (const { controller } of reads.values()) controller.abort();
     reads.clear();
     if (listRead) {
@@ -2642,8 +2701,20 @@ function createKeepAliveService(ctx) {
 }
 
 // plugins/cache-guard-src/src/state/session-lease.js
-function deriveHoursFromView(view) {
-  if (!view || typeof view !== "object") return DEFAULT_LEASE_HOURS;
+function isValidViewFor(id, view) {
+  return Boolean(id && view && typeof view === "object" && view.sessionId === id && typeof view.effectiveEnabled === "boolean");
+}
+function isTransientReadError(cause) {
+  if (!cause || cause.name === "AbortError" || cause.retryable === false) return false;
+  return [408, 429, 502, 503, 504].includes(cause.status) || cause.name === "TimeoutError" || ["NATIVE_TIMEOUT", "RATE_LIMIT", "ETIMEDOUT", "ECONNRESET"].includes(cause.code);
+}
+function compactError(cause) {
+  if (cause?.status === 403) return "当前无权访问此会话";
+  if (cause?.status === 404) return "会话已不存在";
+  return "";
+}
+function getExplicitHoursFromView(view) {
+  if (!view || typeof view !== "object") return null;
   if (view.pinned && Number(view.pinnedDurationMinutes) > 0) {
     return clampLeaseHours(Math.round(Number(view.pinnedDurationMinutes) / 60));
   }
@@ -2653,13 +2724,57 @@ function deriveHoursFromView(view) {
       return clampLeaseHours(Math.round(ms / 36e5));
     }
   }
-  return DEFAULT_LEASE_HOURS;
+  if (Number(view.durationMinutes) > 0) {
+    return clampLeaseHours(Math.round(Number(view.durationMinutes) / 60));
+  }
+  return null;
+}
+function deriveHoursFromView(view) {
+  return getExplicitHoursFromView(view) ?? DEFAULT_LEASE_HOURS;
+}
+function isViewRunning(view) {
+  return Boolean(view?.inFlight || view?.leaseId && view.effectiveEnabled && view.state !== "stopped");
+}
+function evaluateSaveResult(mode, opts, view, successMessage) {
+  if (mode === "count") {
+    if (view.mode !== mode || !view.effectiveEnabled || !view.leaseId || !isViewRunning(view)) {
+      if (view.stoppedReason) {
+        return {
+          ok: false,
+          error: friendlyStopAlert(view.stoppedReason, view.stoppedDetail) || view.stoppedDetail || stopReasonLabel(view.stoppedReason) || "保活开启失败"
+        };
+      }
+      return {
+        ok: false,
+        error: "未确认开启保活，请刷新核对"
+      };
+    }
+    return { ok: true, message: successMessage };
+  }
+  if (mode === "off") {
+    if (view.mode !== mode || view.effectiveEnabled || view.leaseId || view.inFlight) {
+      return {
+        ok: false,
+        error: "未确认停止保活，请刷新核对"
+      };
+    }
+    return { ok: true, message: successMessage };
+  }
+  if (mode === "pin" && typeof opts?.pinned === "boolean" && (view.pinned ?? false) !== opts.pinned) {
+    return {
+      ok: false,
+      error: opts.pinned ? "未确认设为常驻，请刷新核对" : "未确认取消常驻，请刷新核对"
+    };
+  }
+  return { ok: true, message: successMessage };
 }
 function createSessionLeaseController(ctx, lifecycle) {
   const service = createKeepAliveService(ctx);
   const pendingSaves = /* @__PURE__ */ new Map();
+  const unconfirmedSessions = /* @__PURE__ */ new Set();
   const listeners = /* @__PURE__ */ new Set();
   const getActiveId = () => (ctx.activeSessionId?.() || "").trim();
+  let autoRetriedTarget = null;
   const state = {
     id: getActiveId(),
     target: /* @__PURE__ */ Symbol("session"),
@@ -2668,14 +2783,25 @@ function createSessionLeaseController(ctx, lifecycle) {
     saving: false,
     error: "",
     readFailed: false,
+    saveUnconfirmed: false,
     message: "",
     hoursDraft: DEFAULT_LEASE_HOURS,
     hoursDirty: false,
     allowWalletDraft: false,
     pinnedItems: [],
     unpinningId: "",
-    readGeneration: 0
+    readGeneration: 0,
+    resetGeneration: 0,
+    listGeneration: 0
   };
+  function isSameEpoch(resetGen) {
+    return !lifecycle.closed && state.resetGeneration === resetGen;
+  }
+  function hasReliableView() {
+    return Boolean(
+      state.id && isValidViewFor(state.id, state.view) && !state.loading && !state.readFailed && !state.saveUnconfirmed
+    );
+  }
   function emit() {
     if (lifecycle.closed) return;
     for (const listener of [...listeners]) {
@@ -2686,16 +2812,22 @@ function createSessionLeaseController(ctx, lifecycle) {
     }
   }
   function getSummary() {
-    return summarizePill(state.id, service.peek(state.id) ?? state.view ?? void 0, state.loading || service.isLoading(state.id));
+    const reliable = !state.saveUnconfirmed && !state.readFailed;
+    const cached = reliable ? service.peek(state.id) : void 0;
+    const view = reliable ? isValidViewFor(state.id, cached) ? cached : isValidViewFor(state.id, state.view) ? state.view : void 0 : void 0;
+    return summarizePill(state.id, view, state.loading || service.isLoading(state.id));
   }
   function setTarget(id) {
     state.id = id;
     state.target = Symbol(id || "empty");
-    state.view = id ? service.peek(id) ?? null : null;
+    state.readGeneration += 1;
+    const peeked = id ? service.peek(id) : null;
+    state.view = isValidViewFor(id, peeked) ? peeked : null;
     state.loading = false;
     state.saving = Boolean(id && pendingSaves.has(id));
-    state.error = "";
     state.readFailed = false;
+    state.saveUnconfirmed = Boolean(id && unconfirmedSessions.has(id));
+    state.error = state.saveUnconfirmed ? "上次提交未确认，不会自动重试，请刷新核对" : "";
     state.message = "";
     state.hoursDirty = false;
     state.hoursDraft = deriveHoursFromView(state.view);
@@ -2703,9 +2835,11 @@ function createSessionLeaseController(ctx, lifecycle) {
   }
   async function loadPinnedList() {
     if (lifecycle.closed) return;
+    const resetEpoch = state.resetGeneration;
+    const generation = ++state.listGeneration;
     try {
       const items = await service.list();
-      if (lifecycle.closed) return;
+      if (!isSameEpoch(resetEpoch) || state.listGeneration !== generation) return;
       const pinned = items.filter((item) => item && item.pinned);
       if (JSON.stringify(state.pinnedItems) !== JSON.stringify(pinned)) {
         state.pinnedItems = pinned;
@@ -2716,32 +2850,58 @@ function createSessionLeaseController(ctx, lifecycle) {
   }
   async function load(force = false) {
     if (lifecycle.closed || !state.id) return;
+    if (!force && unconfirmedSessions.has(state.id)) return;
     const { id, target } = state;
+    const resetEpoch = state.resetGeneration;
     const generation = ++state.readGeneration;
-    const isCurrent = () => !lifecycle.closed && state.target === target && state.readGeneration === generation;
-    const request = service.read(id, force);
-    state.loading = !state.view;
+    const isCurrent = () => isSameEpoch(resetEpoch) && state.target === target && state.id === id && state.readGeneration === generation;
+    const hadUnconfirmed = state.saveUnconfirmed || unconfirmedSessions.has(id);
+    const hadReadError = state.readFailed;
+    const canAutoRetry = !force && !state.view && !hadReadError && !hadUnconfirmed && !pendingSaves.has(id) && autoRetriedTarget !== target;
+    let request = service.read(id, force);
+    state.loading = !state.view || force;
     state.readFailed = false;
+    if (force) state.message = "";
     emit();
-    try {
-      const view = await request;
-      if (!isCurrent()) return;
-      state.view = view;
-      if (!state.hoursDirty) state.hoursDraft = deriveHoursFromView(view);
-      if (!state.saving) state.allowWalletDraft = Boolean(view?.allowWallet);
-      state.loading = false;
-      emit();
-    } catch (cause) {
-      if (!isCurrent()) return;
-      state.loading = false;
-      state.readFailed = true;
-      state.error = `读取会话保活状态失败：${errorText(cause)}`;
-      emit();
+    let retried = false;
+    while (true) {
+      try {
+        const view = await request;
+        if (!isCurrent()) return;
+        if (!isValidViewFor(id, view)) {
+          throw new Error("未返回当前会话保活状态");
+        }
+        unconfirmedSessions.delete(id);
+        state.view = view;
+        state.saveUnconfirmed = false;
+        state.readFailed = false;
+        if (hadUnconfirmed || hadReadError) state.error = "";
+        if (!state.hoursDirty) state.hoursDraft = deriveHoursFromView(view);
+        if (!state.saving) state.allowWalletDraft = Boolean(view.allowWallet);
+        state.loading = false;
+        emit();
+        return;
+      } catch (cause) {
+        if (!isCurrent()) return;
+        if (canAutoRetry && !retried && !unconfirmedSessions.has(id) && !pendingSaves.has(id) && isTransientReadError(cause)) {
+          retried = true;
+          autoRetriedTarget = target;
+          request = service.read(id, force);
+          continue;
+        }
+        const detail = compactError(cause);
+        state.loading = false;
+        state.readFailed = true;
+        state.saveUnconfirmed = hadUnconfirmed;
+        state.error = hadUnconfirmed ? detail ? `上次提交未确认，刷新失败，${detail}` : "上次提交未确认，刷新失败，请重试" : detail ? `读取状态失败，${detail}` : "读取状态失败，请重试";
+        emit();
+        return;
+      }
     }
   }
   async function applyMode(mode, options, successMessage = "已保存") {
     const targetSessionId = state.id;
-    const target = state.target;
+    const resetEpoch = state.resetGeneration;
     if (lifecycle.closed || !targetSessionId || pendingSaves.has(targetSessionId)) return;
     const opts = typeof options === "number" ? { targetCount: options } : options && typeof options === "object" ? options : {};
     const request = {
@@ -2753,54 +2913,90 @@ function createSessionLeaseController(ctx, lifecycle) {
       pinned: opts.pinned,
       previousLeaseId: state.view?.leaseId || "",
       previousUntilAt: state.view?.untilAt || "",
+      successMessage,
+      resetGen: resetEpoch,
       confirmed: false
     };
-    const isSameTarget = () => !lifecycle.closed && state.target === target && state.id === targetSessionId;
     pendingSaves.set(targetSessionId, request);
     state.saving = true;
     state.message = "";
     state.error = "";
     state.readFailed = false;
+    state.saveUnconfirmed = false;
     emit();
     try {
       const view = await service.setMode(targetSessionId, mode, opts);
-      if (lifecycle.closed) return;
+      if (!isSameEpoch(resetEpoch)) return;
       if (request.confirmed) {
         void loadPinnedList();
         emit();
         return;
       }
-      if (!view) throw new Error("核心没有返回已保存的会话状态。");
-      if (isSameTarget()) {
+      if (!isValidViewFor(targetSessionId, view)) {
+        throw new Error("未返回保存后的保活状态");
+      }
+      unconfirmedSessions.delete(targetSessionId);
+      const outcome = evaluateSaveResult(mode, opts, view, successMessage);
+      if (state.id === targetSessionId) {
+        state.readGeneration += 1;
+        state.loading = false;
+        state.readFailed = false;
+        state.saveUnconfirmed = false;
         state.view = view;
-        state.hoursDirty = false;
-        if (mode === "count" && !view.leaseId && view.stoppedReason) {
-          state.error = friendlyStopAlert(view.stoppedReason, view.stoppedDetail) || view.stoppedDetail || stopReasonLabel(view.stoppedReason) || "保活开启失败";
-        } else {
+        state.allowWalletDraft = Boolean(view.allowWallet);
+        if (outcome.ok) {
           state.error = "";
-          state.message = successMessage;
+          state.message = outcome.message;
+          if (mode === "count") {
+            state.hoursDirty = false;
+            const explicitHours = getExplicitHoursFromView(view);
+            if (explicitHours !== null) state.hoursDraft = explicitHours;
+          }
+        } else {
+          state.message = "";
+          state.error = outcome.error;
         }
       }
       void loadPinnedList();
     } catch (cause) {
-      if (!isSameTarget() || request.confirmed) return;
-      state.error = `保存失败：${errorText(cause)}`;
-      void load(true);
+      if (!isSameEpoch(resetEpoch) || request.confirmed) return;
+      unconfirmedSessions.add(targetSessionId);
+      if (state.id === targetSessionId) {
+        state.readGeneration += 1;
+        state.loading = false;
+        state.message = "";
+        state.readFailed = false;
+        state.saveUnconfirmed = true;
+        const detail = compactError(cause);
+        state.error = detail ? `保存结果未确认，不会自动重试，请刷新核对，${detail}` : "保存结果未确认，不会自动重试，请刷新核对";
+      }
     } finally {
+      if (!isSameEpoch(resetEpoch)) return;
       if (pendingSaves.get(targetSessionId) === request) pendingSaves.delete(targetSessionId);
       if (state.id === targetSessionId && state.saving && !pendingSaves.has(targetSessionId)) {
         state.saving = false;
-        state.view = service.peek(targetSessionId) ?? state.view;
       }
       emit();
     }
+  }
+  function guardReliableAction() {
+    if (lifecycle.closed || !state.id || state.id !== getActiveId() || state.saving || pendingSaves.has(state.id)) return false;
+    if (hasReliableView()) return true;
+    if (!state.loading) {
+      state.message = "";
+      if (!state.error) {
+        state.error = state.saveUnconfirmed ? "上次提交未确认，请先刷新核对" : "状态未知，请先刷新核对";
+      }
+      emit();
+    }
+    return false;
   }
   function setHours(hours) {
     const next = clampLeaseHours(hours);
     if (state.hoursDraft === next && state.hoursDirty) return;
     state.hoursDraft = next;
     state.hoursDirty = true;
-    state.error = "";
+    if (!state.readFailed && !state.saveUnconfirmed) state.error = "";
     emit();
   }
   function setAllowWallet(allow) {
@@ -2810,9 +3006,10 @@ function createSessionLeaseController(ctx, lifecycle) {
     emit();
   }
   function start() {
+    if (!guardReliableAction()) return;
     const hours = clampLeaseHours(state.hoursDraft);
     const mins = hours * 60;
-    const pinned = Boolean(state.view?.pinned);
+    const pinned = Boolean(state.view.pinned);
     return applyMode("count", {
       targetCount: hoursToCount(hours),
       durationMinutes: mins,
@@ -2821,12 +3018,11 @@ function createSessionLeaseController(ctx, lifecycle) {
     }, pinned ? `已开启常驻保活（本轮 ${hours} 小时）` : `已开启单次保活 ${hours} 小时`);
   }
   function extendOneHour() {
-    const base = Math.max(clampLeaseHours(state.hoursDraft), deriveHoursFromView(state.view));
+    if (!guardReliableAction()) return;
+    const base = getExplicitHoursFromView(state.view) ?? clampLeaseHours(state.hoursDraft);
     const nextHours = Math.min(MAX_LEASE_HOURS, base + 1);
-    state.hoursDraft = nextHours;
-    state.hoursDirty = true;
     const mins = nextHours * 60;
-    const pinned = Boolean(state.view?.pinned);
+    const pinned = Boolean(state.view.pinned);
     return applyMode("count", {
       targetCount: hoursToCount(nextHours),
       durationMinutes: mins,
@@ -2835,10 +3031,12 @@ function createSessionLeaseController(ctx, lifecycle) {
     }, nextHours >= MAX_LEASE_HOURS ? "已延长至最长上限 8 小时" : `已延长至 ${nextHours} 小时`);
   }
   function stop() {
+    if (!guardReliableAction()) return;
     return applyMode("off", void 0, "已停止当前保活");
   }
   function togglePin() {
-    const nextPinned = !Boolean(state.view?.pinned);
+    if (!guardReliableAction()) return;
+    const nextPinned = !Boolean(state.view.pinned);
     const hours = clampLeaseHours(state.hoursDraft);
     const mins = hours * 60;
     return applyMode("pin", {
@@ -2850,18 +3048,26 @@ function createSessionLeaseController(ctx, lifecycle) {
     const id = String(sessionId || "").trim();
     if (lifecycle.closed || !id || state.unpinningId) return;
     if (id === state.id) {
-      if (state.view?.pinned) await togglePin();
+      if (hasReliableView() && state.view.pinned) await togglePin();
       return;
     }
+    const resetEpoch = state.resetGeneration;
     state.unpinningId = id;
     emit();
     try {
-      await service.setMode(id, "pin", { pinned: false });
+      const view = await service.setMode(id, "pin", { pinned: false });
+      if (!isSameEpoch(resetEpoch)) return;
+      if (!isValidViewFor(id, view) || (view.pinned ?? false) !== false) {
+        throw new Error("未确认取消常驻，请刷新核对");
+      }
       state.pinnedItems = state.pinnedItems.filter((item) => item.sessionId !== id);
       void loadPinnedList();
     } catch (cause) {
-      state.error = `取消常驻标记失败：${errorText(cause)}`;
+      if (!isSameEpoch(resetEpoch)) return;
+      const detail = compactError(cause);
+      state.error = detail ? `取消常驻失败，${detail}` : "取消常驻失败，请重试";
     } finally {
+      if (!isSameEpoch(resetEpoch)) return;
       state.unpinningId = "";
       emit();
     }
@@ -2872,9 +3078,14 @@ function createSessionLeaseController(ctx, lifecycle) {
     const changed = state.id !== id;
     if (changed) {
       setTarget(id);
+    }
+    const shouldLoad = Boolean(
+      id && (force || changed && !unconfirmedSessions.has(id) || !state.view && !state.readFailed && !state.saveUnconfirmed && listeners.size > 0)
+    );
+    if (changed && !shouldLoad) {
       emit();
     }
-    if (id && (changed || force || !state.view && listeners.size > 0)) {
+    if (shouldLoad) {
       void load(force);
     }
     if (force || changed || listeners.size > 0) {
@@ -2885,18 +3096,32 @@ function createSessionLeaseController(ctx, lifecycle) {
     if (lifecycle.closed) return;
     service.invalidateAll?.();
     pendingSaves.clear();
+    unconfirmedSessions.clear();
+    state.resetGeneration += 1;
+    state.readGeneration += 1;
+    state.listGeneration += 1;
+    state.target = Symbol(state.id || "empty");
     state.view = null;
+    state.loading = false;
     state.saving = false;
     state.error = "";
+    state.readFailed = false;
+    state.saveUnconfirmed = false;
     state.message = "";
     state.hoursDirty = false;
-    emit();
+    state.hoursDraft = DEFAULT_LEASE_HOURS;
+    state.allowWalletDraft = false;
+    state.pinnedItems = [];
+    state.unpinningId = "";
+    const nextId = getActiveId();
+    if (!nextId) emit();
     syncActive(true);
   }
   lifecycle.add(() => {
     listeners.clear();
     service.dispose();
     pendingSaves.clear();
+    unconfirmedSessions.clear();
   });
   lifecycle.add(subscribe(ctx, "keepalive", (event) => {
     if (lifecycle.closed) return;
@@ -2917,16 +3142,37 @@ function createSessionLeaseController(ctx, lifecycle) {
       request.confirmed = true;
       pendingSaves.delete(id);
     }
+    unconfirmedSessions.delete(id);
     if (state.id === id) {
       state.readGeneration += 1;
       state.view = view;
       state.loading = false;
-      if (!state.hoursDirty) state.hoursDraft = deriveHoursFromView(view);
-      if (state.readFailed) state.error = "";
       state.readFailed = false;
+      state.saveUnconfirmed = false;
+      if (!state.saving || request?.confirmed) {
+        state.allowWalletDraft = Boolean(view.allowWallet);
+      }
       if (request?.confirmed) {
         state.saving = false;
-        state.message = "已保存";
+        const outcome = evaluateSaveResult(request.mode, request, view, request.successMessage || "已保存");
+        if (outcome.ok) {
+          state.error = "";
+          state.message = `已保存，${outcome.message}`;
+          if (request.mode === "count") {
+            state.hoursDirty = false;
+            const explicitHours = getExplicitHoursFromView(view);
+            if (explicitHours !== null) state.hoursDraft = explicitHours;
+          }
+        } else {
+          state.message = "";
+          state.error = outcome.error;
+        }
+      } else {
+        if (!state.hoursDirty) state.hoursDraft = deriveHoursFromView(view);
+        if (!state.saving) {
+          state.error = "";
+          state.message = "";
+        }
       }
     }
     void loadPinnedList();

@@ -1,4 +1,4 @@
-import type { ExtBridgeState, PluginList, PluginRecord, PluginUpdateItem, PluginUpdateStatus } from "../api.js";
+import type { PluginList, PluginRecord, PluginUpdateItem, PluginUpdateStatus } from "../api.js";
 import type { IconName } from "../components/iconNames.js";
 import type { AddonFeatures } from "../native.js";
 
@@ -51,7 +51,7 @@ export const OFFICIAL_EXTENSION_LIST: readonly ExtensionMeta[] = [
     id: "kimicode-plus.model-config",
     category: "core",
     displayName: "模型能力配置",
-    shortDescription: "在官方模型「高级」弹窗补齐思考等级与默认强度，支持一键套用推荐值。",
+    shortDescription: "在官方「高级」弹窗查看默认档位，设置思考模式、支持档位与输出上限，支持批量配置和模型库同步。",
     entryHint: "设置 → 模型供应商 → 高级",
     icon: "models",
     order: 20,
@@ -69,7 +69,7 @@ export const OFFICIAL_EXTENSION_LIST: readonly ExtensionMeta[] = [
     id: "kimicode-plus.accounts",
     category: "core",
     displayName: "多账号切换",
-    shortDescription: "同时登录多个账号并看剩余额度，撞限时一键切号接着跑当前任务。",
+    shortDescription: "查看各账号的剩余额度和读数时效，遇到限流时可确认切号并续跑原会话。",
     entryHint: "设置 → 账户 / 头像菜单",
     icon: "lock",
     order: 40,
@@ -78,7 +78,7 @@ export const OFFICIAL_EXTENSION_LIST: readonly ExtensionMeta[] = [
     id: "kimicode-plus.cache-guard",
     category: "core",
     displayName: "缓存保活与续跑",
-    shortDescription: "在右侧面板用 1–8 小时滚轮开启单次或常驻缓存保活，支持临期趁热压缩，遇限流暂停时额度刷新优先续跑原任务。",
+    shortDescription: "在右侧面板用 1–8 小时滚轮开启单次或常驻缓存保活。可核对保存状态、临期压缩和限流续跑。",
     entryHint: "右侧面板「缓存保活」",
     icon: "database",
     order: 50,
@@ -87,7 +87,7 @@ export const OFFICIAL_EXTENSION_LIST: readonly ExtensionMeta[] = [
     id: "kimicode-plus.profiles",
     category: "core",
     displayName: "项目配置方案",
-    shortDescription: "按不同项目文件夹记住各自常用的模型和权限，切项目时一键套用。",
+    shortDescription: "按项目切换模型、权限和运行上限。可保留原候选，预览差异后再套用。",
     entryHint: "右侧面板「项目配置方案」",
     icon: "file",
     order: 60,
@@ -98,7 +98,7 @@ export const OFFICIAL_EXTENSION_LIST: readonly ExtensionMeta[] = [
     id: "kimicode-plus.kct",
     category: "workflow",
     displayName: "思考翻译",
-    shortDescription: "把英文思考过程自动翻成中文，代码和链接不变，随时可切回原文。",
+    shortDescription: "把英文思考过程翻成中文，保留代码和链接，支持切回原文或复制译文。",
     entryHint: "回复里的「思考过程」块",
     icon: "chat",
     order: 110,
@@ -107,7 +107,7 @@ export const OFFICIAL_EXTENSION_LIST: readonly ExtensionMeta[] = [
     id: "kimicode-plus.planner",
     category: "workflow",
     displayName: "方案规划",
-    shortDescription: "从网页或本地项目整理需求方案，编辑确认后一键交给新对话执行。",
+    shortDescription: "整理网页或本地项目方案，确认后交给新对话执行，也可导出 Markdown。",
     entryHint: "右侧面板「方案规划」",
     icon: "handoff",
     order: 120,
@@ -126,7 +126,7 @@ export const OFFICIAL_EXTENSION_LIST: readonly ExtensionMeta[] = [
     id: "kimicode-plus.snippets",
     category: "workflow",
     displayName: "提示词与收藏",
-    shortDescription: "输入框一键插入常用提示词，收藏好回答，还能自动打码导出分享图。",
+    shortDescription: "插入常用提示词，切换会话时保护填空内容。可收藏回答并打码导出分享图。",
     entryHint: "输入框工具栏「提示词」",
     icon: "copy",
     order: 140,
@@ -155,7 +155,7 @@ export const OFFICIAL_EXTENSION_LIST: readonly ExtensionMeta[] = [
     id: "kimicode-plus.scheduler",
     category: "automation",
     displayName: "定时任务",
-    shortDescription: "按设定的时间自动给指定项目发消息干活，电脑关机错过也能补跑。",
+    shortDescription: "按设定的时间自动给指定项目发消息，关机错过可以补跑。打开会话失败时保留未读。",
     entryHint: "左侧栏「定时任务」",
     icon: "clock",
     order: 210,
@@ -164,7 +164,7 @@ export const OFFICIAL_EXTENSION_LIST: readonly ExtensionMeta[] = [
     id: "kimicode-plus.relay",
     category: "automation",
     displayName: "任务接力",
-    shortDescription: "把任务拆成规划、开发、审查等几步，自动按顺序交给不同模型接着做。",
+    shortDescription: "预览并确认普通会话交接，或将多步任务按顺序交给不同模型接着做。",
     entryHint: "左侧栏「任务接力」",
     icon: "play",
     order: 220,
@@ -173,7 +173,7 @@ export const OFFICIAL_EXTENSION_LIST: readonly ExtensionMeta[] = [
     id: "kimicode-plus.cockpit",
     category: "automation",
     displayName: "任务总览",
-    shortDescription: "一处查看正在跑、等你确认和需要排查的对话，也可以用悬浮小窗看进展。",
+    shortDescription: "用悬浮小窗看进展，在总览查看审批、验证和定时异常，可并排打开会话或暂停自动化一小时。",
     entryHint: "左侧栏「任务总览」",
     icon: "overview",
     order: 230,
@@ -182,7 +182,7 @@ export const OFFICIAL_EXTENSION_LIST: readonly ExtensionMeta[] = [
     id: "kimicode-plus.notifier",
     category: "automation",
     displayName: "消息推送与提示音",
-    shortDescription: "任务跑完、报错或等你确认时，推到飞书、钉钉、手机或播放自定义铃声。",
+    shortDescription: "任务跑完、报错或等待审批时，推到飞书、钉钉、手机或播放自定义铃声。",
     entryHint: "右侧面板「消息推送」",
     icon: "external",
     order: 240,
@@ -193,7 +193,7 @@ export const OFFICIAL_EXTENSION_LIST: readonly ExtensionMeta[] = [
     id: "kimicode-plus.guard",
     category: "diagnostics",
     displayName: "防卡死提醒",
-    shortDescription: "后台体检工具连续失败、任务无进展和缓存命中下滑，给出原因和会话入口。",
+    shortDescription: "检查工具连续失败、任务无进展和缓存命中下滑，提示受影响的会话。",
     entryHint: "右侧面板「防卡死提醒」",
     icon: "alert",
     order: 310,
@@ -211,7 +211,7 @@ export const OFFICIAL_EXTENSION_LIST: readonly ExtensionMeta[] = [
     id: "kimicode-plus.worktree",
     category: "diagnostics",
     displayName: "分支冲突提醒",
-    shortDescription: "多开对话改代码时，自动检查哪些分支改了同一个文件，提前提醒避免覆盖。",
+    shortDescription: "多开对话改代码时，查看分支和文件改动，发现可能相互覆盖的内容。",
     entryHint: "右侧面板「分支冲突」",
     icon: "link",
     order: 330,
@@ -240,7 +240,7 @@ export const OFFICIAL_EXTENSION_LIST: readonly ExtensionMeta[] = [
     id: "kimicode-plus.pet",
     category: "appearance",
     displayName: "桌面宠物",
-    shortDescription: "窗口里养一只会动的小像素宠，支持导入自定义形象，有审批时举牌提醒。",
+    shortDescription: "在窗口里养一只像素宠，支持导入自定义形象，右键查看任务，有审批时举牌提醒。",
     entryHint: "窗口右下角 / 右侧面板",
     icon: "plugins",
     order: 420,
@@ -533,21 +533,18 @@ export interface PluginSettingsSnapshotCache {
   list: PluginList | null;
   updates: PluginUpdateStatus | null;
   features: AddonFeatures | null;
-  extBridge: ExtBridgeState | null;
 }
 
 export const pluginSettingsCache: PluginSettingsSnapshotCache = {
   list: null,
   updates: null,
   features: null,
-  extBridge: null,
 };
 
 export function resetPluginSettingsCache(): void {
   pluginSettingsCache.list = null;
   pluginSettingsCache.updates = null;
   pluginSettingsCache.features = null;
-  pluginSettingsCache.extBridge = null;
 }
 
 export const BROWSER_EXT_NOTICE_ID = "v0.2.30-browser-ext";

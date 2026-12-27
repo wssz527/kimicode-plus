@@ -8,6 +8,64 @@ import (
 	"testing"
 )
 
+func TestInterruptedTransactionRejectsChangedSnapshotBeforeRollback(t *testing.T) {
+	for _, change := range []string{"missing WAL", "same-size database corruption", "extra database", "unexpected file in empty snapshot"} {
+		t.Run(change, func(t *testing.T) {
+			dataDir := t.TempDir()
+			executable := filepath.Join(t.TempDir(), "enhanced-kimi")
+			tx := newTestTransaction(t, dataDir, executable)
+			writeTestFile(t, tx.BackupPath, "previous", 0o755)
+			db := filepath.Join(dataDir, "history.db")
+			if change != "unexpected file in empty snapshot" {
+				writeTestFile(t, db, "old", 0o600)
+				writeTestFile(t, db+"-wal", "old WAL", 0o600)
+			}
+			if err := tx.backupDatabases(dataDir); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.setPhase(phaseReplaced); err != nil {
+				t.Fatal(err)
+			}
+			writeTestFile(t, executable, "target", 0o755)
+			writeTestFile(t, db, "new", 0o600)
+			writeTestFile(t, db+"-wal", "new WAL", 0o600)
+			backup := filepath.Join(tx.DBBackupDir, "history.db")
+			switch change {
+			case "missing WAL":
+				if err := os.Rename(backup+"-wal", backup+"-wal.hold"); err != nil {
+					t.Fatal(err)
+				}
+			case "same-size database corruption":
+				writeTestFile(t, backup, "bad", 0o600)
+			default:
+				writeTestFile(t, filepath.Join(tx.DBBackupDir, "extra.db"), "foreign", 0o600)
+			}
+			if _, err := recoverInterruptedTransaction(dataDir); err == nil {
+				t.Error("accepted a changed database snapshot")
+			}
+			for path, want := range map[string]string{executable: "target", db: "new", db + "-wal": "new WAL"} {
+				if got, err := os.ReadFile(path); err != nil || string(got) != want {
+					t.Errorf("rollback changed %s: %q, %v", filepath.Base(path), got, err)
+				}
+			}
+			if readActiveTransaction(dataDir) == nil {
+				t.Fatal("lost recovery record")
+			}
+			if change == "missing WAL" {
+				if err := os.Rename(backup+"-wal.hold", backup+"-wal"); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := recoverInterruptedTransaction(dataDir); err != nil {
+					t.Fatal(err)
+				}
+				if got, err := os.ReadFile(db + "-wal"); err != nil || string(got) != "old WAL" {
+					t.Fatalf("repaired backup did not recover WAL: %q, %v", got, err)
+				}
+			}
+		})
+	}
+}
+
 func TestInterruptedTransactionRestoresDatabasesAndBinary(t *testing.T) {
 	dataDir := t.TempDir()
 	executable := filepath.Join(t.TempDir(), "enhanced-kimi")
@@ -19,7 +77,7 @@ func TestInterruptedTransactionRestoresDatabasesAndBinary(t *testing.T) {
 	if err := updateFile(executable, tx.BackupPath, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := backupDatabases(dataDir, tx.DBBackupDir); err != nil {
+	if err := tx.backupDatabases(dataDir); err != nil {
 		t.Fatal(err)
 	}
 	// The supervisor replaced both files and then died before verifying.
@@ -148,10 +206,14 @@ func TestInterruptedCommittedTransactionReportsUpdated(t *testing.T) {
 }
 
 func TestInterruptedTransactionWithMissingDatabaseBackupDoesNotLoop(t *testing.T) {
-	dataDir := t.TempDir()
+	dataDir := filepath.Join(t.TempDir(), "core")
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	executable := filepath.Join(t.TempDir(), "enhanced-kimi")
 	writeTestFile(t, executable, "previous", 0o755)
 	writeTestFile(t, filepath.Join(dataDir, "enhancement.db"), "candidate schema", 0o600)
+	writeTestFile(t, filepath.Join(dataDir, "updates", "restart.lock"), "", 0o600)
 	tx := newTestTransaction(t, dataDir, executable)
 	if err := updateFile(executable, tx.BackupPath, 0o755); err != nil {
 		t.Fatal(err)
@@ -163,15 +225,55 @@ func TestInterruptedTransactionWithMissingDatabaseBackupDoesNotLoop(t *testing.T
 	if err := tx.setPhase(phaseReplaced); err != nil {
 		t.Fatal(err)
 	}
-	recovery, err := recoverInterruptedTransaction(dataDir)
-	if err != nil {
+	_, err := recoverInterruptedTransaction(dataDir)
+	if err == nil || !strings.Contains(err.Error(), "数据库备份目录不存在") {
+		t.Fatalf("missing backup was not reported as error: %v", err)
+	}
+	if active := readActiveTransaction(dataDir); active == nil || !hasRecoverableActiveTransaction(dataDir) {
+		t.Fatalf("missing backup cleared recovery state: %+v", active)
+	}
+	if data, err := os.ReadFile(executable); err != nil || string(data) != "candidate" {
+		t.Fatalf("binary was half-restored without database backup: %q, %v", data, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(dataDir, "enhancement.db")); err != nil || string(data) != "candidate schema" {
+		t.Fatalf("database changed while backup was missing: %q, %v", data, err)
+	}
+	if instance, supervised, err := AcquireCore(dataDir); err == nil || instance != nil || supervised {
+		if instance != nil {
+			_ = instance.Close()
+		}
+		t.Fatalf("AcquireCore allowed normal startup with missing database backup: (%v, %v, %v)", instance, supervised, err)
+	}
+}
+
+func TestInterruptedBackupFailureDoesNotReplayPartialSnapshot(t *testing.T) {
+	dataDir := t.TempDir()
+	executable := filepath.Join(t.TempDir(), "enhanced-kimi")
+	writeTestFile(t, executable, "previous", 0o755)
+	tx := newTestTransaction(t, dataDir, executable)
+	if err := tx.setPhase(phaseBackedUp); err != nil {
 		t.Fatal(err)
 	}
-	if recovery.state != Failed || !strings.Contains(recovery.detail, "数据库备份目录不存在") {
-		t.Fatalf("missing backup was not reported: %+v", recovery)
+	writeTestFile(t, filepath.Join(tx.DBBackupDir, "history.db"), "snapshot", 0o600)
+	job := supervisorJob{DataDir: dataDir, Executable: executable}
+	if err := job.failBeforeReplacement(updateReceipt{Ticket: tx.Ticket}, fmt.Errorf("backup interrupted")); err != nil {
+		t.Fatal(err)
 	}
-	if active := readActiveTransaction(dataDir); active != nil || hasRecoverableActiveTransaction(dataDir) {
-		t.Fatalf("missing backup left a permanent recovery loop: %+v", active)
+	// Simulate the active pointer surviving the failure. No swap occurred,
+	// and the old core may already have resumed writing.
+	if err := writeActiveTransaction(dataDir, tx); err != nil {
+		t.Fatal(err)
+	}
+	wal := filepath.Join(dataDir, "history.db-wal")
+	writeTestFile(t, wal, "new writes", 0o600)
+	if _, err := recoverInterruptedTransaction(dataDir); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(wal); err != nil || string(got) != "new writes" {
+		t.Fatalf("pre-swap failure discarded live writes: %q, %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "history.db")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected replay of partial snapshot: %v", err)
 	}
 }
 
@@ -189,7 +291,7 @@ func TestPreservedFailedTransactionAutoRecoversOnNextAcquire(t *testing.T) {
 	if err := updateFile(executable, tx.BackupPath, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := backupDatabases(dataDir, tx.DBBackupDir); err != nil {
+	if err := tx.backupDatabases(dataDir); err != nil {
 		t.Fatal(err)
 	}
 	writeTestFile(t, executable, "candidate", 0o755)
@@ -265,8 +367,11 @@ func TestInterruptedReplacementIntentReconcilesExecutableDigest(t *testing.T) {
 			if err := updateFile(executable, tx.BackupPath, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if err := backupDatabases(dataDir, tx.DBBackupDir); err != nil {
+			if err := tx.backupDatabases(dataDir); err != nil {
 				t.Fatal(err)
+			}
+			if tc.phase == phaseBackedUp {
+				tx.DBBackupDigests = nil // Older supervisors wrote no file list.
 			}
 			if tc.missingDBBackup {
 				if err := os.RemoveAll(tx.DBBackupDir); err != nil {
@@ -300,4 +405,303 @@ func TestInterruptedReplacementIntentReconcilesExecutableDigest(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPartialRollbackBlockedBinaryDoesNotStartOrReplayDatabase(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), "core")
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	binDir := filepath.Join(t.TempDir(), "bin")
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	executable := filepath.Join(binDir, "enhanced-kimi")
+	database := filepath.Join(dataDir, "enhancement.db")
+	wal := filepath.Join(dataDir, "enhancement.db-wal")
+
+	writeTestFile(t, executable, "previous", 0o755)
+	writeTestFile(t, database, "old schema", 0o600)
+	writeTestFile(t, filepath.Join(dataDir, "updates", "result.json"), `{"state":"restarting","targetVersion":"0.2.1","previousVersion":"0.2.0"}`, 0o600)
+	writeTestFile(t, filepath.Join(dataDir, "updates", "restart.lock"), "", 0o600)
+
+	tx := newTestTransaction(t, dataDir, executable)
+	if err := updateFile(executable, tx.BackupPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.backupDatabases(dataDir); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, executable, "candidate", 0o755)
+	writeTestFile(t, database, "candidate schema", 0o600)
+	writeTestFile(t, wal, "wal", 0o600)
+	if err := tx.setPhase(phaseReplaced); err != nil {
+		t.Fatal(err)
+	}
+
+	// Block binary restoration while keeping database restoration writable.
+	useChmod := !runtimeIsWindows() && os.Geteuid() != 0
+	if useChmod {
+		if err := os.Chmod(binDir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(binDir, 0o700) })
+	} else {
+		if err := os.RemoveAll(binDir); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	instance, supervised, err := AcquireCore(dataDir)
+	if err == nil || instance != nil || supervised {
+		if instance != nil {
+			_ = instance.Close()
+		}
+		t.Fatalf("AcquireCore succeeded while binary rollback was blocked: (%v, %v, %v)", instance, supervised, err)
+	}
+	if !strings.Contains(err.Error(), "核心文件还原失败") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if data, err := os.ReadFile(database); err != nil || string(data) != "candidate schema" {
+		t.Fatalf("database was replayed before binary was safely restored: %q, %v", data, err)
+	}
+	if _, err := os.Stat(wal); err != nil {
+		t.Fatalf("database journal was removed before binary was safely restored: %v", err)
+	}
+	if useChmod {
+		if data, err := os.ReadFile(executable); err != nil || string(data) != "candidate" {
+			t.Fatalf("executable changed while blocked: %q, %v", data, err)
+		}
+	}
+	if active := readActiveTransaction(dataDir); active == nil || !hasRecoverableActiveTransaction(dataDir) {
+		t.Fatalf("recovery pointer was lost after blocked binary rollback: %+v", active)
+	}
+	if res := readResult(dataDir); res.State != Failed || !strings.Contains(res.Error, tx.dir) {
+		t.Fatalf("failure receipt did not preserve backup dir: %+v", res.UpdateResult)
+	}
+
+	// Retry while still blocked: directory lock must have been released, and startup stays blocked.
+	if retryInst, retrySup, retryErr := AcquireCore(dataDir); retryErr == nil || retryInst != nil || retrySup {
+		if retryInst != nil {
+			_ = retryInst.Close()
+		}
+		t.Fatalf("retry AcquireCore succeeded while still blocked: (%v, %v, %v)", retryInst, retrySup, retryErr)
+	} else if !strings.Contains(retryErr.Error(), "核心文件还原失败") {
+		t.Fatalf("retry failed for unexpected reason (lock leaked?): %v", retryErr)
+	}
+
+	// Unblock binary directory: next AcquireCore completes rollback and starts cleanly.
+	if useChmod {
+		if err := os.Chmod(binDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		if err := os.MkdirAll(binDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		writeTestFile(t, executable, "candidate", 0o755)
+	}
+
+	instance, supervised, err = AcquireCore(dataDir)
+	if err != nil || instance == nil || supervised {
+		t.Fatalf("AcquireCore after unblocking = (%v, %v, %v)", instance, supervised, err)
+	}
+	if data, err := os.ReadFile(executable); err != nil || string(data) != "previous" {
+		_ = instance.Close()
+		t.Fatalf("binary was not restored after unblocking: %q, %v", data, err)
+	}
+	if data, err := os.ReadFile(database); err != nil || string(data) != "old schema" {
+		_ = instance.Close()
+		t.Fatalf("database was not restored after unblocking: %q, %v", data, err)
+	}
+	if _, err := os.Stat(wal); !os.IsNotExist(err) {
+		_ = instance.Close()
+		t.Fatalf("candidate journal survived completed rollback: %v", err)
+	}
+	if active := readActiveTransaction(dataDir); active != nil || hasRecoverableActiveTransaction(dataDir) {
+		_ = instance.Close()
+		t.Fatalf("active-tx was not cleared after completed rollback: %+v", active)
+	}
+
+	// Subsequent normal writes must never be overwritten on later restarts.
+	writeTestFile(t, database, "new user data", 0o600)
+	if err := instance.Close(); err != nil {
+		t.Fatal(err)
+	}
+	nextInstance, supervised, err := AcquireCore(dataDir)
+	if err != nil || nextInstance == nil || supervised {
+		t.Fatalf("subsequent AcquireCore = (%v, %v, %v)", nextInstance, supervised, err)
+	}
+	defer nextInstance.Close()
+	if data, err := os.ReadFile(database); err != nil || string(data) != "new user data" {
+		t.Fatalf("new user data was overwritten on restart: %q, %v", data, err)
+	}
+}
+
+func TestCorruptOrEscapingActiveTransactionBlocksStartupAndAllowsManualRepair(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, dataDir, executable string)
+	}{
+		{
+			name: "corrupt pointer json",
+			setup: func(t *testing.T, dataDir, _ string) {
+				writeTestFile(t, filepath.Join(dataDir, "updates", activeTransactionName), "{corrupt", 0o600)
+			},
+		},
+		{
+			name: "escaping pointer",
+			setup: func(t *testing.T, dataDir, _ string) {
+				outside := filepath.Join(t.TempDir(), transactionName)
+				writeTestFile(t, outside, `{"ticket":"t","phase":"replaced","executable":"/tmp/x"}`, 0o600)
+				if err := writeUpdateJSON(filepath.Join(dataDir, "updates", activeTransactionName), activeTransaction{Path: outside}); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "unknown phase",
+			setup: func(t *testing.T, dataDir, executable string) {
+				tx := newTestTransaction(t, dataDir, executable)
+				if err := tx.setPhase("unexpected_phase"); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "corrupt binary backup",
+			setup: func(t *testing.T, dataDir, executable string) {
+				tx := newTestTransaction(t, dataDir, executable)
+				writeTestFile(t, tx.BackupPath, "tampered", 0o755)
+				if err := tx.backupDatabases(dataDir); err != nil {
+					t.Fatal(err)
+				}
+				writeTestFile(t, executable, "candidate", 0o755)
+				writeTestFile(t, filepath.Join(dataDir, "enhancement.db"), "candidate schema", 0o600)
+				if err := tx.setPhase(phaseReplaced); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dataDir := filepath.Join(t.TempDir(), "core")
+			if err := os.MkdirAll(dataDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			executable := filepath.Join(t.TempDir(), "enhanced-kimi")
+			database := filepath.Join(dataDir, "enhancement.db")
+			writeTestFile(t, executable, "previous", 0o755)
+			writeTestFile(t, database, "live data", 0o600)
+			writeTestFile(t, filepath.Join(dataDir, "updates", "restart.lock"), "", 0o600)
+
+			tc.setup(t, dataDir, executable)
+			beforeDB, err := os.ReadFile(database)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if !hasRecoverableActiveTransaction(dataDir) {
+				t.Fatal("damaged or unrecoverable active transaction was ignored")
+			}
+			if instance, supervised, err := AcquireCore(dataDir); err == nil || instance != nil || supervised {
+				if instance != nil {
+					_ = instance.Close()
+				}
+				t.Fatalf("AcquireCore allowed startup with damaged transaction: (%v, %v, %v)", instance, supervised, err)
+			}
+			if _, err := os.Stat(filepath.Join(dataDir, "updates", activeTransactionName)); err != nil {
+				t.Fatalf("active-tx.json was deleted on failure: %v", err)
+			}
+			if afterDB, err := os.ReadFile(database); err != nil || string(afterDB) != string(beforeDB) {
+				t.Fatalf("database changed during failed recovery: got %q, want %q (%v)", afterDB, beforeDB, err)
+			}
+
+			// Manual repair clears active-tx.json; directory lock must be free for the next start.
+			if err := clearActiveTransaction(dataDir); err != nil {
+				t.Fatal(err)
+			}
+			instance, supervised, err := AcquireCore(dataDir)
+			if err != nil || instance == nil || supervised {
+				t.Fatalf("AcquireCore after manual repair = (%v, %v, %v)", instance, supervised, err)
+			}
+			defer instance.Close()
+		})
+	}
+}
+
+func TestCrashRetryAndCompletedRollbackStatesAreConsistent(t *testing.T) {
+	t.Run("crash retry after binary restored finishes database rollback", func(t *testing.T) {
+		dataDir := filepath.Join(t.TempDir(), "core")
+		if err := os.MkdirAll(dataDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		executable := filepath.Join(t.TempDir(), "enhanced-kimi")
+		database := filepath.Join(dataDir, "enhancement.db")
+		writeTestFile(t, executable, "previous", 0o755)
+		writeTestFile(t, database, "old schema", 0o600)
+		writeTestFile(t, filepath.Join(dataDir, "updates", "restart.lock"), "", 0o600)
+
+		tx := newTestTransaction(t, dataDir, executable)
+		if err := tx.backupDatabases(dataDir); err != nil {
+			t.Fatal(err)
+		}
+		// Binary is already restored to previous (even without binary.bak), while DB still needs rollback.
+		writeTestFile(t, database, "candidate schema", 0o600)
+		if err := tx.setPhase(phaseRollingBack); err != nil {
+			t.Fatal(err)
+		}
+
+		instance, supervised, err := AcquireCore(dataDir)
+		if err != nil || instance == nil || supervised {
+			t.Fatalf("AcquireCore = (%v, %v, %v)", instance, supervised, err)
+		}
+		defer instance.Close()
+		if data, err := os.ReadFile(database); err != nil || string(data) != "old schema" {
+			t.Fatalf("database was not restored on crash retry: %q, %v", data, err)
+		}
+		if active := readActiveTransaction(dataDir); active != nil {
+			t.Fatalf("active-tx was not cleared: %+v", active)
+		}
+	})
+
+	t.Run("rolled back phase with leftover pointer never overwrites new data", func(t *testing.T) {
+		dataDir := filepath.Join(t.TempDir(), "core")
+		if err := os.MkdirAll(dataDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		executable := filepath.Join(t.TempDir(), "enhanced-kimi")
+		database := filepath.Join(dataDir, "enhancement.db")
+		writeTestFile(t, executable, "previous", 0o755)
+		writeTestFile(t, database, "old schema", 0o600)
+		writeTestFile(t, filepath.Join(dataDir, "updates", "result.json"), `{"state":"rolled_back","targetVersion":"0.2.1","previousVersion":"0.2.0"}`, 0o600)
+		writeTestFile(t, filepath.Join(dataDir, "updates", "restart.lock"), "", 0o600)
+
+		tx := newTestTransaction(t, dataDir, executable)
+		if err := tx.backupDatabases(dataDir); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.setPhase(phaseRolledBack); err != nil {
+			t.Fatal(err)
+		}
+		writeTestFile(t, database, "new user data", 0o600)
+
+		if hasRecoverableActiveTransaction(dataDir) {
+			t.Fatal("completed rolled_back transaction remained recoverable")
+		}
+		instance, supervised, err := AcquireCore(dataDir)
+		if err != nil || instance == nil || supervised {
+			t.Fatalf("AcquireCore = (%v, %v, %v)", instance, supervised, err)
+		}
+		defer instance.Close()
+		if data, err := os.ReadFile(database); err != nil || string(data) != "new user data" {
+			t.Fatalf("new user data was overwritten: %q, %v", data, err)
+		}
+		if active := readActiveTransaction(dataDir); active != nil {
+			t.Fatalf("leftover rolled_back active-tx was not cleared: %+v", active)
+		}
+		if res := readResult(dataDir); res.State != RolledBack {
+			t.Fatalf("rolled_back receipt was overwritten: %+v", res.UpdateResult)
+		}
+	})
 }

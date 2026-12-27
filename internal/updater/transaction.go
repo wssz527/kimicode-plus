@@ -32,18 +32,20 @@ const (
 // backup lives. The supervisor writes it in stages so a crash never leaves an
 // ambiguous mix of replaced binary and unknown database state.
 type updateTransaction struct {
-	Ticket          string   `json:"ticket"`
-	Phase           string   `json:"phase"`
-	Executable      string   `json:"executable"`
-	PreviousVersion string   `json:"previousVersion"`
-	TargetVersion   string   `json:"targetVersion"`
-	PreviousDigest  string   `json:"previousDigest"`
-	TargetDigest    string   `json:"targetDigest"`
-	BackupPath      string   `json:"backupPath"`
-	DBBackupDir     string   `json:"dbBackupDir"`
-	ExpectedModules []string `json:"expectedModules,omitempty"`
-	SupervisorPID   int      `json:"supervisorPid,omitempty"`
-	UpdatedAt       string   `json:"updatedAt,omitempty"`
+	Ticket          string `json:"ticket"`
+	Phase           string `json:"phase"`
+	Executable      string `json:"executable"`
+	PreviousVersion string `json:"previousVersion"`
+	TargetVersion   string `json:"targetVersion"`
+	PreviousDigest  string `json:"previousDigest"`
+	TargetDigest    string `json:"targetDigest"`
+	BackupPath      string `json:"backupPath"`
+	DBBackupDir     string `json:"dbBackupDir"`
+	// A nil manifest denotes a legacy snapshot. Preserve {} for a verified empty one.
+	DBBackupDigests map[string]string `json:"dbBackupDigests"`
+	ExpectedModules []string          `json:"expectedModules,omitempty"`
+	SupervisorPID   int               `json:"supervisorPid,omitempty"`
+	UpdatedAt       string            `json:"updatedAt,omitempty"`
 
 	dir string
 }
@@ -126,10 +128,24 @@ func clearActiveTransaction(dataDir string) error {
 // (including through symlinks) so a damaged or hostile pointer file can never
 // direct a rollback elsewhere.
 func readActiveTransaction(dataDir string) *updateTransaction {
-	var point activeTransaction
-	data, err := os.ReadFile(filepath.Join(dataDir, "updates", activeTransactionName))
-	if err != nil || json.Unmarshal(data, &point) != nil || point.Path == "" {
+	tx, err := loadActiveTransaction(dataDir)
+	if err != nil {
 		return nil
+	}
+	return tx
+}
+
+func loadActiveTransaction(dataDir string) (*updateTransaction, error) {
+	data, err := os.ReadFile(filepath.Join(dataDir, "updates", activeTransactionName))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("无法读取进行中的更新事务标记：%w", err)
+	}
+	var point activeTransaction
+	if err := json.Unmarshal(data, &point); err != nil || point.Path == "" {
+		return nil, errors.New("进行中的更新事务标记已损坏")
 	}
 	updates := filepath.Join(filepath.Clean(dataDir), "updates")
 	if resolved, err := filepath.EvalSymlinks(updates); err == nil {
@@ -141,44 +157,129 @@ func readActiveTransaction(dataDir string) *updateTransaction {
 	}
 	resolvedPath, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("进行中的更新事务记录缺失或无法访问：%w", err)
 	}
 	rel, err := filepath.Rel(updates, resolvedPath)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		return nil
+		return nil, errors.New("进行中的更新事务路径越界")
 	}
 	var tx updateTransaction
 	data, err = os.ReadFile(resolvedPath)
-	if err != nil || json.Unmarshal(data, &tx) != nil || tx.Ticket == "" || !filepath.IsAbs(tx.Executable) {
-		return nil
+	if err != nil {
+		return nil, fmt.Errorf("无法读取进行中的更新事务记录：%w", err)
+	}
+	if err := json.Unmarshal(data, &tx); err != nil || tx.Ticket == "" || !filepath.IsAbs(tx.Executable) {
+		return nil, errors.New("进行中的更新事务记录已损坏")
+	}
+	if point.Ticket != "" && point.Ticket != tx.Ticket {
+		return nil, errors.New("进行中的更新事务凭据不匹配")
 	}
 	tx.dir = filepath.Dir(resolvedPath)
-	return &tx
+	return &tx, nil
 }
 
-func backupDatabases(dataDir, backupDir string) error {
+func (tx *updateTransaction) backupDatabases(dataDir string) error {
 	entries, err := os.ReadDir(dataDir)
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(backupDir, 0o700); err != nil {
+	if err := os.MkdirAll(tx.DBBackupDir, 0o700); err != nil {
 		return err
 	}
+	digests := make(map[string]string)
 	for _, entry := range entries {
 		name := entry.Name()
 		if !databaseFile(name) || !entry.Type().IsRegular() {
 			continue
 		}
-		if err := atomicCopy(filepath.Join(dataDir, name), filepath.Join(backupDir, name), 0o600); err != nil {
+		source := filepath.Join(dataDir, name)
+		if err := atomicCopy(source, filepath.Join(tx.DBBackupDir, name), 0o600); err != nil {
 			return fmt.Errorf("无法备份数据库 %s：%w", name, err)
 		}
+		// The old core has exited. Record the original bytes, so even a
+		// damaged copy cannot become the reference for a later rollback.
+		sum, err := executableDigest(source)
+		if err != nil {
+			return fmt.Errorf("无法计算数据库 %s 的摘要：%w", name, err)
+		}
+		digests[name] = hex.EncodeToString(sum[:])
 	}
+	// Persist the complete set together with phaseReplacing, before the swap.
+	tx.DBBackupDigests = digests
 	return nil
 }
 
 func databaseFile(name string) bool {
 	lower := strings.ToLower(name)
 	return strings.HasSuffix(lower, ".db") || strings.HasSuffix(lower, ".db-wal") || strings.HasSuffix(lower, ".db-shm")
+}
+
+// restoreFiles runs with the startup gate held. Record completion before
+// restarting the old core so its subsequent writes survive a supervisor crash.
+func (tx *updateTransaction) restoreFiles(dataDir string) error {
+	binaryRestored := backupMatches(tx.Executable, tx.PreviousDigest)
+	if !binaryRestored && !backupMatches(tx.BackupPath, tx.PreviousDigest) {
+		return errors.New("旧核心备份缺失或已损坏")
+	}
+	if err := tx.validateDatabaseBackup(); err != nil {
+		return fmt.Errorf("数据库还原失败：%w", err)
+	}
+	if tx.Phase != phaseRollingBack {
+		if err := tx.setPhase(phaseRollingBack); err != nil {
+			return fmt.Errorf("无法记录更新回滚状态：%w", err)
+		}
+	}
+	if !binaryRestored {
+		if err := updateFile(tx.BackupPath, tx.Executable, 0o755); err != nil {
+			return fmt.Errorf("核心文件还原失败：%w", err)
+		}
+	}
+	if err := restoreDatabases(dataDir, tx.DBBackupDir); err != nil {
+		return fmt.Errorf("数据库还原失败：%w", err)
+	}
+	return tx.setPhase(phaseFilesRestored)
+}
+
+// Check the whole snapshot before replacing the executable or removing any WAL.
+func (tx *updateTransaction) validateDatabaseBackup() error {
+	if tx.DBBackupDir == "" {
+		return fmt.Errorf("数据库备份目录不存在：%w", os.ErrNotExist)
+	}
+	entries, err := os.ReadDir(tx.DBBackupDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("数据库备份目录不存在：%w", err)
+	}
+	if err != nil {
+		return err
+	}
+	verified := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		if !databaseFile(name) {
+			continue
+		}
+		if !entry.Type().IsRegular() {
+			return fmt.Errorf("数据库备份 %s 不是普通文件", name)
+		}
+		path := filepath.Join(tx.DBBackupDir, name)
+		if tx.DBBackupDigests != nil {
+			if !backupMatches(path, tx.DBBackupDigests[name]) {
+				return fmt.Errorf("数据库备份 %s 已损坏或不属于本次更新", name)
+			}
+			verified++
+			continue
+		}
+		// Legacy transactions have no manifest. Keep their readability check.
+		file, err := os.Open(path)
+		if err != nil {
+			return fmt.Errorf("无法读取数据库备份 %s：%w", name, err)
+		}
+		_ = file.Close()
+	}
+	if verified != len(tx.DBBackupDigests) {
+		return errors.New("数据库备份文件缺失")
+	}
+	return nil
 }
 
 // restoreDatabases removes journal files the failed candidate may have left and
@@ -227,6 +328,9 @@ func removeDatabaseJournals(dataDir string) error {
 }
 
 func backupMatches(path, expectedDigest string) bool {
+	if expectedDigest == "" {
+		return false
+	}
 	sum, err := executableDigest(path)
 	if err != nil {
 		return false

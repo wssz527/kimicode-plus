@@ -2,7 +2,7 @@
 
 | 项目 | 当前值 |
 | --- | --- |
-| 插件 ID、版本 | `kimicode-plus.cache-guard` · `1.0.7` |
+| 插件 ID、版本 | `kimicode-plus.cache-guard` · `1.0.9` |
 | 发行 | 官方按需签名安装，支持独立热更新 |
 | API、执行模式、最低核心 | `apiVersion: 2`，默认 `inline`，`minCoreVersion: 0.2.27` |
 | 发行入口 | `renderer.js`，由 renderer（右侧面板）与 settings 共用 |
@@ -28,3 +28,7 @@ go test ./internal/desktop -run 'TestAutomation|TestNativeRecovery|TestIdleKeepA
 go test ./internal/plugins -run 'TestPluginAutomationSet|TestStage4ReviewEventScopeRecoveryForMetricsRead' -count=1
 (cd web && npm run typecheck && npm run test:build && node --test .test-build/web/tests/plugin-cache-guard-v2.test.js .test-build/web/tests/cache-settings.test.js)
 ```
+
+## 1.0.9 维护要点
+
+读取失败或保存结果不明时保留提示，可手动刷新核对。切换账号后丢弃旧回执，不自动重复提交。 核心的 `pinned` 为可省略布尔字段，缺省表示未常驻。

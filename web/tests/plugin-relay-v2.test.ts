@@ -978,3 +978,49 @@ test("Final audit P2: relay budgets long run.meta.goal for dispatch and shards v
     }
   }
 });
+
+test("quick handoff binds preview to source and draft and never retries an ambiguous receipt", async t => {
+  const doc = new RelayDocument();
+  const host = doc.createElement("div");
+  doc.body.append(host);
+  let source = "A", mismatch = true, commits = 0;
+  const handle = await relay.activate({
+    storage: { async get() {}, async set() {} },
+    sessions: { activeId: () => source },
+    rightPanel: { mount({ render }: { render(root: FakeElement): () => void }) { return { dispose: render(host) }; } },
+    handoff: {
+      async preview(input: Row) {
+        return { ...input, newSession: true, cwd: mismatch ? undefined : input.cwd, bytes: new TextEncoder().encode(input.text).length };
+      },
+      async commit() { commits++; return { sessionId: "B", session_id: "C", created: true }; },
+    },
+    core: { async request() { return { items: [] }; } },
+  });
+  t.after(() => handle.dispose());
+  await setImmediate();
+  field(host, "qh-toggle").click();
+  edit(field(host, "qh-text"), "目标");
+  edit(field(host, "qh-cwd"), "/demo");
+  control(host, "预览交接").click();
+  await until(() => text(host).includes("预览目录"));
+  mismatch = false;
+  const preview = async () => {
+    control(host, "预览交接").click();
+    await until(() => text(host).includes("创建并发送"));
+  };
+  await preview();
+  edit(field(host, "qh-text"), "新的目标");
+  assert.doesNotMatch(text(host), /创建并发送/);
+  await preview();
+  source = "D";
+  control(host, "创建并发送").click();
+  assert.equal(commits, 0);
+  control(host, "使用当前会话").click();
+  assert.equal(field(host, "qh-text").value, "新的目标");
+  await preview();
+  const commit = control(host, "创建并发送");
+  commit.click(); commit.click();
+  await until(() => text(host).includes("不会自动重发"));
+  assert.equal(commits, 1);
+  assert.doesNotMatch(text(host), /打开新会话/);
+});

@@ -50,7 +50,11 @@ func TestSchedulerPluginGateAndUninstallCleanup(t *testing.T) {
 		"renderer.js": []byte("export function activate(){}\n"),
 		"LICENSE":     []byte("MIT\n"),
 	}
-	bundles := map[string]map[string][]byte{"kimicode-plus.scheduler": filesOfficial}
+	reader := map[string][]byte{
+		"plugin.json": []byte(`{"id":"kimicode-plus.cockpit","name":"总览","version":"1.0.0","apiVersion":2,"hostVersions":["1.*"],"entry":{"renderer":"renderer.js"},"capabilities":["schedule:summary"]}`),
+		"renderer.js": filesOfficial["renderer.js"], "LICENSE": filesOfficial["LICENSE"],
+	}
+	bundles := map[string]map[string][]byte{"kimicode-plus.scheduler": filesOfficial, "kimicode-plus.cockpit": reader}
 
 	manager, err = plugins.New(
 		db,
@@ -58,7 +62,7 @@ func TestSchedulerPluginGateAndUninstallCleanup(t *testing.T) {
 		plugins.WithDataDir(root),
 		plugins.WithBundled(func() (map[string]map[string][]byte, error) { return bundles, nil }),
 		plugins.WithOfficial(func() (map[string]string, error) {
-			return map[string]string{"kimicode-plus.scheduler": plugins.ContentDigest(filesOfficial)}, nil
+			return map[string]string{"kimicode-plus.scheduler": plugins.ContentDigest(filesOfficial), "kimicode-plus.cockpit": plugins.ContentDigest(reader)}, nil
 		}),
 	)
 	if err != nil {
@@ -120,6 +124,19 @@ func TestSchedulerPluginGateAndUninstallCleanup(t *testing.T) {
 	})
 	if code != http.StatusOK || !strings.Contains(string(body), "每日检查") {
 		t.Fatalf("schedule.save => %d %s", code, body)
+	}
+
+	overview, err := manager.Enable(context.Background(), "kimicode-plus.cockpit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, body = callRuntime(t, manager, "schedule.summary", overview.Token, map[string]any{"pluginOwner": "other.plugin"})
+	if code != http.StatusOK || !strings.Contains(string(body), `"failed":0,"skipped":0`) || strings.Contains(string(body), "每日检查") {
+		t.Fatalf("schedule.summary => %d %s", code, body)
+	}
+	code, body = callRuntime(t, manager, "schedule.runs", overview.Token, nil)
+	if code != http.StatusForbidden {
+		t.Fatalf("summary grant leaked runs: %d %s", code, body)
 	}
 
 	// Uninstall with deleteData=true removes scheduled tasks and runs.

@@ -86,6 +86,8 @@ export function mountRelayCard(ctx, styles, element, flow, actionsApi) {
       const label = text("label", "", "ekdp-acc-relay-check");
       const checkbox = doc.createElement("input");
       checkbox.type = "checkbox";
+      checkbox.className = "ekdp-p-switch";
+      checkbox.setAttribute("role", "switch");
       checkbox.checked = flow.autoContinue;
       const change = () => {
         if (!actionsApi.canEdit()) return;

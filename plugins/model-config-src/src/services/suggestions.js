@@ -61,15 +61,6 @@ export function applySuggestionToDraft(model, draft, suggestion, officialMatch) 
     applied.push("思考模式");
   }
 
-  if (draft.thinking !== "toggle") {
-    draft.adaptiveThinking = false;
-  } else if (hasPublic && typeof suggestion.adaptive_thinking === "boolean") {
-    draft.adaptiveThinking = suggestion.adaptive_thinking;
-    if (suggestion.adaptive_thinking) applied.push("自适应思考");
-  } else if (effectiveOfficial?.adaptiveThinking) {
-    draft.adaptiveThinking = true;
-  }
-
   const suggestedEfforts = hasPublic ? cleanEfforts(suggestion.support_efforts) : [];
   if (draft.thinking !== "none" && suggestedEfforts.length) {
     draft.efforts = new Set(suggestedEfforts);
@@ -126,17 +117,12 @@ export function buildCatalogBackfillEdit(model, suggestion, { overwriteManual = 
   }
 
   const targetThinking = normalizeThinkingMode(suggestion.thinking, model.thinking === "always");
-  const effectiveThinking = (overwriteManual || model.thinking === "none") && targetThinking
+  const hasThinking = model.thinking === "none" || model.thinking === "toggle" || model.thinking === "always";
+  const effectiveThinking = (overwriteManual || !hasThinking) && targetThinking
     ? targetThinking
     : model.thinking;
   if (effectiveThinking && effectiveThinking !== model.thinking) {
     edit.thinking = effectiveThinking;
-  }
-
-  if (effectiveThinking === "toggle" && typeof suggestion.adaptive_thinking === "boolean") {
-    if ((overwriteManual || !model.adaptiveThinking) && suggestion.adaptive_thinking !== model.adaptiveThinking) {
-      edit.adaptive_thinking = suggestion.adaptive_thinking;
-    }
   }
 
   const suggestedEfforts = cleanEfforts(suggestion.support_efforts);
@@ -185,9 +171,6 @@ export function suggestionToPendingEdit(suggestion) {
   if (hasBoolCap) edit.capabilities = caps;
   const thinking = normalizeThinkingMode(suggestion.thinking, false);
   if (thinking) edit.thinking = thinking;
-  if (thinking === "toggle" && typeof suggestion.adaptive_thinking === "boolean") {
-    edit.adaptive_thinking = suggestion.adaptive_thinking;
-  }
   const efforts = cleanEfforts(suggestion.support_efforts);
   if (thinking !== "none" && efforts.length) {
     edit.support_efforts = efforts;

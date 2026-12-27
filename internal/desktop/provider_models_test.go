@@ -36,8 +36,22 @@ func newOfficialModelStore(models map[string]modelConfig) *officialModelStore {
 	}
 }
 
+func serveProviderList(w http.ResponseWriter, r *http.Request, ids ...string) bool {
+	if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/providers") {
+		return false
+	}
+	items := []map[string]string{}
+	for _, id := range ids {
+		items = append(items, map[string]string{"id": id})
+	}
+	writeNativeTestEnvelope(w, map[string]any{"items": items})
+	return true
+}
 func (s *officialModelStore) handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveProviderList(w, r, "r2-inspect") {
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/config"):
 			s.mu.Lock()
@@ -68,7 +82,19 @@ func (s *officialModelStore) handler() http.Handler {
 				}
 			}
 			for _, item := range rawSlice(raw["models"]) {
-				replaced["r2-inspect/"+item["model"].(string)] = modelFromBody(item)
+				key := "r2-inspect/" + item["model"].(string)
+				for alias, old := range s.models {
+					if old.Provider == "r2-inspect" && old.Model == item["model"] {
+						key = alias
+						break
+					}
+				}
+				updated := modelFromBody(item)
+				updated.DefaultEffort = s.models[key].DefaultEffort
+				if updated.OffEffort == "" {
+					updated.OffEffort = s.models[key].OffEffort
+				}
+				replaced[key] = updated
 			}
 			s.models = replaced
 			s.mu.Unlock()
@@ -108,9 +134,7 @@ func modelFromBody(item map[string]any) modelConfig {
 	if flag, ok := item["adaptive_thinking"].(bool); ok {
 		model.AdaptiveThinking = boolPtr(flag)
 	}
-	if value, ok := item["default_effort"].(string); ok && value != "" {
-		model.DefaultEffort = value
-	}
+	model.Protocol, _ = item["protocol"].(string)
 	if value, ok := item["off_effort"].(string); ok && value != "" {
 		model.OffEffort = value
 	}
@@ -166,7 +190,7 @@ func TestUpdateProviderModelMergesOntoTheStoredModel(t *testing.T) {
 	store := newOfficialModelStore(inspectModels())
 	service, _ := newAutomationTestService(t, store.handler())
 	value, err := updateModelAction(t, service, `{"providerId":"r2-inspect","model":"r2-inspect/alpha","edit":{
-		"capabilities":["tool_use","image_in"],"thinking":"always","adaptive_thinking":true,
+		"capabilities":["tool_use","image_in"],"thinking":"always","adaptive_thinking":false,
 		"max_context_size":200000,"support_efforts":["high"," high ","","low"]}}`)
 	if err != nil {
 		t.Fatalf("updateModel: %v", err)
@@ -604,6 +628,9 @@ func TestConfigRoundTripPreservesAllProviderAndModelFields(t *testing.T) {
 
 	var putBodies []string
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveProviderList(w, r, "snake-prov", "camel-prov") {
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/config"):
 			mu.Lock()
@@ -659,8 +686,12 @@ func TestConfigRoundTripPreservesAllProviderAndModelFields(t *testing.T) {
 				}
 			}
 
-			// Strict replace: only fields present in PUT survive (except server-side credentials).
-			replacedProv := map[string]any{"has_api_key": existing.apiKey != "" || existing.apiKeyEnv != ""}
+			// The controller spreads existing records, then assigns supported fields.
+			replacedProv := existing.raw
+			delete(replacedProv, "baseUrl")
+			delete(replacedProv, "defaultModel")
+			delete(replacedProv, "base_url")
+			delete(replacedProv, "default_model")
 			if existing.apiKeyEnv != "" {
 				replacedProv["api_key_env"] = existing.apiKeyEnv
 			}
@@ -678,13 +709,21 @@ func TestConfigRoundTripPreservesAllProviderAndModelFields(t *testing.T) {
 			}
 			existing.raw = replacedProv
 
+			previousModels := map[string]map[string]any{}
 			for key, item := range models {
 				if item["provider"] == providerID {
+					previousModels[key] = item
 					delete(models, key)
 				}
 			}
 			for _, item := range submittedModels {
-				next := map[string]any{"provider": providerID}
+				next := previousModels[providerID+"/"+item["model"].(string)]
+				if next == nil {
+					next = map[string]any{"provider": providerID}
+				}
+				for _, field := range []string{"maxOutputSize", "max_output_size", "support_efforts", "supportEfforts", "capabilities", "protocol", "adaptiveThinking", "adaptive_thinking", "displayName", "display_name", "maxContextSize"} {
+					delete(next, field)
+				}
 				for k, v := range item {
 					next[k] = v
 				}
@@ -827,7 +866,7 @@ func TestThinkingNoDisablesThinkingAndNeverWritesLiteralNo(t *testing.T) {
 			"capabilities":["image_in","tool_use","thinking"],
 			"thinking":"none",
 			"max_context_size":200000,
-			"support_efforts":["no","high"]
+			"support_efforts":[]
 		}
 	}`)
 	if err != nil {
@@ -1018,7 +1057,12 @@ func TestSaveOfficialProviderFormSerializesWithUpdateModelClearMaxOutput(t *test
 				_, err := service.Action(context.Background(), "providers.updateModel", clearOutputPayload)
 				errCh1 <- err
 			}()
-			<-firstPutEntered
+			select {
+			case <-firstPutEntered:
+			case <-time.After(3 * time.Second):
+				close(releaseFirstPut)
+				t.Fatal("first PUT was not reached")
+			}
 			go func() {
 				_, err := service.Action(context.Background(), "providers.saveOfficialForm", saveFormPayload)
 				errCh2 <- err
@@ -1028,7 +1072,12 @@ func TestSaveOfficialProviderFormSerializesWithUpdateModelClearMaxOutput(t *test
 				_, err := service.Action(context.Background(), "providers.saveOfficialForm", saveFormPayload)
 				errCh1 <- err
 			}()
-			<-firstPutEntered
+			select {
+			case <-firstPutEntered:
+			case <-time.After(3 * time.Second):
+				close(releaseFirstPut)
+				t.Fatal("first PUT was not reached")
+			}
 			go func() {
 				_, err := service.Action(context.Background(), "providers.updateModel", clearOutputPayload)
 				errCh2 <- err
@@ -1092,16 +1141,24 @@ func TestSaveOfficialProviderFormHandlesOmittedKeysExplicitEditsAndRedaction(t *
 	}
 
 	var mu sync.Mutex
+	var savedTeam map[string]modelConfig
+	savedID := "team"
 	var putBodies []map[string]any
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveProviderList(w, r, "team") {
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/config"):
 			mu.Lock()
 			snapshot := map[string]any{
 				"providers": map[string]providerConfig{
-					"team": {Type: "openai", BaseURL: "https://example.invalid/v1"},
+					savedID: {Type: "openai", BaseURL: "https://example.invalid/v1"},
 				},
 				"models": stored,
+			}
+			if savedTeam != nil {
+				snapshot["models"] = savedTeam
 			}
 			mu.Unlock()
 			writeNativeTestEnvelope(w, snapshot)
@@ -1115,6 +1172,16 @@ func TestSaveOfficialProviderFormHandlesOmittedKeysExplicitEditsAndRedaction(t *
 			}
 			mu.Lock()
 			putBodies = append(putBodies, body)
+			if next, ok := body["new_id"].(string); ok {
+				savedID = next
+			}
+			savedTeam = map[string]modelConfig{}
+			for _, raw := range rawSlice(body["models"]) {
+				m := modelFromBody(raw)
+				m.Provider = savedID
+				m.DefaultEffort = stored["team/"+m.Model].DefaultEffort
+				savedTeam[savedID+"/"+m.Model] = m
+			}
 			mu.Unlock()
 			writeNativeTestEnvelope(w, map[string]any{
 				"provider": map[string]any{
@@ -1188,7 +1255,7 @@ func TestSaveOfficialProviderFormHandlesOmittedKeysExplicitEditsAndRedaction(t *
 		if alphaBody["adaptive_thinking"] != true {
 			t.Fatalf("omitted adaptive_thinking was not preserved: %#v", alphaBody["adaptive_thinking"])
 		}
-		if alphaBody["default_effort"] != "high" || alphaBody["off_effort"] != "off" {
+		if alphaBody["default_effort"] != nil || alphaBody["off_effort"] != "off" {
 			t.Fatalf("omitted effort defaults were not preserved: %#v", alphaBody)
 		}
 		if got, err := numberValue(alphaBody["max_output_size"]); err != nil || got != 1024 {
@@ -1238,6 +1305,10 @@ func TestSaveOfficialProviderFormHandlesOmittedKeysExplicitEditsAndRedaction(t *
 	})
 
 	t.Run("explicit edit differing from opening is respected", func(t *testing.T) {
+		mu.Lock()
+		savedTeam = nil
+		savedID = "team"
+		mu.Unlock()
 		res, err := service.Action(context.Background(), "providers.saveOfficialForm", json.RawMessage(fmt.Sprintf(`{
 			"providerId": "team",
 			"expectedOrigin": %q,
@@ -1247,10 +1318,10 @@ func TestSaveOfficialProviderFormHandlesOmittedKeysExplicitEditsAndRedaction(t *
 					{
 						"model": "alpha",
 						"max_context_size": 512,
-						"capabilities": ["image_in"],
-						"support_efforts": ["medium"],
+						"capabilities": ["image_in","thinking"],
+						"support_efforts": ["medium","high"],
 						"adaptive_thinking": false,
-						"default_effort": "medium",
+						"default_effort": "high",
 						"off_effort": "none"
 					}
 				]
@@ -1275,23 +1346,23 @@ func TestSaveOfficialProviderFormHandlesOmittedKeysExplicitEditsAndRedaction(t *
 		putBody := putBodies[len(putBodies)-1]
 		mu.Unlock()
 		alphaBody := rawSlice(putBody["models"])[0]
-		if !reflect.DeepEqual(cleanWireStringList(alphaBody["capabilities"]), []string{"image_in"}) {
+		if !reflect.DeepEqual(cleanWireStringList(alphaBody["capabilities"]), []string{"image_in", "thinking"}) {
 			t.Fatalf("explicit capabilities edit was overwritten: %#v", alphaBody["capabilities"])
 		}
-		if !reflect.DeepEqual(cleanWireStringList(alphaBody["support_efforts"]), []string{"medium"}) {
+		if !reflect.DeepEqual(cleanWireStringList(alphaBody["support_efforts"]), []string{"medium", "high"}) {
 			t.Fatalf("explicit support_efforts edit was overwritten: %#v", alphaBody["support_efforts"])
 		}
 		if alphaBody["adaptive_thinking"] != false {
 			t.Fatalf("explicit adaptive_thinking edit was overwritten: %#v", alphaBody["adaptive_thinking"])
 		}
-		if alphaBody["default_effort"] != "medium" || alphaBody["off_effort"] != "none" {
+		if alphaBody["default_effort"] != nil || alphaBody["off_effort"] != "none" {
 			t.Fatalf("explicit effort edit was overwritten: %#v", alphaBody)
 		}
 		if _, hasOutput := alphaBody["max_output_size"]; hasOutput {
 			t.Fatalf("oversized stored max_output_size (1024 > 512) must not be injected: %#v", alphaBody)
 		}
 		merged := res.(map[string]any)["mergedModels"].(map[string]wireCapabilitySnapshot)["alpha"]
-		if !reflect.DeepEqual(merged.Capabilities, []string{"image_in"}) {
+		if !reflect.DeepEqual(merged.Capabilities, []string{"image_in", "thinking"}) {
 			t.Fatalf("mergedModels did not reflect explicit edit: %#v", merged)
 		}
 	})
@@ -1300,6 +1371,9 @@ func TestSaveOfficialProviderFormHandlesOmittedKeysExplicitEditsAndRedaction(t *
 func TestSaveOfficialProviderFormAbortsOnReadConfigFailureAndInvalidInput(t *testing.T) {
 	var getCalls, putCalls atomic.Int32
 	service, _ := newAutomationTestService(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveProviderList(w, r, "team") {
+			return
+		}
 		if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") || strings.HasSuffix(r.URL.Path, "/ws") {
 			http.Error(w, "ws disabled in test", http.StatusServiceUnavailable)
 			return
@@ -1393,6 +1467,9 @@ func TestSaveOfficialProviderFormOriginPinningAndMultiInstance(t *testing.T) {
 		var putBodyA map[string]any
 
 		daemonA := kapServer(t, func(w http.ResponseWriter, r *http.Request) {
+			if serveProviderList(w, r, "team") {
+				return
+			}
 			switch {
 			case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/config"):
 				getA.Add(1)
@@ -1442,8 +1519,8 @@ func TestSaveOfficialProviderFormOriginPinningAndMultiInstance(t *testing.T) {
 		if err != nil {
 			t.Fatalf("pinned saveOfficialForm to daemon A failed: %v", err)
 		}
-		if getA.Load() != 1 || putA.Load() != 1 || callsB.Load() != 0 {
-			t.Fatalf("expected getA=1 putA=1 callsB=0, got getA=%d putA=%d callsB=%d", getA.Load(), putA.Load(), callsB.Load())
+		if getA.Load() != 2 || putA.Load() != 1 || callsB.Load() != 0 {
+			t.Fatalf("expected getA=2 putA=1 callsB=0, got getA=%d putA=%d callsB=%d", getA.Load(), putA.Load(), callsB.Load())
 		}
 		alphaBody := rawSlice(putBodyA["models"])[0]
 		if got, err := numberValue(alphaBody["max_output_size"]); err != nil || got != 2048 {
@@ -1465,7 +1542,7 @@ func TestSaveOfficialProviderFormOriginPinningAndMultiInstance(t *testing.T) {
 		if !errors.As(err, &native) || native.Code != "KAP_ORIGIN_MISMATCH" || native.Status != http.StatusConflict {
 			t.Fatalf("expected KAP_ORIGIN_MISMATCH 409 for unknown port, got %#v (%v)", native, err)
 		}
-		if getA.Load() != 1 || putA.Load() != 1 || callsB.Load() != 0 {
+		if getA.Load() != 2 || putA.Load() != 1 || callsB.Load() != 0 {
 			t.Fatalf("unknown port sent unexpected requests: getA=%d putA=%d callsB=%d", getA.Load(), putA.Load(), callsB.Load())
 		}
 	})
@@ -1474,6 +1551,9 @@ func TestSaveOfficialProviderFormOriginPinningAndMultiInstance(t *testing.T) {
 		home := t.TempDir()
 		var getA, putA, callsB atomic.Int32
 		daemonA := kapServer(t, func(w http.ResponseWriter, r *http.Request) {
+			if serveProviderList(w, r, "team") {
+				return
+			}
 			switch {
 			case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/config"):
 				if getA.Add(1) == 1 {
@@ -1483,12 +1563,19 @@ func TestSaveOfficialProviderFormOriginPinningAndMultiInstance(t *testing.T) {
 					w.WriteHeader(http.StatusUnauthorized)
 					return
 				}
-				if got := r.Header.Get("Authorization"); got != "Bearer tok-fresh" {
+				if got := r.Header.Get("Authorization"); getA.Load() == 2 && got != "Bearer tok-fresh" {
 					t.Errorf("GET retry used wrong token: %q", got)
+				}
+				saved := map[string]modelConfig{}
+				if putA.Load() == 2 {
+					saved["team/alpha"] = modelConfig{Provider: "team", Model: "alpha", MaxContextSize: 8192}
+					if r.Header.Get("Authorization") != "Bearer tok-fresh-2" {
+						t.Error("verification used stale token")
+					}
 				}
 				writeNativeTestEnvelope(w, map[string]any{
 					"providers": map[string]providerConfig{"team": {Type: "openai"}},
-					"models":    map[string]modelConfig{},
+					"models":    saved,
 				})
 			case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/providers/team"):
 				if putA.Add(1) == 1 {
@@ -1523,7 +1610,7 @@ func TestSaveOfficialProviderFormOriginPinningAndMultiInstance(t *testing.T) {
 		if err != nil {
 			t.Fatalf("saveOfficialForm with 401 token refresh failed: %v", err)
 		}
-		if getA.Load() != 2 || putA.Load() != 2 || callsB.Load() != 0 {
+		if getA.Load() != 3 || putA.Load() != 2 || callsB.Load() != 0 {
 			t.Fatalf("401 retries drifted from daemon A: getA=%d putA=%d callsB=%d", getA.Load(), putA.Load(), callsB.Load())
 		}
 	})
@@ -1548,6 +1635,9 @@ func TestProviderWritesRejectIncompleteConfigResponses(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var putCalls atomic.Int32
 			service, _ := newAutomationTestService(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if serveProviderList(w, r, "team") {
+					return
+				}
 				if r.Method == http.MethodPut {
 					putCalls.Add(1)
 					writeNativeTestEnvelope(w, map[string]any{"provider": "team"})
@@ -1632,7 +1722,12 @@ func TestProviderModelSaveLockQueueRespectsContextCancellation(t *testing.T) {
 			_, err := service.Action(context.Background(), "providers.saveOfficialForm", saveFormPayload)
 			firstDone <- err
 		}()
-		<-firstPutEntered
+		select {
+		case <-firstPutEntered:
+		case <-time.After(3 * time.Second):
+			close(releaseFirstPut)
+			t.Fatal("first PUT was not reached")
+		}
 
 		queuedCtx, cancelQueued := context.WithCancel(context.Background())
 		queuedDone := make(chan error, 1)
@@ -1673,8 +1768,8 @@ func TestProviderModelSaveLockQueueRespectsContextCancellation(t *testing.T) {
 		if err := <-firstDone; err != nil {
 			t.Fatalf("first saveOfficialForm failed: %v", err)
 		}
-		// Only save #1 should have issued GET /config (1) and PUT /providers (1).
-		if getCount.Load() != 1 || putCount.Load() != 1 {
+		// Only save #1 should have issued GET /config (2) and PUT /providers (1).
+		if getCount.Load() != 2 || putCount.Load() != 1 {
 			t.Fatalf("cancelled queued saves issued unexpected requests: get=%d put=%d", getCount.Load(), putCount.Load())
 		}
 	})
@@ -1683,6 +1778,9 @@ func TestProviderModelSaveLockQueueRespectsContextCancellation(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		var putCount atomic.Int32
 		service, _ := newAutomationTestService(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if serveProviderList(w, r, "team") {
+				return
+			}
 			if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/config") {
 				writeNativeTestEnvelope(w, map[string]any{
 					"providers": map[string]providerConfig{"team": {Type: "openai"}},
@@ -1725,6 +1823,9 @@ func TestSaveOfficialProviderFormRejectsRedirectsWithoutLeakingAPIKey(t *testing
 			writeNativeTestEnvelope(w, map[string]any{"provider": map[string]any{"id": "team"}})
 		})
 		pinned := kapServer(t, func(w http.ResponseWriter, r *http.Request) {
+			if serveProviderList(w, r, "team") {
+				return
+			}
 			switch {
 			case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/config"):
 				getCalls.Add(1)
@@ -1793,6 +1894,9 @@ func TestSaveOfficialProviderFormRejectsRedirectsWithoutLeakingAPIKey(t *testing
 			})
 		})
 		pinned := kapServer(t, func(w http.ResponseWriter, r *http.Request) {
+			if serveProviderList(w, r, "team") {
+				return
+			}
 			switch {
 			case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/config"):
 				getCalls.Add(1)
@@ -1837,6 +1941,9 @@ func TestSaveOfficialProviderFormRejectsRedirectsWithoutLeakingAPIKey(t *testing
 			writeNativeTestEnvelope(w, map[string]any{"provider": map[string]any{"id": "team"}})
 		})
 		pinned := kapServer(t, func(w http.ResponseWriter, r *http.Request) {
+			if serveProviderList(w, r, "team") {
+				return
+			}
 			if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/config") {
 				writeNativeTestEnvelope(w, map[string]any{
 					"providers": map[string]providerConfig{"team": {Type: "openai"}},
@@ -1877,8 +1984,26 @@ func TestSaveOfficialProviderFormPreserveCatalogImport(t *testing.T) {
 	adaptiveFalse := false
 	var capturedBody map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveProviderList(w, r, "deepseek") {
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/config"):
+			if capturedBody != nil {
+				models := map[string]modelConfig{}
+				for _, item := range rawSlice(capturedBody["models"]) {
+					raw, _ := json.Marshal(item)
+					var m modelConfig
+					_ = json.Unmarshal(raw, &m)
+					m.Provider = "deepseek"
+					if m.Model == "deepseek-reasoner" {
+						m.DefaultEffort = "medium"
+					}
+					models["deepseek/"+m.Model] = m
+				}
+				writeNativeTestEnvelope(w, map[string]any{"providers": map[string]providerConfig{"deepseek": {Type: "openai"}}, "models": models})
+				return
+			}
 			writeNativeTestEnvelope(w, map[string]any{
 				"providers": map[string]providerConfig{
 					"deepseek": {
@@ -1964,8 +2089,8 @@ func TestSaveOfficialProviderFormPreserveCatalogImport(t *testing.T) {
 		t.Fatalf("default_model = %#v, want deepseek-reasoner", capturedBody["default_model"])
 	}
 	models, ok := capturedBody["models"].([]any)
-	if !ok || len(models) != 2 {
-		t.Fatalf("models = %#v, want 2 models (removed deepseek-chat, kept reasoner + custom-added)", capturedBody["models"])
+	if !ok || len(models) != 3 || models[2].(map[string]any)["model"] != "deepseek-chat" {
+		t.Fatalf("models = %#v, want catalog models plus custom-added", capturedBody["models"])
 	}
 	reasoner := models[0].(map[string]any)
 	if reasoner["display_name"] != "DeepSeek R1 Custom" {
@@ -1977,8 +2102,8 @@ func TestSaveOfficialProviderFormPreserveCatalogImport(t *testing.T) {
 	if reasoner["adaptive_thinking"] != false {
 		t.Fatalf("adaptive_thinking = %#v, want false (preserved from catalog import)", reasoner["adaptive_thinking"])
 	}
-	if reasoner["default_effort"] != "medium" || reasoner["off_effort"] != "minimal" {
-		t.Fatalf("efforts = %v / %v, want medium / minimal", reasoner["default_effort"], reasoner["off_effort"])
+	if reasoner["default_effort"] != nil || reasoner["off_effort"] != "minimal" {
+		t.Fatalf("efforts = %v / %v, want omitted / minimal", reasoner["default_effort"], reasoner["off_effort"])
 	}
 	capsRaw, _ := json.Marshal(reasoner["capabilities"])
 	if string(capsRaw) != `["image_in","tool_use","always_thinking"]` {
@@ -2015,6 +2140,9 @@ func TestRoutedProviderModelKeyMatchesExplicitProviderWithoutCrossContamination(
 	var lastPutProvider string
 	var lastPutModels []string
 	service, _ := newAutomationTestService(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveProviderList(w, r, "magpie", "magpie-route-chat") {
+			return
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		switch {
@@ -2080,7 +2208,7 @@ func TestRoutedProviderModelKeyMatchesExplicitProviderWithoutCrossContamination(
 	}
 }
 
-func TestUpdateProviderModelWritesDefaultAndOffEffort(t *testing.T) {
+func TestUpdateProviderModelPreservesDefaultAndWritesNonemptyOff(t *testing.T) {
 	provider := "r2-inspect"
 	store := newOfficialModelStore(map[string]modelConfig{
 		provider + "/alpha": {
@@ -2090,20 +2218,15 @@ func TestUpdateProviderModelWritesDefaultAndOffEffort(t *testing.T) {
 		},
 	})
 	service, _ := newAutomationTestService(t, store.handler())
-	_, err := updateModelAction(t, service, `{"providerId":"r2-inspect","model":"alpha","edit":{"default_effort":"high","off_effort":""}}`)
-	if err != nil {
-		t.Fatalf("update default/off effort failed: %v", err)
+	for _, edit := range []string{`{"default_effort":"high"}`, `{"off_effort":""}`, `{"default_effort":""}`} {
+		if _, err := updateModelAction(t, service, `{"providerId":"r2-inspect","model":"alpha","edit":`+edit+`}`); err == nil || len(store.bodies) != 0 {
+			t.Fatalf("unsupported edit reached PUT: %s", edit)
+		}
 	}
+	_, err := updateModelAction(t, service, `{"providerId":"r2-inspect","model":"alpha","edit":{"off_effort":"off"}}`)
 	got := store.models[provider+"/alpha"]
-	if got.DefaultEffort != "high" || got.OffEffort != "" {
-		t.Fatalf("persisted efforts = %q / %q, want high / empty", got.DefaultEffort, got.OffEffort)
-	}
-	_, err = updateModelAction(t, service, `{"providerId":"r2-inspect","model":"alpha","edit":{"support_efforts":["low","high"],"default_effort":""}}`)
-	if err != nil {
-		t.Fatalf("clear default_effort failed: %v", err)
-	}
-	if got := store.models[provider+"/alpha"]; got.DefaultEffort != "" {
-		t.Fatalf("cleared DefaultEffort = %q, want empty", got.DefaultEffort)
+	if err != nil || got.DefaultEffort != "low" || got.OffEffort != "off" {
+		t.Fatalf("incorrect effort write: %v %+v", err, got)
 	}
 }
 
@@ -2198,7 +2321,7 @@ func TestProviderModelUpdatePinsReadWriteAndVerificationAfterTokenRefresh(t *tes
 	writeInstanceWithHeartbeat(t, home, "b.json", "127.0.0.1", portOf(t, daemonB), 200, "tok-initial")
 	service := &NativeService{kap: kap, bus: NewEventBus()}
 	value, err := updateModelAction(t, service, `{"providerId":"r2-inspect","model":"alpha","edit":{"max_context_size":196608}}`)
-	if err != nil || savedModel(t, value).MaxContextSize != 196608 || getA.Load() != 2 || putA.Load() != 2 || callsB.Load() != 0 {
+	if err != nil || savedModel(t, value).MaxContextSize != 196608 || getA.Load() != 3 || putA.Load() != 2 || callsB.Load() != 0 {
 		t.Fatalf("update = %v; GET A=%d, PUT A=%d, daemon B=%d", err, getA.Load(), putA.Load(), callsB.Load())
 	}
 }
@@ -2301,7 +2424,7 @@ func TestSaveOfficialProviderFormAfterDialogReplay(t *testing.T) {
 	s, _ := newAutomationTestService(t, store.handler())
 	_, err := updateModelAction(t, s, `{"providerId":"r2-inspect","model":"r2-inspect/alpha","edit":{
 		"thinking":"always","capabilities":["video_in","tool_use"],"dynamic_tools":true,
-		"support_efforts":["low","high","max"],"default_effort":"max","off_effort":"none","max_context_size":262144}}`)
+		"support_efforts":["low","high","max"],"off_effort":"none","max_context_size":262144}}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2318,7 +2441,7 @@ func TestSaveOfficialProviderFormAfterDialogReplay(t *testing.T) {
 	defer store.mu.Unlock()
 	got := store.models["r2-inspect/alpha"]
 	if !sameCapabilitySet(got.Capabilities, []string{"video_in", "tool_use", "always_thinking", "dynamically_loaded_tools"}) ||
-		!sameStrings(got.SupportEfforts, []string{"low", "high", "max"}) || got.DefaultEffort != "max" ||
+		!sameStrings(got.SupportEfforts, []string{"low", "high", "max"}) || got.DefaultEffort != "" ||
 		got.OffEffort != "none" || got.DisplayName != "Renamed" || got.MaxContextSize != 262144 {
 		t.Fatalf("outer save reverted the dialog edit: %+v", got)
 	}
@@ -2386,6 +2509,17 @@ func TestSaveOfficialProviderFormPendingClear(t *testing.T) {
 			"adaptive_thinking":true,"default_effort":"high","off_effort":"none"}}},
 		"payload":{"models":[{"model":"beta","max_context_size":65536,"max_output_size":null,
 			"capabilities":[],"support_efforts":[],"adaptive_thinking":false,"default_effort":"","off_effort":""}]}}`, s.kap.base)
+	if _, err := s.Action(context.Background(), "providers.saveOfficialForm", json.RawMessage(body)); err == nil || len(store.bodies) != 0 {
+		t.Fatal("read-only defaults must reject the whole edit before PUT")
+	}
+	// A model without a stored default can explicitly clear all editable fields.
+	store.mu.Lock()
+	m := store.models["r2-inspect/beta"]
+	m.DefaultEffort = ""
+	m.OffEffort = ""
+	store.models["r2-inspect/beta"] = m
+	store.mu.Unlock()
+	body = strings.Replace(body, `"default_effort":"high","off_effort":"none"`, `"default_effort":"","off_effort":""`, 1)
 	if _, err := s.Action(context.Background(), "providers.saveOfficialForm", json.RawMessage(body)); err != nil {
 		t.Fatal(err)
 	}

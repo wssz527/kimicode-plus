@@ -1,5 +1,5 @@
 import { formatWorktreeBranch } from "../model/aggregate.js";
-import { isCoverageLimited, PATH_IDENTITY_LIMIT, coverageSummary, foldedDirectoryCount } from "../model/coverage.js";
+import { hasPathIdentityNotice, isCoverageLimited, PATH_IDENTITY_LIMIT, coverageSummary, foldedDirectoryCount } from "../model/coverage.js";
 import { sessionDisplayTitle } from "./sessions.js";
 
 export function shortHead(head) {
@@ -49,7 +49,7 @@ export function buildMarkdownReport(snapshot) {
   lines.push(`- 巡检时间：${formatIsoLocal(snapshot.lastRefreshedAt || Date.now())}`);
   lines.push(`- 总体状态：${statusText}`);
   lines.push(`- 检查范围：${coverageSummary(stats)}`);
-  if (stats.pathIdentityLimited) lines.push(`- ${PATH_IDENTITY_LIMIT}`);
+  if (hasPathIdentityNotice(snapshot)) lines.push(`- ${PATH_IDENTITY_LIMIT}`);
   lines.push(`- 巡检模式：严格只读（零 Git 写操作）`);
   lines.push("");
 

@@ -203,7 +203,7 @@ test("pluginCatalog: describeOfficialCatalogItem removes signature jargon and re
   assert.match(passMeta.shortDescription, /测试与构建仍需确认/);
   assert.doesNotMatch(passMeta.shortDescription, /跑测试不用一直点允许/);
   assert.match(resolveExtensionMeta("kimicode-plus.cockpit").shortDescription, /悬浮小窗/);
-  assert.match(resolveExtensionMeta("kimicode-plus.guard").shortDescription, /后台体检/);
+  assert.match(resolveExtensionMeta("kimicode-plus.guard").shortDescription, /工具连续失败.*任务无进展.*缓存命中下滑/);
 
   const cold = collectOfficialCatalogItems(
     { "kimicode-plus.planner": makeUpdateItem("kimicode-plus.planner") },
@@ -472,7 +472,7 @@ test("UX polish contracts: two-column grid, translucent skeleton, 4-block modal,
   assert.ok(pluginSettings.includes("打开设置"));
   assert.ok(pluginSettings.includes("data-ekd-uninstall-modal"));
   assert.ok(pluginSettings.includes("data-ekd-force-enable-modal"));
-  assert.ok(pluginSettings.includes("data-ekd-autoattach-prompt"));
+  assert.ok(!pluginSettings.includes("data-ekd-autoattach-prompt"));
   assert.ok(pluginSettings.includes("data-ekd-plugin-entry-guide"));
   assert.ok(pluginCss.includes(".plugin-disclosure-chevron"));
   assert.ok(pluginCss.includes("transform: rotate(180deg)"));

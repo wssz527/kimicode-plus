@@ -178,9 +178,8 @@ function searchLightnessForContrast(sourceHex, againstHex, minRatio, { steps, st
   if (!clean || !cleanAgainst) return clean || sourceHex;
   if (contrastRatio(clean, cleanAgainst) >= minRatio) return clean;
   const rgb = parseHexRgb(clean);
-  const againstLum = hexLuminance(cleanAgainst);
   const hsl = rgbToHsl(rgb.r, rgb.g, rgb.b);
-  const direction = againstLum > 0.5 ? -1 : 1;
+  const direction = contrastRatio("#000000", cleanAgainst) >= contrastRatio("#ffffff", cleanAgainst) ? -1 : 1;
   let bestHex = clean;
   let bestRatio = contrastRatio(clean, cleanAgainst);
   for (let step = 1; step <= steps; step += 1) {
@@ -202,7 +201,7 @@ function ensureAccessibleForForeground(bgHex, fgHex, minRatio = WCAG_AA_NORMAL) 
 function ensureAccessibleInk(hex, surfaceHex, minRatio = WCAG_AA_NORMAL) {
   const clean = sanitizeHex(hex);
   if (!clean) return clean;
-  return searchLightnessForContrast(clean, surfaceHex, minRatio, { steps: 60, stepSize: 0.015, minL: 0.08, maxL: 0.94 });
+  return searchLightnessForContrast(clean, surfaceHex, minRatio, { steps: 68, stepSize: 0.015, minL: 0, maxL: 1 });
 }
 function mixHex(hexA, hexB, weightA = 0.5) {
   const a = parseHexRgb(hexA);
@@ -584,6 +583,95 @@ var ANTI_LOCKOUT_CSS = `
 }
 `.trim();
 
+// plugins/tweaks-src/src/model/readability.js
+var TEXT_MIN_RATIO = WCAG_AA_NORMAL;
+var CARET_MIN_RATIO = 3;
+var MAIN_INK_FALLBACK_RATIO = 3;
+function pickMainInk(fg, bg, minRatio = TEXT_MIN_RATIO) {
+  const cleanFg = sanitizeHex(fg);
+  const cleanBg = sanitizeHex(bg);
+  if (!cleanFg || !cleanBg) return cleanFg || fg;
+  const ratio = contrastRatio(cleanFg, cleanBg);
+  if (ratio >= minRatio) return cleanFg;
+  if (ratio < MAIN_INK_FALLBACK_RATIO) {
+    const pick = pickAccessibleForeground(cleanBg, [LIGHT_FOREGROUND, DARK_FOREGROUND], minRatio);
+    return pick.passesAA ? pick.color : ensureAccessibleInk(pick.color, cleanBg, minRatio);
+  }
+  return ensureAccessibleInk(cleanFg, cleanBg, minRatio);
+}
+function ensureInk(fg, bg, minRatio = TEXT_MIN_RATIO) {
+  const cleanFg = sanitizeHex(fg);
+  const cleanBg = sanitizeHex(bg);
+  if (!cleanFg || !cleanBg) return cleanFg || fg;
+  if (contrastRatio(cleanFg, cleanBg) >= minRatio) return cleanFg;
+  return ensureAccessibleInk(cleanFg, cleanBg, minRatio);
+}
+function evaluateReadability(palette = {}, scheme) {
+  const src = palette && typeof palette === "object" ? palette : {};
+  const bg = sanitizeHex(src.bg);
+  const isDark = scheme ? scheme === "dark" : bg ? !isLightColor(bg) : false;
+  const diffAlpha = isDark ? 0.16 : 0.12;
+  const sidebarBg = sanitizeHex(src.sidebarBg) || bg;
+  const surface = sanitizeHex(src.surface) || bg;
+  const composerBg = sanitizeHex(src.composerBg) || bg;
+  const userBubbleBg = sanitizeHex(src.userBubbleBg) || bg;
+  const codeBg = sanitizeHex(src.codeBg) || bg;
+  const issues = /* @__PURE__ */ new Set();
+  const tokens = { diffAlpha };
+  const apply = (key, label, value, targetBg, resolve) => {
+    const clean = sanitizeHex(value);
+    const next = clean && targetBg ? resolve(clean, targetBg) : clean || value;
+    tokens[key] = next;
+    if (clean && targetBg && next !== clean && label) issues.add(label);
+    return next;
+  };
+  const text = apply("text", "正文", src.text, bg, (c, b) => pickMainInk(c, b));
+  apply("textMuted", "次要文字", src.textMuted, bg, (c, b) => ensureInk(c, b));
+  apply("link", "链接", src.link, bg, (c, b) => ensureInk(c, b));
+  apply("sidebarText", "侧栏文字", src.text, sidebarBg, (c, b) => pickMainInk(c, b));
+  apply("surfaceText", "面板文字", src.text, surface, (c, b) => pickMainInk(c, b));
+  apply("surfaceMuted", "面板文字", src.textMuted, surface, (c, b) => ensureInk(c, b));
+  const composerText = apply("composerText", "输入框文字", src.text, composerBg, (c, b) => pickMainInk(c, b));
+  apply("composerPlaceholder", "占位文字", src.textMuted, composerBg, (c, b) => ensureInk(c, b));
+  const rawCaret = apply("composerCaret", "输入框光标", src.accent, composerBg, (c, b) => ensureInk(c, b, CARET_MIN_RATIO));
+  if (rawCaret && composerBg && contrastRatio(rawCaret, composerBg) < CARET_MIN_RATIO) {
+    tokens.composerCaret = composerText;
+  }
+  apply("userBubbleText", "气泡文字", src.text, userBubbleBg, (c, b) => pickMainInk(c, b));
+  apply("userBubbleMuted", "气泡文字", src.textMuted, userBubbleBg, (c, b) => ensureInk(c, b));
+  apply("userBubbleLink", "气泡文字", src.link, userBubbleBg, (c, b) => ensureInk(c, b));
+  apply("syntaxComment", "代码注释", src.syntaxComment, codeBg, (c, b) => ensureInk(c, b));
+  apply("syntaxString", "代码高亮", src.syntaxString, codeBg, (c, b) => ensureInk(c, b));
+  apply("syntaxKeyword", "代码高亮", src.syntaxKeyword, codeBg, (c, b) => ensureInk(c, b));
+  apply("syntaxFunction", "代码高亮", src.syntaxFunction, codeBg, (c, b) => ensureInk(c, b));
+  apply("syntaxNumber", "代码高亮", src.syntaxNumber, codeBg, (c, b) => ensureInk(c, b));
+  const cleanDiffAdd = sanitizeHex(src.diffAdd);
+  const diffAddBg = cleanDiffAdd && bg ? mixHex(cleanDiffAdd, bg, diffAlpha) : bg;
+  apply("diffAdd", "差异色", src.diffAdd, diffAddBg, (c, b) => ensureInk(c, b));
+  const cleanDiffDel = sanitizeHex(src.diffDel);
+  const diffDelBg = cleanDiffDel && bg ? mixHex(cleanDiffDel, bg, diffAlpha) : bg;
+  apply("diffDel", "差异色", src.diffDel, diffDelBg, (c, b) => ensureInk(c, b));
+  tokens.textStrong = isDark ? pickMainInk("#ffffff", bg) : text;
+  tokens.sendIcon = pickMainInk(bg, text);
+  return { tokens, issues: [...issues] };
+}
+function resolveReadableTokens(palette, scheme) {
+  return evaluateReadability(palette, scheme).tokens;
+}
+function readabilityIssues(palette) {
+  if (!palette || typeof palette !== "object") return [];
+  const isPair = (palette.light || palette.dark) && !sanitizeHex(palette.bg);
+  if (!isPair) return evaluateReadability(palette).issues;
+  const issues = /* @__PURE__ */ new Set();
+  if (palette.light && typeof palette.light === "object") {
+    for (const label of evaluateReadability(palette.light, "light").issues) issues.add(label);
+  }
+  if (palette.dark && typeof palette.dark === "object") {
+    for (const label of evaluateReadability(palette.dark, "dark").issues) issues.add(label);
+  }
+  return [...issues];
+}
+
 // plugins/tweaks-src/src/model/skin-schema.js
 var SKIN_FORMAT = "kimicode-plus/skin";
 var SKIN_SCHEMA_VERSION = 1;
@@ -610,6 +698,8 @@ var DEFAULT_PREFERENCES = Object.freeze({
   quickSwitcherMode: "auto",
   quickSwitcherCollapsed: false,
   favoriteSkinIds: Object.freeze([]),
+  recentSkinIds: Object.freeze([]),
+  readingFont: "skin",
   soundMuted: false,
   dismissedOnboarding: false,
   composerEffect: "none"
@@ -857,23 +947,125 @@ function normalizePreferences(raw = {}) {
     quickSwitcherMode: ["auto", "always", "hidden"].includes(src.quickSwitcherMode) ? src.quickSwitcherMode : "auto",
     quickSwitcherCollapsed: src.quickSwitcherCollapsed === true,
     favoriteSkinIds: favs,
+    recentSkinIds: Array.isArray(src.recentSkinIds) ? [...new Set(src.recentSkinIds.map((id) => sanitizeSkinId(id, "")).filter(Boolean))].slice(0, 3) : [],
+    readingFont: ["default", "serif", "humanist", "mono"].includes(src.readingFont) ? src.readingFont : "skin",
     soundMuted: src.soundMuted === true,
     dismissedOnboarding: src.dismissedOnboarding === true,
     composerEffect: src.composerEffect === "snow" ? "snow" : "none"
   };
 }
-function serializeSkinForExport(skin, { includeBlobIds = false } = {}) {
-  const clone = cloneSkin(skin);
-  clone.builtin = false;
-  if (!includeBlobIds) {
-    clone.wallpaper.blobId = "";
-    clone.sticker.blobId = "";
-    clone.sound.startBlobId = clone.sound.completeBlobId = clone.sound.approvalBlobId = clone.sound.errorBlobId = "";
+function getActiveMediaFlags(skin) {
+  const wp = skin?.wallpaper;
+  const st = skin?.sticker;
+  const so = skin?.sound;
+  const soundCustom = so?.enabled === true && so?.preset === "custom";
+  return {
+    wallpaper: wp?.mode === "blob",
+    sticker: st?.enabled === true,
+    soundCustom,
+    soundStart: soundCustom && so?.onStart !== false,
+    soundComplete: soundCustom && so?.onComplete !== false,
+    soundApproval: soundCustom && so?.onApproval !== false,
+    soundError: soundCustom && so?.onError !== false
+  };
+}
+function stripMediaFields(raw = {}, { includeBlobIds = false, includeAssetNames = true, stripDisabledOnly = false, clearUnbundled = false } = {}) {
+  const src = asObj(raw);
+  const wp = { ...asObj(src.wallpaper) };
+  const st = { ...asObj(src.sticker) };
+  const so = { ...asObj(src.sound) };
+  const flags = getActiveMediaFlags({ wallpaper: wp, sticker: st, sound: so });
+  if (!flags.wallpaper || !stripDisabledOnly && !includeBlobIds) wp.blobId = "";
+  if (!flags.wallpaper || !stripDisabledOnly && !includeAssetNames) wp.assetName = "";
+  if (!flags.sticker || !stripDisabledOnly && !includeBlobIds) st.blobId = "";
+  if (!flags.sticker || !stripDisabledOnly && !includeAssetNames) st.assetName = "";
+  const soundSlots = [
+    ["soundStart", "startBlobId", "startAssetName"],
+    ["soundComplete", "completeBlobId", "completeAssetName"],
+    ["soundApproval", "approvalBlobId", "approvalAssetName"],
+    ["soundError", "errorBlobId", "errorAssetName"]
+  ];
+  for (const [flagKey, blobKey, nameKey] of soundSlots) {
+    const active = flags[flagKey];
+    if (!active || !stripDisabledOnly && !includeBlobIds) so[blobKey] = "";
+    if (!active || !stripDisabledOnly && !includeAssetNames) so[nameKey] = "";
   }
+  if (clearUnbundled) {
+    if (wp.mode === "blob") wp.mode = "none";
+    if (st.enabled === true) st.enabled = false;
+    if (so.preset === "custom") {
+      so.enabled = false;
+      so.preset = "none";
+    }
+  }
+  return { ...src, wallpaper: wp, sticker: st, sound: so };
+}
+function summarizeSkinExportAssets(skin) {
+  const flags = getActiveMediaFlags(skin);
+  const hasStr = (v) => typeof v === "string" && v.trim().length > 0;
+  const includedLabels = [];
+  const missingLabels = [];
+  const soundCueLabels = [
+    [flags.soundStart, "开始提示音", skin?.sound?.startBlobId, skin?.sound?.startAssetName],
+    [flags.soundComplete, "完成提示音", skin?.sound?.completeBlobId, skin?.sound?.completeAssetName],
+    [flags.soundApproval, "审批提示音", skin?.sound?.approvalBlobId, skin?.sound?.approvalAssetName],
+    [flags.soundError, "错误提示音", skin?.sound?.errorBlobId, skin?.sound?.errorAssetName]
+  ];
+  if (flags.wallpaper) {
+    if (hasStr(skin?.wallpaper?.blobId)) includedLabels.push("壁纸");
+    else missingLabels.push("壁纸");
+  }
+  if (flags.sticker) {
+    if (hasStr(skin?.sticker?.blobId)) includedLabels.push("立绘");
+    else missingLabels.push("立绘");
+  }
+  let soundIncludedCount = 0;
+  for (const [active, label, blobId, assetName] of soundCueLabels) {
+    if (!active) continue;
+    if (hasStr(blobId)) soundIncludedCount += 1;
+    else if (hasStr(assetName)) missingLabels.push(label);
+  }
+  if (soundIncludedCount > 0) {
+    includedLabels.push(`提示音（${soundIncludedCount}）`);
+  }
+  let summaryText;
+  if (skin?.id === OFFICIAL_SKIN_ID) {
+    summaryText = "当前是官方原版，切换任意皮肤后即可分享或导出。";
+  } else if (missingLabels.length > 0) {
+    summaryText = `导出受阻：已开启的${missingLabels.join("、")}素材缺失，请重新上传或关闭后再导出。`;
+  } else if (includedLabels.length > 0) {
+    summaryText = `本次 ZIP 将包含：${includedLabels.join("、")}。已关闭或未启用的素材不会导出。`;
+  } else {
+    summaryText = "本次 ZIP 仅含配色与参数，不包含壁纸、立绘或自定义提示音。";
+  }
+  return {
+    wallpaper: flags.wallpaper,
+    sticker: flags.sticker,
+    soundCustom: flags.soundCustom,
+    includedLabels,
+    missingLabels,
+    summaryText
+  };
+}
+function uniqueImportedSkin(skin, takenIds = []) {
+  const cleaned = cloneSkin(stripMediaFields(skin, { stripDisabledOnly: true }));
+  const taken = /* @__PURE__ */ new Set([OFFICIAL_SKIN_ID, ...Array.from(takenIds, (id) => sanitizeSkinId(id, ""))]);
+  const baseId = sanitizeSkinId(cleaned.id, "custom-skin");
+  for (let n = 2; taken.has(cleaned.id); n += 1) {
+    const suffix = `-${n}`;
+    cleaned.id = `${baseId.slice(0, 48 - suffix.length).replace(/-+$/, "")}${suffix}`;
+  }
+  cleaned.builtin = false;
+  cleaned.tier = "custom";
+  return cleaned;
+}
+function serializeSkinForExport(skin, { includeBlobIds = false, includeAssetNames = true, clearUnbundled = false } = {}) {
+  const clone = stripMediaFields(cloneSkin(skin), { includeBlobIds, includeAssetNames, clearUnbundled });
+  clone.builtin = false;
   return clone;
 }
 function encodeSkinShareCode(skin) {
-  const payload = serializeSkinForExport(skin, { includeBlobIds: false });
+  const payload = serializeSkinForExport(skin, { includeBlobIds: false, includeAssetNames: false, clearUnbundled: true });
   delete payload.updatedAt;
   return `${SKIN_SHARE_PREFIX}${utf8ToBase64Url(JSON.stringify(payload))}`;
 }
@@ -1121,7 +1313,7 @@ function parseSimplePaletteObject(parsed) {
     }
   });
 }
-function decodeSkinShareCode(rawText) {
+function decodeSkinShareCode(rawText, { keepAssetNames = false } = {}) {
   const trimmed = unwrapCodeFence(rawText);
   if (!trimmed) return { ok: false, error: "内容为空：请粘贴分享码、Codex / VS Code / Base16 主题或 JSON" };
   if (trimmed.startsWith(CODEX_THEME_PREFIX)) return parseCodexThemeString(trimmed);
@@ -1129,7 +1321,11 @@ function decodeSkinShareCode(rawText) {
     try {
       const parsed = JSON.parse(base64UrlToUtf8(trimmed.slice(SKIN_SHARE_PREFIX.length).trim()));
       if (!parsed || typeof parsed !== "object") return { ok: false, error: "分享码内容不是有效的皮肤对象" };
-      return { ok: true, source: "kimi-skin-v1", skin: normalizeSkin({ ...parsed, builtin: false, tier: "custom" }) };
+      return {
+        ok: true,
+        source: "kimi-skin-v1",
+        skin: normalizeSkin(stripMediaFields({ ...parsed, builtin: false, tier: "custom" }, { includeBlobIds: false, includeAssetNames: keepAssetNames, clearUnbundled: !keepAssetNames }))
+      };
     } catch {
       return { ok: false, error: "分享码解码失败，请确认已复制完整（以 kimi-skin-v1: 开头）" };
     }
@@ -1146,11 +1342,21 @@ function decodeSkinShareCode(rawText) {
     if (parsed.colors && typeof parsed.colors === "object" && !parsed.palette) return parseVsCodeThemeJson(parsed);
     if (parsed.base00 || parsed.BASE00 || parsed.palette?.base00 || parsed.palette?.BASE00) return parseBase16Theme(parsed);
     if (parsed.palette || parsed.customCss || parsed.format === SKIN_FORMAT) {
-      return { ok: true, source: "json", skin: normalizeSkin({ ...parsed, builtin: false, tier: "custom" }) };
+      return {
+        ok: true,
+        source: "json",
+        skin: normalizeSkin(stripMediaFields({ ...parsed, builtin: false, tier: "custom" }, { includeBlobIds: false, includeAssetNames: keepAssetNames, clearUnbundled: !keepAssetNames }))
+      };
     }
     const simple = parseSimplePaletteObject(parsed);
     if (simple) return { ok: true, source: "palette-json", skin: simple };
-    if (parsed.name) return { ok: true, source: "json", skin: normalizeSkin({ ...parsed, builtin: false, tier: "custom" }) };
+    if (parsed.name) {
+      return {
+        ok: true,
+        source: "json",
+        skin: normalizeSkin(stripMediaFields({ ...parsed, builtin: false, tier: "custom" }, { includeBlobIds: false, includeAssetNames: keepAssetNames, clearUnbundled: !keepAssetNames }))
+      };
+    }
     return { ok: false, error: "未识别到皮肤配色字段（支持 skin.json、VS Code colors、Codex theme 或 Base16 色板）" };
   }
   if (/(?:^|\n)\s*base00\s*:/i.test(trimmed)) return parseBase16Theme(trimmed);
@@ -1275,8 +1481,8 @@ var VAR_GROUPS = [
   [["color-composer-focus-line", "ekd-composer-focus", "markdown-quote-rule-color"], (t) => t.accentLine],
   [["color-user-bubble-bg"], (t) => t.userBubbleBg],
   [["color-text", "color-text-primary", "text-primary", "color-fg", "fg", "color-send-bg", "markdown-text-color", "ink", "ekdp-text", "ekds-text"], (t) => t.text],
-  [["color-send-icon"], (t) => t.bg],
-  [["color-text-strong", "ink-strong"], (t, d) => d ? "#ffffff" : t.text],
+  [["color-send-icon"], (t) => t.sendIcon ?? t.bg],
+  [["color-text-strong", "ink-strong"], (t, d) => t.textStrong ?? (d ? "#ffffff" : t.text)],
   [["color-text-secondary", "color-text-muted", "ink-muted", "ekdp-text-secondary", "ekds-muted"], (t) => t.textMuted],
   [["color-line", "color-border", "markdown-border-color", "line", "ekdp-line", "ekds-line"], (t) => t.line],
   [["color-link"], (t) => t.link],
@@ -1310,27 +1516,46 @@ function emitVarGroups(groups, t, isDark, out) {
 }
 function buildSchemeTokenLines(t, scheme, includeAccent) {
   const d = scheme === "dark";
-  const lineStrong = mixHex(t.text, t.bg, d ? 0.3 : 0.28);
-  const hoverBg = hexToRgba(t.text, d ? 0.06 : 0.045);
+  const r = resolveReadableTokens(t, scheme);
+  const resolved = {
+    ...t,
+    text: r.text,
+    textMuted: r.textMuted,
+    textStrong: r.textStrong,
+    sendIcon: r.sendIcon,
+    link: r.link,
+    syntaxString: r.syntaxString,
+    syntaxKeyword: r.syntaxKeyword,
+    syntaxFunction: r.syntaxFunction,
+    syntaxNumber: r.syntaxNumber,
+    syntaxComment: r.syntaxComment,
+    diffAdd: r.diffAdd,
+    diffDel: r.diffDel
+  };
+  const lineStrong = mixHex(r.text, t.bg, d ? 0.3 : 0.28);
+  const hoverBg = hexToRgba(r.text, d ? 0.06 : 0.045);
   const selectedBg = hexToRgba(t.accent, d ? 0.16 : 0.1);
   const selectedHover = hexToRgba(t.accent, d ? 0.22 : 0.15);
-  const textFaint = mixHex(t.textMuted, t.bg, 0.74);
-  const inlineCode = hexToRgba(t.text, d ? 0.1 : 0.06);
+  const textFaint = mixHex(r.textMuted, t.bg, 0.74);
+  const inlineCode = hexToRgba(r.text, d ? 0.1 : 0.06);
   const out = [];
-  emitVarGroups(VAR_GROUPS, t, d, out);
+  emitVarGroups(VAR_GROUPS, resolved, d, out);
   out.push(
     `--color-bg-translucent:${hexToRgba(t.bg, 0.74)};`,
     `--color-menu-bg:${hexToRgba(t.surfaceRaised, 0.96)};`,
-    `--color-composer-line:${hexToRgba(t.text, d ? 0.16 : 0.14)};`,
+    `--color-composer-line:${hexToRgba(r.text, d ? 0.16 : 0.14)};`,
     `--color-inline-code-bg:${inlineCode};--markdown-inline-code-background:${inlineCode};`,
     `--color-text-faint:${textFaint};--ink-faint:${textFaint};--ekdp-text-muted:${textFaint};--ekds-faint:${textFaint};`,
     `--color-line-strong:${lineStrong};--ekdp-border:${lineStrong};`,
     `--color-hover:${hoverBg};--ekdp-hover:${hoverBg};`,
     `--color-selected:${selectedBg};--color-selected-hover:${selectedHover};--color-active:${selectedHover};--ekdp-active:${selectedHover};`,
-    `--color-diff-add-bg:${hexToRgba(t.diffAdd, d ? 0.16 : 0.12)};--color-diff-del-bg:${hexToRgba(t.diffDel, d ? 0.16 : 0.12)};`,
+    `--color-diff-add-bg:${hexToRgba(t.diffAdd, r.diffAlpha)};--color-diff-del-bg:${hexToRgba(t.diffDel, r.diffAlpha)};`,
     `--markdown-code-header-background:${hexToRgba(t.codeBg, 0.94)};`,
-    `--kbm-text:${t.text};--kbm-muted:${t.textMuted};--kbm-line:${t.line};--kbm-bg:${t.surfaceRaised};--kbm-hover:${hoverBg};--kbm-mark:${t.warning};--kbm-danger:${t.danger};`,
-    d ? `--ekdp-snow-core:${mixHex("#ffffff", t.accent, 0.88)};--ekdp-snow-halo:${hexToRgba(mixHex("#ffffff", t.accent, 0.6), 0.36)};` : `--ekdp-snow-core:${mixHex(t.accent, t.textMuted, 0.38)};--ekdp-snow-halo:${hexToRgba(mixHex(t.bg, "#ffffff", 0.45), 0.88)};`
+    `--kbm-text:${r.text};--kbm-muted:${r.textMuted};--kbm-line:${t.line};--kbm-bg:${t.surfaceRaised};--kbm-hover:${hoverBg};--kbm-mark:${t.warning};--kbm-danger:${t.danger};`,
+    `--ekdp-sidebar-fg:${r.sidebarText};`,
+    `--ekdp-composer-fg:${r.composerText};--ekdp-composer-placeholder:${r.composerPlaceholder};--ekdp-composer-caret:${includeAccent ? r.composerCaret : r.composerText};`,
+    `--ekdp-user-bubble-fg:${r.userBubbleText};--ekdp-user-bubble-muted:${r.userBubbleMuted};--ekdp-user-bubble-link:${r.userBubbleLink};`,
+    d ? `--ekdp-snow-core:${mixHex("#ffffff", t.accent, 0.88)};--ekdp-snow-halo:${hexToRgba(mixHex("#ffffff", t.accent, 0.6), 0.36)};` : `--ekdp-snow-core:${mixHex(t.accent, r.textMuted, 0.38)};--ekdp-snow-halo:${hexToRgba(mixHex(t.bg, "#ffffff", 0.45), 0.88)};`
   );
   if (includeAccent) {
     emitVarGroups(ACCENT_GROUPS, t, d, out);
@@ -1344,12 +1569,13 @@ function buildSchemeTokenLines(t, scheme, includeAccent) {
 }
 function buildMonitorTokenLines(t, scheme, includeAccent) {
   const d = scheme === "dark";
-  const textTertiary = mixHex(t.textMuted, t.bg, 0.82);
-  const textQuaternary = mixHex(t.textMuted, t.bg, 0.68);
+  const r = resolveReadableTokens(t, scheme);
+  const textTertiary = mixHex(r.surfaceMuted, t.surface, 0.82);
+  const textQuaternary = mixHex(r.surfaceMuted, t.surface, 0.68);
   const out = [
     `color-scheme:${d ? "dark" : "light"};`,
-    `--ksb-text:${t.text};`,
-    `--ksb-text-secondary:${t.textMuted};`,
+    `--ksb-text:${r.surfaceText};`,
+    `--ksb-text-secondary:${r.surfaceMuted};`,
     `--ksb-text-tertiary:${textTertiary};`,
     `--ksb-text-quaternary:${textQuaternary};`,
     `--ksb-fill-1:${hexToRgba(t.surface, d ? 0.9 : 0.88)};`,
@@ -1379,11 +1605,15 @@ function buildPaletteLayer(skin, includeAccent) {
   const SYSTEM_HTML = `:not([data-color-scheme="light"]):not([data-color-scheme="dark"]):not([data-theme="light"]):not([data-theme="dark"]):not(.light):not(.dark):not(.theme-light):not(.theme-dark)`;
   const readabilityCss = `${S2} body{background-color:var(--color-bg);color:var(--color-text);}
 ${S2} :where(.settings-dialog,.ekd-settings-mount,.pt-shell,aside.session-info,[data-ekds-region="right-panel"]){background-color:var(--color-bg);color:var(--color-text);}
+${S2} :where(aside.side,.side,[data-ekds-region="sidebar"]){color:var(--ekdp-sidebar-fg,var(--color-text));}
 ${S2} #ksb-widget{background:var(--ksb-fill-1)!important;border:1px solid var(--ksb-border);color:var(--ksb-text-secondary);}
 ${S2} #ksb-widget .ksb-title{color:var(--ksb-text-secondary);}
-${S2} :where(.composer,.composer-card,.composer-wrap,.composer-box,.composer-shell,[data-ekds-region="composer"]){color:var(--color-text);}
-${S2} :where(.composer,.composer-card,.composer-wrap,.composer-box,.composer-shell,[data-ekds-region="composer"]) :where(textarea,input:not([type="checkbox"]):not([type="radio"]),[contenteditable="true"],.ProseMirror,.tiptap,.ProseMirror p,.tiptap p){color:var(--color-text)!important;caret-color:var(--color-accent);}
-${S2} :where(.composer,.composer-card,.composer-wrap,.composer-box,.composer-shell,[data-ekds-region="composer"]) :where(textarea::placeholder,input::placeholder,.is-editor-empty::before,[data-placeholder]::before){color:var(--color-text-muted)!important;opacity:.82;}`;
+${S2} :where(.u-bub,.q-bub,[data-ekds-part="user-bubble"]){--color-text:var(--ekdp-user-bubble-fg);--color-text-primary:var(--ekdp-user-bubble-fg);--color-text-muted:var(--ekdp-user-bubble-muted);--color-text-secondary:var(--ekdp-user-bubble-muted);--color-link:var(--ekdp-user-bubble-link);color:var(--ekdp-user-bubble-fg);}
+${S2} :where(.u-bub,.q-bub,[data-ekds-part="user-bubble"]) :where(p,li){color:var(--ekdp-user-bubble-fg);}
+${S2} :where(.u-bub,.q-bub,[data-ekds-part="user-bubble"]) :where(a){color:var(--ekdp-user-bubble-link);}
+${S2} :where(.composer,.composer-card,.composer-wrap,.composer-box,.composer-shell,[data-ekds-region="composer"]){color:var(--ekdp-composer-fg,var(--color-text));caret-color:var(--ekdp-composer-caret,var(--color-accent));}
+${S2} :where(.composer,.composer-card,.composer-wrap,.composer-box,.composer-shell,[data-ekds-region="composer"]) :where(textarea,input:not([type="checkbox"]):not([type="radio"]),[contenteditable="true"],.ProseMirror,.tiptap,.ProseMirror p,.tiptap p,.ProseMirror li,.tiptap li){color:var(--ekdp-composer-fg,var(--color-text))!important;caret-color:var(--ekdp-composer-caret,var(--color-accent));}
+${S2} :where(.composer,.composer-card,.composer-wrap,.composer-box,.composer-shell,[data-ekds-region="composer"]) :where(textarea,input)::placeholder,${S2} :where(.composer,.composer-card,.composer-wrap,.composer-box,.composer-shell,[data-ekds-region="composer"]) :where(.is-editor-empty,[data-placeholder])::before{color:var(--ekdp-composer-placeholder,var(--color-text-muted))!important;opacity:1;}`;
   if (skin.appearance === "light") {
     return `${S2},${S2} ${TARGETS},${S2}${DARK_HTML},${S2}${DARK_HTML} ${TARGETS}{${lightVars}}
 ${S2} ${MONITOR},${S2}${DARK_HTML} ${MONITOR}{${lightMonitorVars}}
@@ -1536,12 +1766,24 @@ function buildStructureCacheKey(skin, includeSkinAccent, resolvedWallpaperUrl, a
     l.text,
     l.textMuted,
     l.accent,
+    l.accentHover,
+    l.accentInk,
+    l.onAccent,
+    l.accentSoft,
+    l.accentLine,
     l.line,
+    l.link,
     l.codeBg,
     l.syntaxString,
     l.syntaxKeyword,
     l.syntaxFunction,
     l.syntaxNumber,
+    l.syntaxComment,
+    l.diffAdd,
+    l.diffDel,
+    l.success,
+    l.warning,
+    l.danger,
     d.bg,
     d.sidebarBg,
     d.surface,
@@ -1551,12 +1793,24 @@ function buildStructureCacheKey(skin, includeSkinAccent, resolvedWallpaperUrl, a
     d.text,
     d.textMuted,
     d.accent,
+    d.accentHover,
+    d.accentInk,
+    d.onAccent,
+    d.accentSoft,
+    d.accentLine,
     d.line,
+    d.link,
     d.codeBg,
     d.syntaxString,
     d.syntaxKeyword,
     d.syntaxFunction,
     d.syntaxNumber,
+    d.syntaxComment,
+    d.diffAdd,
+    d.diffDel,
+    d.success,
+    d.warning,
+    d.danger,
     t.uiFont,
     t.transcriptFont,
     t.codeFont,
@@ -1579,9 +1833,12 @@ function buildStructureCacheKey(skin, includeSkinAccent, resolvedWallpaperUrl, a
   ].join("\0");
 }
 function buildSkinStylesheet({ skin, tweaksConfig = null, preferences = null, assetUrls = null, useHotVarDefaults = false } = {}) {
-  const normalizedSkin = normalizeSkin(skin);
+  let normalizedSkin = normalizeSkin(skin);
   if (normalizedSkin.id === OFFICIAL_SKIN_ID) {
     return { css: "", sanitizedCustomCss: { css: "", warnings: [], blockedCount: 0, truncated: false }, wallpaperActive: false, hotVars: null };
+  }
+  if (["default", "serif", "humanist", "mono"].includes(preferences?.readingFont)) {
+    normalizedSkin = { ...normalizedSkin, typography: { ...normalizedSkin.typography, transcriptFont: preferences.readingFont } };
   }
   const accentOverrideMode = preferences?.accentOverrideMode === "tweaks" ? "tweaks" : "skin";
   const tweaksHasCustomAccent = Boolean(
@@ -3587,14 +3844,14 @@ async function readSkinStateMetaOnly(ctx) {
   if (!ctx?.storage?.get) {
     return {
       activeSkinId: OFFICIAL_SKIN_ID,
-      preferences: { ...DEFAULT_PREFERENCES, favoriteSkinIds: [] },
+      preferences: normalizePreferences(DEFAULT_PREFERENCES),
       customSkinIds: [],
       metaReadFailed: false,
       found: false
     };
   }
   let activeSkinId = OFFICIAL_SKIN_ID;
-  let preferences = { ...DEFAULT_PREFERENCES, favoriteSkinIds: [] };
+  let preferences = normalizePreferences(DEFAULT_PREFERENCES);
   let indexItems = [];
   let metaReadFailed = false;
   let found = false;
@@ -3629,7 +3886,7 @@ async function readSkinStateFromStorage(ctx) {
   if (!ctx?.storage?.get) {
     return {
       activeSkinId: OFFICIAL_SKIN_ID,
-      preferences: { ...DEFAULT_PREFERENCES, favoriteSkinIds: [] },
+      preferences: normalizePreferences(DEFAULT_PREFERENCES),
       customSkins: [],
       customSkinIds: [],
       hadError: false,
@@ -3639,7 +3896,7 @@ async function readSkinStateFromStorage(ctx) {
     };
   }
   let activeSkinId = OFFICIAL_SKIN_ID;
-  let preferences = { ...DEFAULT_PREFERENCES, favoriteSkinIds: [] };
+  let preferences = normalizePreferences(DEFAULT_PREFERENCES);
   let indexItems = [];
   let metaReadFailed = false;
   let found = false;
@@ -3723,12 +3980,37 @@ async function saveCustomSkinToStorage(ctx, skin, metaState) {
   if (nextIds.length > MAX_CUSTOM_SKINS) {
     throw new Error(`自建皮肤数量已达上限（最多 ${MAX_CUSTOM_SKINS} 套），请先删除旧皮肤`);
   }
-  await ctx.storage.set(`${SKIN_PACK_KEY_PREFIX}${normalized.id}`, normalized);
-  await writeSkinStateMeta(ctx, {
-    activeSkinId: metaState?.activate ? normalized.id : metaState?.activeSkinId || OFFICIAL_SKIN_ID,
-    preferences: metaState?.preferences,
-    customSkinIds: nextIds
-  });
+  const key = `${SKIN_PACK_KEY_PREFIX}${normalized.id}`;
+  const previous = await ctx.storage.get(key);
+  if (existingIds.includes(normalized.id)) {
+    const expected = metaState.expectedSkin;
+    if (!previous || !expected || JSON.stringify(normalizeSkin({ ...previous, id: normalized.id, builtin: false, tier: "custom" })) !== JSON.stringify(normalizeSkin(expected))) {
+      throw new Error("原皮肤已更新或暂时无法读取，请另存新皮肤");
+    }
+  } else if (previous != null) {
+    throw new Error("已有同名标识的皮肤，请另存新皮肤");
+  }
+  await ctx.storage.set(key, normalized);
+  try {
+    await writeSkinStateMeta(ctx, {
+      activeSkinId: metaState?.activate ? normalized.id : metaState?.activeSkinId || OFFICIAL_SKIN_ID,
+      preferences: metaState?.preferences,
+      customSkinIds: nextIds
+    });
+  } catch (error) {
+    try {
+      const state = await readSkinStateMetaOnly(ctx);
+      const current = await ctx.storage.get(key);
+      if (state.metaReadFailed || state.activeSkinId !== metaState.activeSkinId || JSON.stringify(state.customSkinIds) !== JSON.stringify(existingIds) || !current || JSON.stringify(normalizeSkin(current)) !== JSON.stringify(normalized)) {
+        throw new Error("storage changed");
+      }
+      if (previous != null) await ctx.storage.set(key, previous);
+      else await ctx.storage.delete(key);
+    } catch {
+      throw new Error("无法确认保存结果，已保留草稿。请重新打开皮肤中心核对作品");
+    }
+    throw error;
+  }
   return { skin: normalized, index: nextIds };
 }
 async function deleteCustomSkinFromStorage(ctx, skinId, metaState) {
@@ -3736,16 +4018,19 @@ async function deleteCustomSkinFromStorage(ctx, skinId, metaState) {
   const existingIds = Array.isArray(metaState?.customSkinIds) ? metaState.customSkinIds : [];
   if (!clean) return existingIds;
   const nextIds = existingIds.filter((id) => id !== clean);
-  if (ctx?.storage?.delete) {
-    await ctx.storage.delete(`${SKIN_PACK_KEY_PREFIX}${clean}`).catch(() => {
-    });
-  }
   const nextActive = metaState?.activeSkinId === clean ? OFFICIAL_SKIN_ID : metaState?.activeSkinId || OFFICIAL_SKIN_ID;
-  await writeSkinStateMeta(ctx, {
+  const wrote = await writeSkinStateMeta(ctx, {
     activeSkinId: nextActive,
     preferences: metaState?.preferences,
     customSkinIds: nextIds
   });
+  if (!wrote) {
+    throw new Error("当前运行环境缺少存储写入能力");
+  }
+  if (ctx?.storage?.delete) {
+    await ctx.storage.delete(`${SKIN_PACK_KEY_PREFIX}${clean}`).catch(() => {
+    });
+  }
   return nextIds;
 }
 
@@ -4002,7 +4287,7 @@ function createBlobAssetManager(ctx) {
   function hasBlobApi() {
     return Boolean(ctx?.storage?.blobs?.put && ctx?.storage?.blobs?.get && ctx?.storage?.blobs?.list);
   }
-  function revokeUrlSafe(url) {
+  function revokeUrlSafe2(url) {
     if (!url || typeof URL === "undefined" || typeof URL.revokeObjectURL !== "function") return;
     try {
       URL.revokeObjectURL(url);
@@ -4094,7 +4379,7 @@ function createBlobAssetManager(ctx) {
     });
     if (typeof URL !== "undefined" && typeof Blob !== "undefined" && !disposed) {
       const prev = urlCache.get(meta.id);
-      if (prev?.url) revokeUrlSafe(prev.url);
+      if (prev?.url) revokeUrlSafe2(prev.url);
       const url = URL.createObjectURL(new Blob([bytes], { type: contentType }));
       urlCache.set(meta.id, {
         url,
@@ -4207,7 +4492,7 @@ function createBlobAssetManager(ctx) {
       try {
         rawJson = JSON.parse(decodedText);
       } catch {
-        const decoded = decodeSkinShareCode(decodedText);
+        const decoded = decodeSkinShareCode(decodedText, { keepAssetNames: true });
         if (!decoded.ok) throw new Error(decoded.error);
         rawJson = decoded.skin;
       }
@@ -4215,91 +4500,217 @@ function createBlobAssetManager(ctx) {
       await rollbackAll();
       throw new Error("ZIP 内的 skin.json 解析失败，请检查 JSON 语法");
     }
+    if (!rawJson || typeof rawJson !== "object" || Array.isArray(rawJson)) {
+      await rollbackAll();
+      throw new Error("ZIP 内的 skin.json 格式无效");
+    }
     await ctx.storage.blobs.delete?.(skinJsonItem.id).catch(() => {
     });
     const mediaItems = importedItems.filter((item) => item.id !== skinJsonItem.id);
-    const findMedia = (wantedName, fallbackPredicate) => {
+    const findMedia = (wantedName, fallbackPredicate, type = "image") => {
+      const matching = mediaItems.filter((item) => String(item.contentType || "").startsWith(`${type}/`));
       if (wantedName) {
         const target = String(wantedName).replace(/\\/g, "/").toLowerCase();
         const targetBase = baseName(target);
-        const exact = mediaItems.find((item) => {
-          const itemPath = String(item.name || "").toLowerCase();
-          return itemPath.endsWith(`/${target}`) || baseName(itemPath) === targetBase;
+        const byPath = matching.find((item) => {
+          const itemPath = String(item.name || "").replace(/\\/g, "/").toLowerCase();
+          return itemPath === target || itemPath.endsWith(`/${target}`);
         });
-        if (exact) return exact;
+        if (byPath) return byPath;
+        const byBase = matching.find((item) => baseName(String(item.name || "").replace(/\\/g, "/")).toLowerCase() === targetBase);
+        if (byBase) return byBase;
       }
-      return fallbackPredicate ? mediaItems.find(fallbackPredicate) : null;
+      return fallbackPredicate ? matching.find(fallbackPredicate) : null;
     };
-    const wallpaperBlob = findMedia(
-      rawJson?.wallpaper?.assetName || rawJson?.hero,
-      rawJson?.wallpaper?.mode === "blob" || rawJson?.hero ? (it) => String(it.contentType || "").startsWith("image/") : null
-    );
-    const stickerBlob = findMedia(rawJson?.sticker?.assetName, null);
-    const startAudio = findMedia(rawJson?.sound?.startAssetName, null);
-    const completeAudio = findMedia(rawJson?.sound?.completeAssetName, null);
-    const approvalAudio = findMedia(rawJson?.sound?.approvalAssetName, null);
-    const errorAudio = findMedia(rawJson?.sound?.errorAssetName, null);
+    const rawWallpaper = rawJson.wallpaper && typeof rawJson.wallpaper === "object" ? rawJson.wallpaper : {};
+    const rawSticker = rawJson.sticker && typeof rawJson.sticker === "object" ? rawJson.sticker : {};
+    const rawSound = rawJson.sound && typeof rawJson.sound === "object" ? rawJson.sound : {};
+    const wallpaperEnabled = rawWallpaper.mode === "blob" || !rawWallpaper.mode && Boolean(rawJson.hero);
+    const stickerEnabled = rawSticker.enabled === true;
+    const soundCustomEnabled = rawSound.enabled === true && rawSound.preset === "custom";
+    const disabledStickerBase = !stickerEnabled && rawSticker.assetName ? baseName(String(rawSticker.assetName).replace(/\\/g, "/")).toLowerCase() : "";
+    const stickerBlob = stickerEnabled ? findMedia(rawSticker.assetName, null) : null;
+    const wallpaperBlob = wallpaperEnabled ? findMedia(
+      rawWallpaper.assetName || rawJson.hero || "",
+      !rawWallpaper.assetName && !rawJson.hero ? (it) => {
+        if (!String(it.contentType || "").startsWith("image/")) return false;
+        if (stickerBlob && it.id === stickerBlob.id) return false;
+        if (disabledStickerBase && baseName(it.name).toLowerCase() === disabledStickerBase) return false;
+        return true;
+      } : null
+    ) : null;
+    const startAudio = soundCustomEnabled && rawSound.onStart !== false ? findMedia(rawSound.startAssetName, null, "audio") : null;
+    const completeAudio = soundCustomEnabled && rawSound.onComplete !== false ? findMedia(rawSound.completeAssetName, null, "audio") : null;
+    const approvalAudio = soundCustomEnabled && rawSound.onApproval !== false ? findMedia(rawSound.approvalAssetName, null, "audio") : null;
+    const errorAudio = soundCustomEnabled && rawSound.onError !== false ? findMedia(rawSound.errorAssetName, null, "audio") : null;
+    const hasMediaRef = (assetName, blobId) => Boolean(typeof assetName === "string" && assetName.trim() || typeof blobId === "string" && blobId.trim());
+    const missingAssets = [];
+    if (wallpaperEnabled && !wallpaperBlob) missingAssets.push("壁纸");
+    if (stickerEnabled && !stickerBlob) missingAssets.push("立绘");
+    if (soundCustomEnabled) {
+      if (rawSound.onStart !== false && hasMediaRef(rawSound.startAssetName, rawSound.startBlobId) && !startAudio) missingAssets.push("开始提示音");
+      if (rawSound.onComplete !== false && hasMediaRef(rawSound.completeAssetName, rawSound.completeBlobId) && !completeAudio) missingAssets.push("完成提示音");
+      if (rawSound.onApproval !== false && hasMediaRef(rawSound.approvalAssetName, rawSound.approvalBlobId) && !approvalAudio) missingAssets.push("审批提示音");
+      if (rawSound.onError !== false && hasMediaRef(rawSound.errorAssetName, rawSound.errorBlobId) && !errorAudio) missingAssets.push("错误提示音");
+    }
+    if (missingAssets.length > 0) {
+      await rollbackAll();
+      throw new Error(`ZIP 皮肤包缺少已启用的素材（${missingAssets.join("、")}），已取消导入`);
+    }
+    const usedBlobIds = /* @__PURE__ */ new Set();
+    for (const item of [wallpaperBlob, stickerBlob, startAudio, completeAudio, approvalAudio, errorAudio]) {
+      if (item?.id) usedBlobIds.add(item.id);
+    }
+    const unusedItems = mediaItems.filter((item) => !usedBlobIds.has(item.id));
+    if (unusedItems.length > 0) {
+      await Promise.all(unusedItems.map((it) => ctx.storage.blobs.delete?.(it.id).catch(() => {
+      })));
+    }
     const normalized = normalizeSkin({
       ...rawJson,
       id: sanitizeSkinId(rawJson?.id || batchId, batchId),
       builtin: false,
       tier: "custom",
       wallpaper: {
-        ...rawJson?.wallpaper || {},
-        mode: wallpaperBlob ? "blob" : rawJson?.wallpaper?.mode || "none",
+        ...rawWallpaper,
+        mode: wallpaperBlob ? "blob" : rawWallpaper.mode === "procedural" ? "procedural" : "none",
         blobId: wallpaperBlob ? wallpaperBlob.id : "",
-        assetName: wallpaperBlob ? baseName(wallpaperBlob.name) : rawJson?.wallpaper?.assetName || ""
+        assetName: wallpaperBlob ? baseName(wallpaperBlob.name) : ""
       },
       sticker: {
-        ...rawJson?.sticker || {},
-        enabled: stickerBlob ? rawJson?.sticker?.enabled !== false : Boolean(rawJson?.sticker?.enabled && rawJson?.sticker?.blobId),
+        ...rawSticker,
+        enabled: Boolean(stickerBlob),
         blobId: stickerBlob ? stickerBlob.id : "",
-        assetName: stickerBlob ? baseName(stickerBlob.name) : rawJson?.sticker?.assetName || ""
+        assetName: stickerBlob ? baseName(stickerBlob.name) : ""
       },
       sound: {
-        ...rawJson?.sound || {},
+        ...rawSound,
         startBlobId: startAudio ? startAudio.id : "",
         completeBlobId: completeAudio ? completeAudio.id : "",
         approvalBlobId: approvalAudio ? approvalAudio.id : "",
-        errorBlobId: errorAudio ? errorAudio.id : ""
+        errorBlobId: errorAudio ? errorAudio.id : "",
+        startAssetName: startAudio ? baseName(startAudio.name) : "",
+        completeAssetName: completeAudio ? baseName(completeAudio.name) : "",
+        approvalAssetName: approvalAudio ? baseName(approvalAudio.name) : "",
+        errorAssetName: errorAudio ? baseName(errorAudio.name) : ""
       }
     });
-    return { skin: normalized, importedMediaCount: mediaItems.length };
+    return { skin: normalized, importedMediaCount: usedBlobIds.size };
   }
   async function exportSkinAsZip(skin) {
-    const portable = serializeSkinForExport(skin, { includeBlobIds: false });
+    const portable = serializeSkinForExport(skin, { includeBlobIds: false, includeAssetNames: false });
     const entries = [];
-    const attachBlob = async (blobId, fallbackName, assignName) => {
-      if (!blobId || !ctx?.storage?.blobs?.get) return;
+    const missing = [];
+    const activeFlags = getActiveMediaFlags(skin);
+    const attachBlob = async ({ slot, label, blobId, assetName, fallbackExt, required, assignName }) => {
+      const cleanId = typeof blobId === "string" ? blobId.trim() : "";
+      const cleanAssetName = typeof assetName === "string" ? assetName.trim() : "";
+      if (!required && !cleanId && !cleanAssetName) return;
+      if (!cleanId || !ctx?.storage?.blobs?.get) {
+        missing.push(label);
+        return;
+      }
       try {
-        const fetched = await ctx.storage.blobs.get(blobId);
-        if (!fetched?.dataBase64) return;
+        const fetched = await ctx.storage.blobs.get(cleanId);
+        if (!fetched?.dataBase64) {
+          missing.push(label);
+          return;
+        }
         const bytes = base64ToBytes(fetched.dataBase64);
-        const filename = sanitizeAssetFileName(fetched.name || fallbackName, fileExt(fallbackName) || ".png");
-        const entryPath = `assets/${filename}`;
+        if (!bytes || bytes.length === 0) {
+          missing.push(label);
+          return;
+        }
+        const rawExt = fileExt(fetched.name) || fileExt(cleanAssetName) || fallbackExt;
+        const ext = /^[.][a-z0-9]{1,8}$/.test(rawExt) ? rawExt : fallbackExt;
+        const entryPath = `assets/${slot}${ext}`;
         assignName(entryPath);
         entries.push({ name: entryPath, data: bytes });
       } catch {
+        missing.push(label);
       }
     };
-    await attachBlob(skin.wallpaper?.blobId, skin.wallpaper?.assetName || "wallpaper.webp", (p) => {
-      portable.wallpaper.assetName = p;
-    });
-    await attachBlob(skin.sticker?.blobId, skin.sticker?.assetName || "sticker.png", (p) => {
-      portable.sticker.assetName = p;
-    });
-    await attachBlob(skin.sound?.startBlobId, skin.sound?.startAssetName || "start.mp3", (p) => {
-      portable.sound.startAssetName = p;
-    });
-    await attachBlob(skin.sound?.completeBlobId, skin.sound?.completeAssetName || "complete.mp3", (p) => {
-      portable.sound.completeAssetName = p;
-    });
-    await attachBlob(skin.sound?.approvalBlobId, skin.sound?.approvalAssetName || "approval.mp3", (p) => {
-      portable.sound.approvalAssetName = p;
-    });
-    await attachBlob(skin.sound?.errorBlobId, skin.sound?.errorAssetName || "error.mp3", (p) => {
-      portable.sound.errorAssetName = p;
-    });
+    if (activeFlags.wallpaper) {
+      await attachBlob({
+        slot: "wallpaper",
+        label: "壁纸",
+        blobId: skin.wallpaper?.blobId,
+        assetName: skin.wallpaper?.assetName,
+        fallbackExt: ".webp",
+        required: true,
+        assignName: (p) => {
+          portable.wallpaper.assetName = p;
+        }
+      });
+    }
+    if (activeFlags.sticker) {
+      await attachBlob({
+        slot: "sticker",
+        label: "立绘",
+        blobId: skin.sticker?.blobId,
+        assetName: skin.sticker?.assetName,
+        fallbackExt: ".png",
+        required: true,
+        assignName: (p) => {
+          portable.sticker.assetName = p;
+        }
+      });
+    }
+    if (activeFlags.soundStart) {
+      await attachBlob({
+        slot: "start",
+        label: "开始提示音",
+        blobId: skin.sound?.startBlobId,
+        assetName: skin.sound?.startAssetName,
+        fallbackExt: ".mp3",
+        required: false,
+        assignName: (p) => {
+          portable.sound.startAssetName = p;
+        }
+      });
+    }
+    if (activeFlags.soundComplete) {
+      await attachBlob({
+        slot: "complete",
+        label: "完成提示音",
+        blobId: skin.sound?.completeBlobId,
+        assetName: skin.sound?.completeAssetName,
+        fallbackExt: ".mp3",
+        required: false,
+        assignName: (p) => {
+          portable.sound.completeAssetName = p;
+        }
+      });
+    }
+    if (activeFlags.soundApproval) {
+      await attachBlob({
+        slot: "approval",
+        label: "审批提示音",
+        blobId: skin.sound?.approvalBlobId,
+        assetName: skin.sound?.approvalAssetName,
+        fallbackExt: ".mp3",
+        required: false,
+        assignName: (p) => {
+          portable.sound.approvalAssetName = p;
+        }
+      });
+    }
+    if (activeFlags.soundError) {
+      await attachBlob({
+        slot: "error",
+        label: "错误提示音",
+        blobId: skin.sound?.errorBlobId,
+        assetName: skin.sound?.errorAssetName,
+        fallbackExt: ".mp3",
+        required: false,
+        assignName: (p) => {
+          portable.sound.errorAssetName = p;
+        }
+      });
+    }
+    if (missing.length > 0) {
+      throw new Error(`导出失败：已开启的${missing.join("、")}素材缺失或无法读取，请重新上传或关闭后再导出`);
+    }
     entries.unshift({ name: "skin.json", data: JSON.stringify(portable, null, 2) });
     const zipBytes = buildZipArchive(entries);
     return {
@@ -4321,8 +4732,11 @@ function createBlobAssetManager(ctx) {
     let reclaimedBytes = 0;
     for (const item of listed.items) {
       if (!referenced.has(item.id)) {
-        await ctx.storage.blobs.delete(item.id).catch(() => {
-        });
+        try {
+          await ctx.storage.blobs.delete(item.id);
+        } catch {
+          continue;
+        }
         revokeBlob(item.id);
         deletedCount += 1;
         reclaimedBytes += Number(item.size) || 0;
@@ -4333,7 +4747,7 @@ function createBlobAssetManager(ctx) {
   function revokeBlob(blobId) {
     const entry = urlCache.get(blobId);
     if (entry?.url) {
-      revokeUrlSafe(entry.url);
+      revokeUrlSafe2(entry.url);
       urlCache.delete(blobId);
     }
   }
@@ -4356,7 +4770,7 @@ function createBlobAssetManager(ctx) {
     if (disposed) return;
     disposed = true;
     for (const entry of urlCache.values()) {
-      revokeUrlSafe(entry?.url);
+      revokeUrlSafe2(entry?.url);
     }
     urlCache.clear();
     inflight.clear();
@@ -4532,8 +4946,232 @@ function createSoundEngine() {
   };
 }
 
+// plugins/tweaks-src/src/services/thumbnails.js
+var MAX_THUMB_SIDE = 320;
+var MAX_CONCURRENCY = 2;
+var OUTPUT_QUALITY = 0.86;
+var ALLOWED_IMAGE_MIMES = /* @__PURE__ */ new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif"
+]);
+function normalizeId(blobId) {
+  return typeof blobId === "string" ? blobId.trim() : "";
+}
+function normalizeContentType(raw) {
+  const type = String(raw || "").toLowerCase().split(";")[0].trim();
+  return ALLOWED_IMAGE_MIMES.has(type) ? type : "";
+}
+function revokeUrlSafe(url) {
+  if (!url || typeof URL === "undefined" || typeof URL.revokeObjectURL !== "function") return;
+  try {
+    URL.revokeObjectURL(url);
+  } catch {
+  }
+}
+function closeBitmapSafe(bitmap) {
+  if (!bitmap || typeof bitmap.close !== "function") return;
+  try {
+    bitmap.close();
+  } catch {
+  }
+}
+function releaseCanvasSafe(canvas) {
+  if (!canvas) return;
+  try {
+    canvas.width = 0;
+    canvas.height = 0;
+  } catch {
+  }
+}
+function computeThumbSize(srcWidth, srcHeight) {
+  const w = Number(srcWidth);
+  const h = Number(srcHeight);
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return null;
+  const maxSide = Math.max(w, h);
+  const scale = maxSide > MAX_THUMB_SIDE ? MAX_THUMB_SIDE / maxSide : 1;
+  return {
+    width: Math.max(1, Math.round(w * scale)),
+    height: Math.max(1, Math.round(h * scale))
+  };
+}
+function createCanvas(width, height) {
+  if (typeof document !== "undefined" && typeof document.createElement === "function") {
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    return canvas;
+  }
+  if (typeof OffscreenCanvas === "function") {
+    return new OffscreenCanvas(width, height);
+  }
+  return null;
+}
+function canvasToBlob(canvas, contentType) {
+  const outputType = contentType === "image/gif" ? "image/png" : contentType;
+  const quality = outputType === "image/jpeg" || outputType === "image/webp" ? OUTPUT_QUALITY : void 0;
+  if (typeof canvas.convertToBlob === "function") {
+    return canvas.convertToBlob(quality === void 0 ? { type: outputType } : { type: outputType, quality });
+  }
+  if (typeof canvas.toBlob === "function") {
+    return new Promise((resolve) => {
+      try {
+        if (quality === void 0) {
+          canvas.toBlob((blob) => resolve(blob || null), outputType);
+        } else {
+          canvas.toBlob((blob) => resolve(blob || null), outputType, quality);
+        }
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+  return Promise.resolve(null);
+}
+function hasRuntimeApis(ctx) {
+  const hasCanvas = typeof document !== "undefined" && typeof document.createElement === "function" || typeof OffscreenCanvas === "function";
+  return Boolean(
+    typeof ctx?.storage?.blobs?.get === "function" && typeof createImageBitmap === "function" && hasCanvas && typeof Blob === "function" && typeof URL !== "undefined" && typeof URL.createObjectURL === "function"
+  );
+}
+function createThumbnails(ctx) {
+  const urlCache = /* @__PURE__ */ new Map();
+  const inflight = /* @__PURE__ */ new Map();
+  const queue = [];
+  let activeCount = 0;
+  let disposed = false;
+  async function renderThumbnail(blobId, task) {
+    let bitmap = null;
+    let canvas = null;
+    try {
+      const data = await ctx.storage.blobs.get(blobId);
+      if (disposed || task.cancelled) return "";
+      if (typeof data?.dataBase64 !== "string" || !data.dataBase64.trim()) return "";
+      const contentType = normalizeContentType(data.contentType);
+      if (!contentType) return "";
+      const bytes = base64ToBytes(data.dataBase64);
+      if (!bytes.length) return "";
+      const sourceBlob = new Blob([bytes], { type: contentType });
+      bitmap = await createImageBitmap(sourceBlob);
+      if (disposed || task.cancelled) return "";
+      const size = computeThumbSize(bitmap.width, bitmap.height);
+      if (!size) return "";
+      canvas = createCanvas(size.width, size.height);
+      const context = canvas?.getContext?.("2d");
+      if (!context) return "";
+      context.drawImage(bitmap, 0, 0, size.width, size.height);
+      closeBitmapSafe(bitmap);
+      bitmap = null;
+      const thumbBlob = await canvasToBlob(canvas, contentType);
+      if (disposed || task.cancelled || !thumbBlob || thumbBlob.size <= 0) return "";
+      const url = URL.createObjectURL(thumbBlob);
+      if (disposed || task.cancelled) {
+        revokeUrlSafe(url);
+        return "";
+      }
+      const prev = urlCache.get(blobId);
+      if (prev && prev !== url) revokeUrlSafe(prev);
+      urlCache.set(blobId, url);
+      return url;
+    } catch {
+      return "";
+    } finally {
+      closeBitmapSafe(bitmap);
+      releaseCanvasSafe(canvas);
+    }
+  }
+  function pumpQueue() {
+    while (!disposed && activeCount < MAX_CONCURRENCY && queue.length > 0) {
+      const task = queue.shift();
+      if (!task || task.cancelled) continue;
+      task.started = true;
+      activeCount += 1;
+      renderThumbnail(task.id, task).then(
+        (url) => task.resolve(url),
+        () => task.resolve("")
+      ).finally(() => {
+        if (inflight.get(task.id) === task) inflight.delete(task.id);
+        activeCount -= 1;
+        pumpQueue();
+      });
+    }
+  }
+  function cancelTask(task) {
+    if (!task || task.cancelled) return;
+    task.cancelled = true;
+    if (inflight.get(task.id) === task) inflight.delete(task.id);
+    if (!task.started) {
+      const idx = queue.indexOf(task);
+      if (idx >= 0) queue.splice(idx, 1);
+      task.resolve("");
+    }
+  }
+  function get(blobId) {
+    const id = normalizeId(blobId);
+    if (!id || disposed || !hasRuntimeApis(ctx)) return Promise.resolve("");
+    const cached = urlCache.get(id);
+    if (cached) return Promise.resolve(cached);
+    const existing = inflight.get(id);
+    if (existing) return existing.promise;
+    let resolveTask;
+    const promise = new Promise((resolve) => {
+      resolveTask = resolve;
+    });
+    const task = {
+      id,
+      cancelled: false,
+      started: false,
+      promise,
+      resolve: resolveTask
+    };
+    inflight.set(id, task);
+    queue.push(task);
+    pumpQueue();
+    return promise;
+  }
+  function retain(ids = []) {
+    if (disposed) return;
+    const keep = /* @__PURE__ */ new Set();
+    if (Array.isArray(ids)) {
+      for (const raw of ids) {
+        const id = normalizeId(raw);
+        if (id) keep.add(id);
+      }
+    }
+    for (const [id, url] of urlCache.entries()) {
+      if (!keep.has(id)) {
+        revokeUrlSafe(url);
+        urlCache.delete(id);
+      }
+    }
+    for (const [id, task] of [...inflight.entries()]) {
+      if (!keep.has(id)) cancelTask(task);
+    }
+  }
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    for (const task of [...inflight.values()]) {
+      task.cancelled = true;
+      if (!task.started) task.resolve("");
+    }
+    inflight.clear();
+    queue.length = 0;
+    for (const url of urlCache.values()) {
+      revokeUrlSafe(url);
+    }
+    urlCache.clear();
+  }
+  return {
+    get,
+    dispose,
+    retain
+  };
+}
+
 // plugins/tweaks-src/src/styles/floating.css
-var floating_default = '.ekdp-skin-floating{position:fixed;inset:0;pointer-events:none;font-family:var(--ekdp-font-ui,system-ui,-apple-system,sans-serif)}\n.ekdp-skin-floating [hidden]{display:none!important}\n/* Single freeze semantics: data-ekdp-motion-frozen pauses every ambient\n   animation. Static layers (overlay/sticker) stay rendered with zero cost;\n   particle layers are additionally hidden by JS (setLayerPaused). */\nhtml[data-ekdp-motion-frozen="1"] :is(.ekdp-skin-particles,.ekdp-skin-ambient-overlay,.ekdp-skin-sticker){animation-play-state:paused!important}\n.ekdp-skin-particles,.ekdp-skin-ambient-overlay{position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:1;contain:strict;isolation:isolate}\n.ekdp-skin-particle{position:absolute;top:-18px;pointer-events:none;will-change:transform;opacity:var(--ekdp-p-opacity,.45);animation:var(--ekdp-p-dur,14s) linear var(--ekdp-p-delay,0s) infinite}\n.ekdp-skin-particles[data-paused="1"] .ekdp-skin-particle{animation-play-state:paused}\n.ekdp-skin-particle.is-sakura{width:var(--ekdp-p-size,8px);height:calc(var(--ekdp-p-size,8px)*.58);border-radius:70% 30% 65% 35%;background:#f9a8d4;animation-name:ekdp-particle-fall-a}\n.ekdp-skin-particle.is-sakura:nth-child(even){animation-name:ekdp-particle-fall-b}\n.ekdp-skin-particle.is-snow{width:var(--ekdp-p-size,4px);height:var(--ekdp-p-size,4px);border-radius:999px;background:#e2eeff;animation-name:ekdp-particle-fall-a}\n.ekdp-skin-particle.is-snow:nth-child(even){animation-name:ekdp-particle-fall-b}\n.ekdp-skin-particle.is-stardust{top:auto;bottom:-14px;width:var(--ekdp-p-size,3.5px);height:var(--ekdp-p-size,3.5px);border-radius:999px;background:#93c5fd;animation-name:ekdp-particle-rise-a}\n.ekdp-skin-particle.is-stardust:nth-child(even){animation-name:ekdp-particle-rise-b}\n@keyframes ekdp-particle-fall-a{0%{transform:translate3d(0,-16px,0) rotate(0deg)}100%{transform:translate3d(-56px,1120px,0) rotate(240deg)}}\n@keyframes ekdp-particle-fall-b{0%{transform:translate3d(0,-16px,0) rotate(0deg)}100%{transform:translate3d(-92px,1120px,0) rotate(210deg)}}\n@keyframes ekdp-particle-rise-a{0%{transform:translate3d(0,16px,0)}100%{transform:translate3d(28px,-1120px,0)}}\n@keyframes ekdp-particle-rise-b{0%{transform:translate3d(0,16px,0)}100%{transform:translate3d(-24px,-1120px,0)}}\n.ekdp-skin-ambient-overlay[data-effect="scanlines"]{background-image:repeating-linear-gradient(0deg,rgba(0,0,0,var(--ekdp-ambient-alpha,.12)) 0 1px,transparent 1px 3px)}\n.ekdp-skin-ambient-overlay[data-effect="aurora-glow"]{box-shadow:inset 0 0 64px color-mix(in srgb,var(--color-accent,#3b82f6) 24%,transparent),inset 0 0 120px color-mix(in srgb,var(--color-accent,#3b82f6) 10%,transparent);animation:ekdp-skin-breathe 8s ease-in-out infinite}\n@keyframes ekdp-skin-breathe{0%,100%{opacity:.45}50%{opacity:.9}}\n@media(prefers-reduced-motion:reduce){.ekdp-skin-particle{animation:none!important;display:none}.ekdp-skin-ambient-overlay[data-effect="aurora-glow"]{animation:none;opacity:.55}}\n.ekdp-skin-sticker{position:fixed;pointer-events:none;z-index:2;object-fit:contain;user-select:none;filter:drop-shadow(0 8px 18px rgba(0,0,0,.22))}\n.ekdp-skin-sticker[data-pos="bottom-right"]{right:18px;bottom:22px}\n.ekdp-skin-sticker[data-pos="bottom-left"]{left:18px;bottom:22px}\n.ekdp-skin-sticker[data-pos="welcome-top"]{left:50%;top:72px;transform:translateX(-50%)}\nhtml[data-ekds-route="chat"] .ekdp-skin-sticker[data-pos="welcome-top"]{display:none}\n.ekdp-skin-quick-wrap{position:fixed;right:16px;top:56px;z-index:5;pointer-events:auto;display:flex;flex-direction:column;align-items:flex-end;gap:6px}\n.ekdp-skin-quick-pill{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 11px 0 8px;border-radius:999px;border:1px solid var(--ekdp-line,var(--color-line,rgba(128,128,128,.24)));background:var(--ekdp-surface-elevated,var(--color-surface-raised,#1e222c));color:var(--ekdp-text,var(--color-text,inherit));font-size:11.5px;font-weight:500;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.16);transition:transform .14s,border-color .14s,opacity .14s}\n.ekdp-skin-quick-pill:hover{border-color:var(--ekdp-accent,#1783ff)}\n.ekdp-skin-quick-pill:focus-visible{outline:2px solid var(--ekdp-accent,#1783ff);outline-offset:2px}\n.ekdp-skin-quick-pill.is-dot{width:20px;height:20px;padding:0;justify-content:center;opacity:.78}\n.ekdp-skin-quick-pill.is-dot:hover{opacity:1;transform:scale(1.1)}\n.ekdp-skin-quick-swatch{width:9px;height:9px;border-radius:999px;flex-shrink:0;box-shadow:inset 0 0 0 1px rgba(255,255,255,.35)}\n.ekdp-skin-quick-menu{width:236px;max-height:min(380px,65vh);overflow-y:auto;padding:8px;border-radius:12px;border:1px solid var(--ekdp-line,var(--color-line,rgba(128,128,128,.24)));background:var(--ekdp-surface-elevated,var(--color-surface-raised,#1e222c));color:var(--ekdp-text,var(--color-text,inherit));box-shadow:0 14px 36px rgba(0,0,0,.26);display:flex;flex-direction:column;gap:6px}\n.ekdp-skin-quick-menu__head{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:2px 4px 6px;border-bottom:1px solid var(--ekdp-line,rgba(128,128,128,.16));font-size:12px;font-weight:600}\n.ekdp-skin-quick-close{border:0;background:transparent;color:var(--ekdp-text-secondary,#888);font-size:11px;padding:2px 6px;border-radius:6px;cursor:pointer}\n.ekdp-skin-quick-close:hover{background:var(--ekdp-hover,rgba(128,128,128,.12));color:var(--ekdp-text,inherit)}\n.ekdp-skin-quick-list{display:flex;flex-direction:column;gap:2px}\n.ekdp-skin-quick-item{display:flex;align-items:center;gap:8px;width:100%;padding:6px 8px;border:1px solid transparent;border-radius:8px;background:transparent;color:inherit;font-size:12px;text-align:left;cursor:pointer}\n.ekdp-skin-quick-item:hover{background:var(--ekdp-hover,rgba(128,128,128,.1))}\n.ekdp-skin-quick-item.is-active{background:color-mix(in srgb,var(--ekdp-accent,#1783ff) 14%,transparent);font-weight:600}\n.ekdp-skin-quick-item__name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.ekdp-skin-quick-item__tag{font-size:10px;color:var(--ekdp-text-muted,#888);flex-shrink:0}\n.ekdp-skin-quick-foot{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;padding-top:6px;border-top:1px solid var(--ekdp-line,rgba(128,128,128,.16))}\n.ekdp-skin-quick-foot button{height:26px;padding:0 8px;border-radius:7px;border:0;background:var(--ekdp-hover,rgba(128,128,128,.1));color:inherit;font-size:11px;cursor:pointer}\n.ekdp-skin-quick-foot button:hover{background:color-mix(in srgb,var(--ekdp-accent,#1783ff) 16%,transparent)}\n';
+var floating_default = '.ekdp-skin-floating{position:fixed;inset:0;pointer-events:none;font-family:var(--ekdp-font-ui,system-ui,-apple-system,sans-serif)}\n.ekdp-skin-floating [hidden]{display:none!important}\n/* Single freeze semantics: data-ekdp-motion-frozen pauses every ambient\n   animation. Static layers (overlay/sticker) stay rendered with zero cost;\n   particle layers are additionally hidden by JS (setLayerPaused). */\nhtml[data-ekdp-motion-frozen="1"] :is(.ekdp-skin-particles,.ekdp-skin-ambient-overlay,.ekdp-skin-sticker){animation-play-state:paused!important}\n.ekdp-skin-particles,.ekdp-skin-ambient-overlay{position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:1;contain:strict;isolation:isolate}\n.ekdp-skin-particle{position:absolute;top:-18px;pointer-events:none;will-change:transform;opacity:var(--ekdp-p-opacity,.45);animation:var(--ekdp-p-dur,14s) linear var(--ekdp-p-delay,0s) infinite}\n.ekdp-skin-particles[data-paused="1"] .ekdp-skin-particle{animation-play-state:paused}\n.ekdp-skin-particle.is-sakura{width:var(--ekdp-p-size,8px);height:calc(var(--ekdp-p-size,8px)*.58);border-radius:70% 30% 65% 35%;background:#f9a8d4;animation-name:ekdp-particle-fall-a}\n.ekdp-skin-particle.is-sakura:nth-child(even){animation-name:ekdp-particle-fall-b}\n.ekdp-skin-particle.is-snow{width:var(--ekdp-p-size,4px);height:var(--ekdp-p-size,4px);border-radius:999px;background:#e2eeff;animation-name:ekdp-particle-fall-a}\n.ekdp-skin-particle.is-snow:nth-child(even){animation-name:ekdp-particle-fall-b}\n.ekdp-skin-particle.is-stardust{top:auto;bottom:-14px;width:var(--ekdp-p-size,3.5px);height:var(--ekdp-p-size,3.5px);border-radius:999px;background:#93c5fd;animation-name:ekdp-particle-rise-a}\n.ekdp-skin-particle.is-stardust:nth-child(even){animation-name:ekdp-particle-rise-b}\n@keyframes ekdp-particle-fall-a{0%{transform:translate3d(0,-16px,0) rotate(0deg)}100%{transform:translate3d(-56px,1120px,0) rotate(240deg)}}\n@keyframes ekdp-particle-fall-b{0%{transform:translate3d(0,-16px,0) rotate(0deg)}100%{transform:translate3d(-92px,1120px,0) rotate(210deg)}}\n@keyframes ekdp-particle-rise-a{0%{transform:translate3d(0,16px,0)}100%{transform:translate3d(28px,-1120px,0)}}\n@keyframes ekdp-particle-rise-b{0%{transform:translate3d(0,16px,0)}100%{transform:translate3d(-24px,-1120px,0)}}\n.ekdp-skin-ambient-overlay[data-effect="scanlines"]{background-image:repeating-linear-gradient(0deg,rgba(0,0,0,var(--ekdp-ambient-alpha,.12)) 0 1px,transparent 1px 3px)}\n.ekdp-skin-ambient-overlay[data-effect="aurora-glow"]{box-shadow:inset 0 0 64px color-mix(in srgb,var(--color-accent,#3b82f6) 24%,transparent),inset 0 0 120px color-mix(in srgb,var(--color-accent,#3b82f6) 10%,transparent);animation:ekdp-skin-breathe 8s ease-in-out infinite}\n@keyframes ekdp-skin-breathe{0%,100%{opacity:.45}50%{opacity:.9}}\n@media(prefers-reduced-motion:reduce){.ekdp-skin-particle{animation:none!important;display:none}.ekdp-skin-ambient-overlay[data-effect="aurora-glow"]{animation:none;opacity:.55}}\n.ekdp-skin-sticker{position:fixed;pointer-events:none;z-index:2;object-fit:contain;user-select:none;filter:drop-shadow(0 8px 18px rgba(0,0,0,.22))}\n.ekdp-skin-sticker[data-pos="bottom-right"]{right:18px;bottom:22px}\n.ekdp-skin-sticker[data-pos="bottom-left"]{left:18px;bottom:22px}\n.ekdp-skin-sticker[data-pos="welcome-top"]{left:50%;top:72px;transform:translateX(-50%)}\nhtml[data-ekds-route="chat"] .ekdp-skin-sticker[data-pos="welcome-top"]{display:none}\n.ekdp-skin-quick-wrap{position:fixed;right:16px;top:56px;z-index:5;pointer-events:auto;display:flex;flex-direction:column;align-items:flex-end;gap:6px;max-width:calc(100vw - 20px)}\n.ekdp-skin-quick-pill{display:inline-flex;align-items:center;gap:6px;max-width:min(220px,calc(100vw - 28px));height:28px;padding:0 11px 0 8px;border-radius:999px;border:1px solid var(--ekdp-line,var(--color-line,rgba(128,128,128,.24)));background:var(--ekdp-surface-elevated,var(--color-surface-raised,#1e222c));color:var(--ekdp-text,var(--color-text,inherit));font-size:11.5px;font-weight:500;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.16);transition:transform .14s,border-color .14s,opacity .14s}\n.ekdp-skin-quick-pill>span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.ekdp-skin-quick-notice{max-width:min(264px,calc(100vw - 24px));padding:6px 10px;border-radius:9px;border:1px solid color-mix(in srgb,var(--ekdp-accent,#1783ff) 36%,transparent);background:color-mix(in srgb,var(--ekdp-accent,#1783ff) 14%,var(--ekdp-surface-elevated,var(--color-surface-raised,#1e222c)));color:var(--ekdp-text,var(--color-text,inherit));font-size:11.5px;line-height:1.4;box-shadow:0 8px 22px rgba(0,0,0,.22);cursor:pointer}\n.ekdp-skin-quick-notice.is-error{border-color:color-mix(in srgb,#e11d48 48%,transparent);background:color-mix(in srgb,#e11d48 14%,var(--ekdp-surface-elevated,var(--color-surface-raised,#1e222c)))}\n.ekdp-skin-quick-pill:hover{border-color:var(--ekdp-accent,#1783ff)}\n.ekdp-skin-quick-pill:focus-visible{outline:2px solid var(--ekdp-accent,#1783ff);outline-offset:2px}\n.ekdp-skin-quick-pill.is-dot{width:20px;height:20px;padding:0;justify-content:center;opacity:.78}\n.ekdp-skin-quick-pill.is-dot:hover{opacity:1;transform:scale(1.1)}\n.ekdp-skin-quick-swatch{width:9px;height:9px;border-radius:999px;flex-shrink:0;box-shadow:inset 0 0 0 1px rgba(255,255,255,.35)}\n.ekdp-skin-quick-menu{width:min(236px,calc(100vw - 20px));max-height:min(380px,65vh);overflow-y:auto;padding:8px;border-radius:12px;border:1px solid var(--ekdp-line,var(--color-line,rgba(128,128,128,.24)));background:var(--ekdp-surface-elevated,var(--color-surface-raised,#1e222c));color:var(--ekdp-text,var(--color-text,inherit));box-shadow:0 14px 36px rgba(0,0,0,.26);display:flex;flex-direction:column;gap:6px}\n.ekdp-skin-quick-menu__head{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:2px 4px 6px;border-bottom:1px solid var(--ekdp-line,rgba(128,128,128,.16));font-size:12px;font-weight:600}\n.ekdp-skin-quick-close{border:0;background:transparent;color:var(--ekdp-text-secondary,#888);font-size:11px;padding:2px 6px;border-radius:6px;cursor:pointer}\n.ekdp-skin-quick-close:hover{background:var(--ekdp-hover,rgba(128,128,128,.12));color:var(--ekdp-text,inherit)}\n.ekdp-skin-quick-list{display:flex;flex-direction:column;gap:2px}\n.ekdp-skin-quick-item{display:flex;align-items:center;gap:8px;width:100%;padding:6px 8px;border:1px solid transparent;border-radius:8px;background:transparent;color:inherit;font-size:12px;text-align:left;cursor:pointer}\n.ekdp-skin-quick-item:hover{background:var(--ekdp-hover,rgba(128,128,128,.1))}\n.ekdp-skin-quick-item:focus-visible,.ekdp-skin-quick-foot button:focus-visible,.ekdp-skin-quick-close:focus-visible{outline:2px solid var(--ekdp-accent,#1783ff);outline-offset:1px}\n.ekdp-skin-quick-item.is-active{background:color-mix(in srgb,var(--ekdp-accent,#1783ff) 14%,transparent);font-weight:600}\n.ekdp-skin-quick-item__name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.ekdp-skin-quick-item__tag{font-size:10px;color:var(--ekdp-text-muted,#888);flex-shrink:0}\n.ekdp-skin-quick-foot{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;padding-top:6px;border-top:1px solid var(--ekdp-line,rgba(128,128,128,.16))}\n.ekdp-skin-quick-foot button{height:26px;padding:0 8px;border-radius:7px;border:0;background:var(--ekdp-hover,rgba(128,128,128,.1));color:inherit;font-size:11px;cursor:pointer}\n.ekdp-skin-quick-foot button:hover:not(:disabled){background:color-mix(in srgb,var(--ekdp-accent,#1783ff) 16%,transparent)}\n.ekdp-skin-quick-foot button:disabled{opacity:.48;cursor:not-allowed}\n.ekdp-skin-quick-prev{grid-column:1 / -1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n@media(max-width:640px){\n.ekdp-skin-sticker{max-width:30vw;max-height:30vh}\n.ekdp-skin-quick-pill{max-width:min(176px,calc(100vw - 24px))}\n}\n@media(max-height:480px){\n.ekdp-skin-sticker{max-height:28vh;max-width:28vw}\n.ekdp-skin-quick-menu{max-height:calc(100vh - 76px)}\n}\n';
 
 // plugins/tweaks-src/src/ui/floating-layer.js
 var COMPOSER_FX_SELECTORS = Object.freeze([".composer-card", ".composer", '[data-ekds-region="composer"]']);
@@ -4739,9 +5377,10 @@ function createFloatingSkinRenderer(runtime) {
     const stickerImg = el(doc, "img", { class: "ekdp-skin-sticker", alt: "", "aria-hidden": "true", hidden: true });
     const pillDot = el(doc, "span", { class: "ekdp-skin-quick-swatch" });
     const pillLabel = el(doc, "span");
-    const pillBtn = el(doc, "button", { type: "button", class: "ekdp-skin-quick-pill" }, pillDot, pillLabel);
-    const menuEl = el(doc, "div", { class: "ekdp-skin-quick-menu", hidden: true });
-    const quickWrap = el(doc, "div", { class: "ekdp-skin-quick-wrap", "data-ekdp-skin-quick-switcher": "1", "data-ekdp-chat-only": "1", hidden: true }, pillBtn, menuEl);
+    const pillBtn = el(doc, "button", { type: "button", class: "ekdp-skin-quick-pill", "aria-haspopup": "dialog", "aria-expanded": "false" }, pillDot, pillLabel);
+    const noticeEl = el(doc, "div", { class: "ekdp-skin-quick-notice", role: "status", "aria-live": "polite", title: "点击关闭提示", hidden: true });
+    const menuEl = el(doc, "div", { class: "ekdp-skin-quick-menu", role: "dialog", "aria-label": "快捷换肤", hidden: true });
+    const quickWrap = el(doc, "div", { class: "ekdp-skin-quick-wrap", "data-ekdp-skin-quick-switcher": "1", "data-ekdp-chat-only": "1", hidden: true }, pillBtn, noticeEl, menuEl);
     const host = el(doc, "div", { class: "ekdp-skin-floating", "data-ekdp-managed": "1" }, styleEl, particlesEl, overlayEl, stickerImg, quickWrap);
     element.replaceChildren(host);
     let menuOpen = false;
@@ -4750,14 +5389,67 @@ function createFloatingSkinRenderer(runtime) {
     let lastPillKey = "";
     let lastMenuKey = "";
     let lastRightOffsetPx = -1;
+    let lastTopOffsetPx = -1;
+    let lastMenuMaxW = "";
+    let lastMenuMaxH = "";
+    let noticeTimer = null;
+    let noticeActive = false;
     let resizeRaf = null;
     let resizeObserver = null;
     const observedPanels = /* @__PURE__ */ new Set();
+    function hideNotice() {
+      if (noticeTimer) {
+        clearTimeout(noticeTimer);
+        noticeTimer = null;
+      }
+      if (!noticeActive) return;
+      noticeActive = false;
+      noticeEl.hidden = true;
+      noticeEl.textContent = "";
+      if (!disposed) sync();
+    }
+    function showNotice(message, isError = false) {
+      if (disposed) return;
+      if (noticeTimer) clearTimeout(noticeTimer);
+      noticeActive = true;
+      noticeEl.textContent = String(message || "");
+      noticeEl.className = "ekdp-skin-quick-notice" + (isError ? " is-error" : "");
+      noticeEl.hidden = false;
+      quickWrap.hidden = false;
+      syncQuickOffset();
+      noticeTimer = setTimeout(() => {
+        noticeTimer = null;
+        hideNotice();
+      }, 4200);
+    }
+    async function selectSkinWithFeedback(skin) {
+      try {
+        const res = await runtime.selectSkin(skin.id);
+        if (res && res.ok === false) {
+          const detail = res.error ? `（${res.error}）` : "";
+          showNotice(`已切换为「${skin.name}」，但保存失败，仅临时生效${detail}`, true);
+        }
+      } catch (err) {
+        showNotice(err?.message || `切换「${skin.name}」失败`, true);
+      }
+    }
+    async function updatePrefsWithFeedback(patch, label) {
+      try {
+        const res = await runtime.updatePreferences(patch);
+        if (res && res.ok === false) {
+          const detail = res.error ? `（${res.error}）` : "";
+          showNotice(`${label}保存失败，仅临时生效${detail}`, true);
+        }
+      } catch (err) {
+        showNotice(err?.message || `${label}失败`, true);
+      }
+    }
     function closeMenu() {
       if (!menuOpen) return;
       menuOpen = false;
       lastMenuKey = "";
       menuEl.hidden = true;
+      pillBtn.setAttribute("aria-expanded", "false");
       element.dataset.ekdpLayer = "ambient";
     }
     function renderQuickMenu({ force = false } = {}) {
@@ -4765,34 +5457,64 @@ function createFloatingSkinRenderer(runtime) {
       const active = snap.effectiveSkin;
       const prefs = snap.preferences;
       const scheme = snap.scheme === "dark" ? "dark" : "light";
+      const allSkins = runtime.getAllSkins();
+      const skinById = new Map(allSkins.map((skin) => [skin.id, skin]));
       const favorites = new Set(prefs.favoriteSkinIds || []);
-      const ordered = [
-        ...runtime.getAllSkins().filter((skin) => skin.id === OFFICIAL_SKIN_ID),
-        ...runtime.getAllSkins().filter((skin) => skin.id !== OFFICIAL_SKIN_ID && favorites.has(skin.id)),
-        ...runtime.getAllSkins().filter((skin) => skin.id !== OFFICIAL_SKIN_ID && !favorites.has(skin.id))
-      ].slice(0, 12);
+      const recentSource = Array.isArray(prefs.recentSkinIds) ? prefs.recentSkinIds : [];
+      const recentIds = [];
+      const recentSeen = /* @__PURE__ */ new Set();
+      for (const id of recentSource) {
+        if (!id || id === active.id || recentSeen.has(id) || !skinById.has(id)) continue;
+        recentSeen.add(id);
+        recentIds.push(id);
+        if (recentIds.length >= 3) break;
+      }
+      const recentSet = new Set(recentIds);
+      const prevSkin = recentIds.length > 0 ? skinById.get(recentIds[0]) : null;
+      const ordered = [];
+      const added = /* @__PURE__ */ new Set();
+      const pushSkin = (skin) => {
+        if (!skin || added.has(skin.id) || ordered.length >= 12) return;
+        added.add(skin.id);
+        ordered.push(skin);
+      };
+      pushSkin(skinById.get(OFFICIAL_SKIN_ID));
+      pushSkin(skinById.get(active.id));
+      for (const id of recentIds) pushSkin(skinById.get(id));
+      for (const skin of allSkins) {
+        if (favorites.has(skin.id)) pushSkin(skin);
+      }
+      for (const skin of allSkins) {
+        if (skin.tier === "custom" || !skin.builtin) pushSkin(skin);
+      }
+      for (const skin of allSkins) pushSkin(skin);
       const menuKey = [
         active.id,
         scheme,
         prefs.quickSwitcherCollapsed ? 1 : 0,
         prefs.soundMuted ? 1 : 0,
-        ordered.map((skin) => `${skin.id}:${skin.name}:${skin.palette?.[scheme]?.accent || ""}`).join(",")
+        recentIds.join(","),
+        prevSkin?.id || "",
+        ordered.map((skin) => `${skin.id}:${skin.name}:${skin.tier}:${skin.builtin ? 1 : 0}:${skin.palette?.[scheme]?.accent || ""}`).join(",")
       ].join("|");
       if (!force && menuKey === lastMenuKey && menuEl.childElementCount > 0) return;
       lastMenuKey = menuKey;
       const list = el(doc, "div", { class: "ekdp-skin-quick-list" });
       for (const skin of ordered) {
-        const tag = skin.id === OFFICIAL_SKIN_ID ? "原版" : skin.tier === "showcase" ? "高定" : skin.tier === "custom" ? "自建" : "轻量";
+        const isOfficial = skin.id === OFFICIAL_SKIN_ID;
+        const isActive = skin.id === active.id;
+        const tag = isOfficial ? "原版" : isActive ? "当前" : recentSet.has(skin.id) ? "最近" : skin.tier === "showcase" ? "高定" : skin.tier === "custom" ? "自建" : "轻量";
         list.append(el(
           doc,
           "button",
           {
             type: "button",
-            class: "ekdp-skin-quick-item" + (skin.id === active.id ? " is-active" : ""),
+            class: "ekdp-skin-quick-item" + (isActive ? " is-active" : ""),
+            "aria-current": isActive ? "true" : void 0,
             onClick: (event) => {
               event.stopPropagation();
-              void runtime.selectSkin(skin.id);
               closeMenu();
+              void selectSkinWithFeedback(skin);
             }
           },
           el(doc, "span", { class: "ekdp-skin-quick-swatch", style: { background: skin.palette?.[scheme]?.accent || "#1783ff" } }),
@@ -4800,6 +5522,24 @@ function createFloatingSkinRenderer(runtime) {
           el(doc, "span", { class: "ekdp-skin-quick-item__tag", text: tag })
         ));
       }
+      const prevBtn = prevSkin ? el(doc, "button", {
+        type: "button",
+        class: "ekdp-skin-quick-prev",
+        title: `切回上一套：${prevSkin.name}`,
+        "aria-label": `切回上一套：${prevSkin.name}`,
+        text: `↩ 切回：${prevSkin.name}`,
+        onClick: (event) => {
+          event.stopPropagation();
+          closeMenu();
+          void selectSkinWithFeedback(prevSkin);
+        }
+      }) : el(doc, "button", {
+        type: "button",
+        class: "ekdp-skin-quick-prev",
+        disabled: true,
+        title: "暂无可切回的上一套皮肤",
+        text: "↩ 切回上一套（暂无）"
+      });
       menuEl.replaceChildren(
         el(
           doc,
@@ -4816,6 +5556,7 @@ function createFloatingSkinRenderer(runtime) {
           doc,
           "div",
           { class: "ekdp-skin-quick-foot" },
+          prevBtn,
           el(doc, "button", { type: "button", text: "打开皮肤中心", onClick: (event) => {
             event.stopPropagation();
             closeMenu();
@@ -4824,17 +5565,17 @@ function createFloatingSkinRenderer(runtime) {
           el(doc, "button", { type: "button", text: prefs.quickSwitcherCollapsed ? "展开胶囊" : "收成圆点", onClick: (event) => {
             event.stopPropagation();
             closeMenu();
-            void runtime.updatePreferences({ quickSwitcherCollapsed: !prefs.quickSwitcherCollapsed });
+            void updatePrefsWithFeedback({ quickSwitcherCollapsed: !prefs.quickSwitcherCollapsed }, "胶囊状态");
           } }),
           el(doc, "button", { type: "button", text: prefs.soundMuted ? "开启提示音" : "静音", onClick: (event) => {
             event.stopPropagation();
             closeMenu();
-            void runtime.updatePreferences({ soundMuted: !prefs.soundMuted });
+            void updatePrefsWithFeedback({ soundMuted: !prefs.soundMuted }, "提示音设置");
           } }),
           el(doc, "button", { type: "button", title: "隐藏后可随时在外观与皮肤面板一键恢复", text: "暂时隐藏", onClick: (event) => {
             event.stopPropagation();
             closeMenu();
-            void runtime.updatePreferences({ quickSwitcherMode: "hidden" });
+            void updatePrefsWithFeedback({ quickSwitcherMode: "hidden" }, "悬浮钮设置");
           } })
         )
       );
@@ -4842,21 +5583,59 @@ function createFloatingSkinRenderer(runtime) {
     function syncQuickOffset() {
       if (disposed || !shouldAnimate(() => doc)) return;
       let rightOffsetPx = 16;
+      let topOffsetPx = 56;
+      let viewWidth = 0;
+      let viewHeight = 0;
       try {
-        const width = Number((doc.defaultView || globalThis).innerWidth) || 0;
-        if (width > 0) {
+        const win = doc.defaultView || globalThis;
+        viewWidth = Number(win.innerWidth) || 0;
+        viewHeight = Number(win.innerHeight) || 0;
+        const compact = viewWidth > 0 && viewWidth <= 640;
+        const minMargin = compact ? 10 : 16;
+        rightOffsetPx = minMargin;
+        if (viewWidth > 0) {
           for (const panel of doc.querySelectorAll(QUICK_PANEL_SELECTORS)) {
             const rect = panel.getBoundingClientRect?.();
-            if (!rect || rect.width <= 0 || rect.height <= 0 || rect.right < width - 28 || rect.left <= 160) continue;
-            const candidate = Math.round(width - rect.left + 14);
-            if (candidate > rightOffsetPx && candidate < width - 160) rightOffsetPx = candidate;
+            if (!rect || rect.width <= 0 || rect.height <= 0 || rect.right < viewWidth - 28) continue;
+            if (rect.left > 160) {
+              const candidate = Math.round(viewWidth - rect.left + (compact ? 10 : 14));
+              if (candidate > rightOffsetPx && candidate < viewWidth - (compact ? 96 : 160)) {
+                rightOffsetPx = candidate;
+              }
+            } else if (rect.height >= 120) {
+              topOffsetPx = Math.max(topOffsetPx, Math.round(Math.max(52, rect.top + 54)));
+            }
           }
+          rightOffsetPx = Math.max(minMargin, Math.min(rightOffsetPx, Math.max(minMargin, viewWidth - 88)));
+        }
+        if (viewHeight > 0) {
+          if (viewHeight <= 480) topOffsetPx = Math.min(topOffsetPx, 12);
+          else topOffsetPx = Math.min(topOffsetPx, Math.max(12, viewHeight - 160));
         }
       } catch {
       }
       if (lastRightOffsetPx !== rightOffsetPx) {
         quickWrap.style.right = `${rightOffsetPx}px`;
         lastRightOffsetPx = rightOffsetPx;
+      }
+      if (lastTopOffsetPx !== topOffsetPx) {
+        quickWrap.style.top = `${topOffsetPx}px`;
+        lastTopOffsetPx = topOffsetPx;
+      }
+      if (viewWidth > 0) {
+        const nextMaxW = `${Math.max(168, viewWidth - rightOffsetPx - 10)}px`;
+        if (lastMenuMaxW !== nextMaxW) {
+          menuEl.style.maxWidth = nextMaxW;
+          noticeEl.style.maxWidth = nextMaxW;
+          lastMenuMaxW = nextMaxW;
+        }
+      }
+      if (viewHeight > 0) {
+        const nextMaxH = `${Math.max(140, viewHeight - topOffsetPx - 48)}px`;
+        if (lastMenuMaxH !== nextMaxH) {
+          menuEl.style.maxHeight = nextMaxH;
+          lastMenuMaxH = nextMaxH;
+        }
       }
     }
     function sync() {
@@ -4904,9 +5683,12 @@ function createFloatingSkinRenderer(runtime) {
       } else {
         stickerImg.hidden = true;
       }
-      quickWrap.hidden = !(prefs.quickSwitcherMode === "always" || prefs.quickSwitcherMode === "auto" && !official);
-      if (quickWrap.hidden) {
+      const showQuick = prefs.quickSwitcherMode === "always" || prefs.quickSwitcherMode === "auto" && !official;
+      quickWrap.hidden = !showQuick && !noticeActive;
+      pillBtn.hidden = !showQuick;
+      if (!showQuick) {
         closeMenu();
+        if (noticeActive && shouldAnimate(() => doc)) syncQuickOffset();
         return;
       }
       const scheme = snap.effectiveScheme || snap.scheme || "light";
@@ -4978,13 +5760,19 @@ function createFloatingSkinRenderer(runtime) {
       observeQuickPanels();
       onResize();
     };
+    noticeEl.addEventListener("click", (event) => {
+      event.stopPropagation();
+      hideNotice();
+    });
     pillBtn.addEventListener("click", (event) => {
       event.stopPropagation();
       menuOpen = !menuOpen;
       menuEl.hidden = !menuOpen;
+      pillBtn.setAttribute("aria-expanded", menuOpen ? "true" : "false");
       element.dataset.ekdpLayer = menuOpen ? "popover" : "ambient";
       if (menuOpen) {
         globalThis.dispatchEvent?.(new CustomEvent("ekd:dismiss-popovers", { detail: { source: "tweaks-quick-switcher" } }));
+        syncQuickOffset();
         renderQuickMenu({ force: true });
       } else {
         lastMenuKey = "";
@@ -5007,6 +5795,10 @@ function createFloatingSkinRenderer(runtime) {
     sync();
     return () => {
       disposed = true;
+      if (noticeTimer) {
+        clearTimeout(noticeTimer);
+        noticeTimer = null;
+      }
       if (resizeRaf !== null) {
         globalThis.cancelAnimationFrame?.(resizeRaf);
         clearTimeout(resizeRaf);
@@ -5031,7 +5823,7 @@ function createFloatingSkinRenderer(runtime) {
 }
 
 // plugins/tweaks-src/src/styles/studio.css
-var studio_default = ".ekds-root{position:relative;display:flex;flex-direction:column;height:100%;min-height:0;background:var(--ekds-bg,var(--ekdp-bg,var(--color-bg,transparent)));color:var(--ekds-text,var(--ekdp-text,var(--color-text,#1a1a1a)));font-family:var(--ekdp-font-ui,system-ui,-apple-system,sans-serif);font-size:12.5px;line-height:1.45;box-sizing:border-box}\n.ekds-root *,.ekds-root *::before,.ekds-root *::after{box-sizing:border-box}\n.ekds-root [hidden]{display:none!important}\n.ekds-header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;border-bottom:1px solid var(--ekdp-line,rgba(128,128,128,.18));flex-shrink:0}\n.ekds-header__info{display:flex;align-items:center;gap:7px;min-width:0}\n.ekds-header__actions{display:flex;align-items:center;gap:4px;flex-shrink:0}\n.ekds-header__dot{width:10px;height:10px;border-radius:999px;flex-shrink:0;box-shadow:inset 0 0 0 1px rgba(255,255,255,.35)}\n.ekds-header__name{font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.ekds-main{flex:1 1 auto;min-height:0;overflow-y:auto;padding:10px 12px 16px}\n.ekds-view,.ekds-stack{display:flex;flex-direction:column;gap:9px}\n.ekds-toast{margin:8px 12px 0;padding:7px 10px;border-radius:8px;font-size:12px;background:color-mix(in srgb,var(--ekdp-accent,#1783ff) 14%,var(--ekdp-surface,#fff));border:1px solid color-mix(in srgb,var(--ekdp-accent,#1783ff) 32%,transparent)}\n.ekds-toast.is-error{background:color-mix(in srgb,#e11d48 12%,var(--ekdp-surface,#fff));border-color:color-mix(in srgb,#e11d48 38%,transparent)}\n.ekds-btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;height:30px;padding:0 11px;border-radius:8px;border:1px solid var(--ekdp-line,rgba(128,128,128,.24));background:var(--ekdp-surface,transparent);color:inherit;font-size:12px;font-weight:500;cursor:pointer;white-space:nowrap;transition:border-color .14s,background-color .14s}\n.ekds-btn:hover:not(:disabled){border-color:var(--ekdp-accent,#1783ff)}\n.ekds-btn:disabled{opacity:.48;cursor:not-allowed}\n.ekds-btn-primary{background:var(--ekdp-accent,#1783ff);border-color:var(--ekdp-accent,#1783ff);color:var(--ekdp-text-on-accent,#fff)}\n.ekds-btn-ghost{background:transparent;border-color:transparent}\n.ekds-btn-ghost:hover:not(:disabled){background:var(--ekdp-hover,rgba(128,128,128,.1))}\n.ekds-btn-sm{height:26px;padding:0 9px;font-size:11.5px}\n.ekds-btn.is-dim{opacity:.58}\n.ekds-mini-btn{height:24px;padding:0 8px;border-radius:6px;border:1px solid var(--ekdp-line,rgba(128,128,128,.22));background:var(--ekdp-bg,transparent);color:inherit;font-size:11px;cursor:pointer}\n.ekds-mini-btn:hover{border-color:var(--ekdp-accent,#1783ff)}\n.ekds-mini-btn.is-danger:hover{border-color:#e11d48;color:#e11d48}\n.ekds-link-btn{border:0;background:transparent;color:var(--ekdp-accent,#1783ff);font-size:11.5px;font-weight:600;cursor:pointer;flex-shrink:0;padding:2px 4px}\n.ekds-pill{display:inline-flex;align-items:center;padding:2px 7px;border-radius:999px;font-size:10.5px;font-weight:600;background:color-mix(in srgb,var(--ekdp-accent,#1783ff) 14%,transparent);color:var(--ekdp-accent,#1783ff);flex-shrink:0}\n.ekds-onboarding{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:9px 10px;border-radius:10px;background:color-mix(in srgb,var(--ekdp-accent,#1783ff) 9%,transparent);border:1px solid color-mix(in srgb,var(--ekdp-accent,#1783ff) 22%,transparent);font-size:11.5px;line-height:1.5}\n.ekds-filter-bar,.ekds-inline-btns,.ekds-mood-row,.ekds-health-tags{display:flex;flex-wrap:wrap;gap:5px}\n.ekds-chip{height:26px;padding:0 10px;border-radius:999px;border:1px solid var(--ekdp-line,rgba(128,128,128,.2));background:transparent;color:var(--ekdp-text-secondary,inherit);font-size:11.5px;cursor:pointer}\n.ekds-chip.is-active{background:color-mix(in srgb,var(--ekdp-accent,#1783ff) 14%,transparent);border-color:var(--ekdp-accent,#1783ff);color:var(--ekdp-text,inherit);font-weight:600}\n.ekds-toolbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center}\n.ekds-toolbar__actions{display:flex;gap:5px;flex-shrink:0}\n.ekds-search,.ekds-input,.ekds-select,.ekds-textarea{width:100%;border-radius:8px;border:1px solid var(--ekdp-line,rgba(128,128,128,.24));background:var(--ekdp-bg,transparent);color:inherit;font:inherit;padding:5px 9px}\n.ekds-search{flex:1 1 130px;min-width:110px;height:30px}\n.ekds-select{width:auto;min-width:132px;max-width:100%;height:28px;padding:0 8px}\n.ekds-textarea{font-family:var(--ekdp-font-mono,ui-monospace,monospace);font-size:11.5px;resize:vertical}\n.ekds-feature-row{display:flex;gap:6px;align-items:stretch}\n.ekds-photo-strip{flex:1 1 auto;display:flex;flex-direction:column;align-items:flex-start;gap:2px;min-width:0;padding:8px 10px;border-radius:10px;border:1px dashed color-mix(in srgb,var(--ekds-accent,var(--ekdp-accent,#1783ff)) 44%,var(--ekds-line,var(--ekdp-line,#888)));background:color-mix(in srgb,var(--ekds-accent,var(--ekdp-accent,#1783ff)) 6%,transparent);color:inherit;text-align:left;cursor:pointer}\n.ekds-photo-strip:hover{background:color-mix(in srgb,var(--ekds-accent,var(--ekdp-accent,#1783ff)) 11%,transparent)}\n.ekds-snow-btn{height:auto;padding:0 11px;border-radius:10px;flex-shrink:0}\n.ekds-snow-btn.is-active{background:color-mix(in srgb,#38bdf8 18%,var(--ekds-surface,var(--ekdp-surface,transparent)));border-color:#38bdf8;color:var(--ekds-text,var(--ekdp-text,inherit));font-weight:600}\n.ekds-photo-strip__title{font-weight:600;font-size:12px}\n.ekds-photo-strip__hint,.ekds-muted{font-size:11.5px;color:var(--ekdp-text-secondary,#777);margin:0}\n.ekds-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(156px,1fr));gap:9px}\n.ekds-card{display:flex;flex-direction:column;border-radius:11px;border:1px solid var(--ekdp-line,rgba(128,128,128,.2));background:var(--ekdp-surface,transparent);overflow:hidden;cursor:pointer;transition:border-color .14s}\n.ekds-card:hover{border-color:color-mix(in srgb,var(--ekdp-accent,#1783ff) 55%,transparent)}\n.ekds-card.is-active{border-color:var(--ekdp-accent,#1783ff);box-shadow:0 0 0 1px var(--ekdp-accent,#1783ff)}\n.ekds-card__media{position:relative;padding:7px 7px 0}\n.ekds-card__tier,.ekds-card__active-pill{position:absolute;top:12px;left:12px;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:600;background:rgba(15,20,30,.68);color:#fff}\n.ekds-card__active-pill{left:auto;right:34px;background:var(--ekdp-accent,#1783ff);color:var(--ekdp-text-on-accent,#fff)}\n.ekds-card__fav{position:absolute;top:10px;right:10px;width:22px;height:22px;border-radius:999px;border:0;background:rgba(15,20,30,.56);color:#fff;font-size:12px;line-height:22px;cursor:pointer;padding:0}\n.ekds-card__fav.is-fav{color:#fbbf24}\n.ekds-card__body{display:flex;flex-direction:column;gap:4px;padding:8px 9px 9px}\n.ekds-card__title{font-size:12.5px;font-weight:600}\n.ekds-card__desc{margin:0;font-size:11px;color:var(--ekdp-text-secondary,#777);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}\n.ekds-card__actions{display:flex;flex-wrap:wrap;gap:4px;padding-top:5px;margin-top:2px;border-top:1px solid var(--ekdp-line,rgba(128,128,128,.14))}\n.ekds-thumb{position:relative;display:flex;height:78px;border-radius:7px;border:1px solid rgba(128,128,128,.2);overflow:hidden}\n.ekds-thumb__glow{position:absolute;inset:0;pointer-events:none}\n.ekds-thumb__side{position:relative;width:26%;padding:7px 5px;border-right:1px solid rgba(128,128,128,.18);display:flex;flex-direction:column;gap:4px}\n.ekds-thumb__bar{height:4px;border-radius:99px;opacity:.55}\n.ekds-thumb__bar.is-accent{width:75%;opacity:1}\n.ekds-thumb__bar.is-short{width:55%}\n.ekds-thumb__stage{position:relative;flex:1;display:flex;flex-direction:column;gap:4px;padding:5px 6px}\n.ekds-thumb__head{display:flex;align-items:center;gap:4px;padding-bottom:3px;border-bottom:1px solid rgba(128,128,128,.15)}\n.ekds-thumb__dot{width:5px;height:5px;border-radius:99px}\n.ekds-thumb__head-line{width:32px;height:3px;border-radius:99px;background:currentColor;opacity:.2}\n.ekds-thumb__ubub{align-self:flex-end;width:52%;height:10px;border-radius:6px;border:1px solid transparent}\n.ekds-thumb__amsg{display:flex;flex-direction:column;gap:3px;padding:4px 5px;border-radius:5px;border:1px solid transparent}\n.ekds-thumb__line{height:3.5px;width:82%;border-radius:99px;opacity:.72}\n.ekds-thumb__line.is-code{height:8px;width:92%;border-radius:3px;border:1px solid transparent;opacity:.92}\n.ekds-thumb__composer{margin-top:auto;height:13px;border:1px solid transparent;display:flex;align-items:center;justify-content:flex-end;padding:0 3px}\n.ekds-thumb__send{width:7px;height:7px;border-radius:99px}\n.ekds-subhead{display:flex;align-items:center;gap:8px}\n.ekds-subhead__title{font-size:13.5px}\n.ekds-studio-name{flex:1;min-width:0;height:28px}\n.ekds-studio-body{display:flex;flex-direction:column;gap:9px;padding-bottom:54px}\n.ekds-step,.ekds-panel-card{border-radius:10px;border:1px solid var(--ekdp-line,rgba(128,128,128,.2));background:var(--ekdp-surface,transparent);padding:10px 11px;display:flex;flex-direction:column;gap:9px}\n.ekds-step__sum{font-weight:600;font-size:12.5px;cursor:pointer;list-style:none}\n.ekds-step__body{display:flex;flex-direction:column;gap:9px;padding-top:8px}\n.ekds-panel-card__head,.ekds-field-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}\n.ekds-check-row{display:flex;align-items:center;gap:7px;cursor:pointer;font-size:12px}\n.ekds-mood-chip{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 8px;border-radius:999px;border:1px solid var(--ekdp-line,rgba(128,128,128,.22));background:var(--ekdp-bg,transparent);color:inherit;font-size:11px;cursor:pointer}\n.ekds-mood-chip:hover{border-color:var(--ekdp-accent,#1783ff)}\n.ekds-mood-dot{width:8px;height:8px;border-radius:999px}\n.ekds-scheme-switch{display:flex;align-items:center;gap:6px;flex-wrap:wrap}\n.ekds-readability{margin-left:auto;font-size:11px;color:#16a34a;font-weight:600}\n.ekds-readability.is-warn{color:#d97706}\n.ekds-color-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}\n.ekds-swatch-item{display:flex;align-items:center;gap:7px;padding:5px 7px;border-radius:8px;border:1px solid var(--ekdp-line,rgba(128,128,128,.18));background:var(--ekdp-bg,transparent);cursor:pointer}\n.ekds-swatch-picker{width:24px;height:24px;padding:0;border:0;background:transparent;cursor:pointer;flex-shrink:0}\n.ekds-swatch-meta{display:flex;flex-direction:column;min-width:0;font-size:11px}\n.ekds-swatch-hex{font-size:10px;color:var(--ekdp-text-secondary,#777)}\n.ekds-range{display:flex;flex-direction:column;gap:3px;font-size:12px}\n.ekds-range__head{display:flex;justify-content:space-between}\n.ekds-range__val{font-variant-numeric:tabular-nums;color:var(--ekdp-text-secondary,#777);font-size:11.5px}\n.ekds-range__input{width:100%;accent-color:var(--ekdp-accent,#1783ff)}\n.ekds-sticky-bar{position:sticky;bottom:0;display:flex;justify-content:flex-end;gap:6px;padding:9px 0 4px;background:var(--ekdp-bg,var(--color-bg,#fff));border-top:1px solid var(--ekdp-line,rgba(128,128,128,.18))}\n.ekds-warn-box,.ekds-parse-msg.is-error{padding:7px 9px;border-radius:8px;font-size:11.5px;background:color-mix(in srgb,#f59e0b 14%,transparent);border:1px solid color-mix(in srgb,#f59e0b 36%,transparent)}\n.ekds-parse-msg.is-error{background:color-mix(in srgb,#e11d48 12%,transparent);border-color:color-mix(in srgb,#e11d48 34%,transparent)}\n.ekds-import-preview{display:grid;grid-template-columns:112px minmax(0,1fr);gap:10px;align-items:center;padding:8px;border-radius:8px;background:var(--ekdp-bg,transparent);border:1px solid var(--ekdp-line,rgba(128,128,128,.18))}\n.ekds-import-preview__meta{display:flex;flex-direction:column;gap:3px;min-width:0}\n.ekds-steps-ol{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px;font-size:11.5px;color:var(--ekdp-text-secondary,#777)}\n.ekds-health-tag{padding:2px 7px;border-radius:6px;font-size:11px;background:var(--ekdp-hover,rgba(128,128,128,.1))}\n.ekds-health-tag.is-ok{background:color-mix(in srgb,#16a34a 14%,transparent);color:#16a34a}\n.ekds-empty{text-align:center;padding:20px 10px;color:var(--ekdp-text-secondary,#777)}\n.ekds-drop-overlay{position:absolute;inset:0;z-index:20;display:flex;align-items:center;justify-content:center;padding:18px;background:color-mix(in srgb,var(--ekdp-bg,#121212) 86%,transparent)}\n.ekds-drop-overlay__box{display:flex;flex-direction:column;align-items:center;gap:6px;padding:22px 18px;border-radius:14px;border:2px dashed var(--ekdp-accent,#1783ff);background:var(--ekdp-surface,#fff);text-align:center}\n";
+var studio_default = '.ekds-root{position:relative;display:flex;flex-direction:column;height:100%;min-height:0;background:var(--ekds-bg,var(--ekdp-bg,var(--color-bg,transparent)));color:var(--ekds-text,var(--ekdp-text,var(--color-text,#1a1a1a)));font-family:var(--ekdp-font-ui,system-ui,-apple-system,sans-serif);font-size:12.5px;line-height:1.45;box-sizing:border-box}\n.ekds-root *,.ekds-root *::before,.ekds-root *::after{box-sizing:border-box}\n.ekds-root [hidden]{display:none!important}\n.ekds-header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;border-bottom:1px solid var(--ekdp-line,rgba(128,128,128,.18));flex-shrink:0}\n.ekds-header__info{display:flex;align-items:center;gap:7px;min-width:0}\n.ekds-header__actions{display:flex;align-items:center;gap:4px;flex-shrink:0}\n.ekds-header__dot{width:10px;height:10px;border-radius:999px;flex-shrink:0;box-shadow:inset 0 0 0 1px rgba(255,255,255,.35)}\n.ekds-header__name{font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.ekds-main{flex:1 1 auto;min-height:0;overflow-y:auto;padding:10px 12px 16px}\n.ekds-view,.ekds-stack{display:flex;flex-direction:column;gap:9px}\n.ekds-toast{margin:8px 12px 0;padding:7px 10px;border-radius:8px;font-size:12px;background:color-mix(in srgb,var(--ekdp-accent,#1783ff) 14%,var(--ekdp-surface,#fff));border:1px solid color-mix(in srgb,var(--ekdp-accent,#1783ff) 32%,transparent)}\n.ekds-toast.is-error{background:color-mix(in srgb,#e11d48 12%,var(--ekdp-surface,#fff));border-color:color-mix(in srgb,#e11d48 38%,transparent)}\n.ekds-btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;height:30px;padding:0 11px;border-radius:8px;border:1px solid var(--ekdp-line,rgba(128,128,128,.24));background:var(--ekdp-surface,transparent);color:inherit;font-size:12px;font-weight:500;cursor:pointer;white-space:nowrap;transition:border-color .14s,background-color .14s}\n.ekds-btn:hover:not(:disabled){border-color:var(--ekdp-accent,#1783ff)}\n.ekds-btn:disabled{opacity:.48;cursor:not-allowed}\n.ekds-btn-primary{background:var(--ekdp-accent,#1783ff);border-color:var(--ekdp-accent,#1783ff);color:var(--ekdp-text-on-accent,#fff)}\n.ekds-btn-ghost{background:transparent;border-color:transparent}\n.ekds-btn-ghost:hover:not(:disabled){background:var(--ekdp-hover,rgba(128,128,128,.1))}\n.ekds-btn-sm{height:26px;padding:0 9px;font-size:11.5px}\n.ekds-btn.is-dim{opacity:.58}\n.ekds-mini-btn{height:24px;padding:0 8px;border-radius:6px;border:1px solid var(--ekdp-line,rgba(128,128,128,.22));background:var(--ekdp-bg,transparent);color:inherit;font-size:11px;cursor:pointer}\n.ekds-mini-btn:hover{border-color:var(--ekdp-accent,#1783ff)}\n.ekds-mini-btn.is-danger:hover{border-color:#e11d48;color:#e11d48}\n.ekds-link-btn{border:0;background:transparent;color:var(--ekdp-accent,#1783ff);font-size:11.5px;font-weight:600;cursor:pointer;flex-shrink:0;padding:2px 4px}\n.ekds-pill{display:inline-flex;align-items:center;padding:2px 7px;border-radius:999px;font-size:10.5px;font-weight:600;background:color-mix(in srgb,var(--ekdp-accent,#1783ff) 14%,transparent);color:var(--ekdp-accent,#1783ff);flex-shrink:0}\n.ekds-onboarding{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:9px 10px;border-radius:10px;background:color-mix(in srgb,var(--ekdp-accent,#1783ff) 9%,transparent);border:1px solid color-mix(in srgb,var(--ekdp-accent,#1783ff) 22%,transparent);font-size:11.5px;line-height:1.5}\n.ekds-filter-bar,.ekds-inline-btns,.ekds-mood-row,.ekds-health-tags{display:flex;flex-wrap:wrap;gap:5px}\n.ekds-chip{height:26px;padding:0 10px;border-radius:999px;border:1px solid var(--ekdp-line,rgba(128,128,128,.2));background:transparent;color:var(--ekdp-text-secondary,inherit);font-size:11.5px;cursor:pointer}\n.ekds-chip.is-active{background:color-mix(in srgb,var(--ekdp-accent,#1783ff) 14%,transparent);border-color:var(--ekdp-accent,#1783ff);color:var(--ekdp-text,inherit);font-weight:600}\n.ekds-toolbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center}\n.ekds-toolbar__actions{display:flex;gap:5px;flex-shrink:0}\n.ekds-search,.ekds-input,.ekds-select,.ekds-textarea{width:100%;border-radius:8px;border:1px solid var(--ekdp-line,rgba(128,128,128,.24));background:var(--ekdp-bg,transparent);color:inherit;font:inherit;padding:5px 9px}\n.ekds-search{flex:1 1 130px;min-width:110px;height:30px}\n.ekds-select{width:auto;min-width:132px;max-width:100%;height:28px;padding:0 8px}\n.ekds-textarea{font-family:var(--ekdp-font-mono,ui-monospace,monospace);font-size:11.5px;resize:vertical}\n.ekds-feature-row{display:flex;gap:6px;align-items:stretch}\n.ekds-feature-actions{display:flex;flex-direction:column;gap:5px;flex-shrink:0}\n.ekds-photo-strip{flex:1 1 auto;display:flex;flex-direction:column;align-items:flex-start;gap:2px;min-width:0;padding:8px 10px;border-radius:10px;border:1px dashed color-mix(in srgb,var(--ekds-accent,var(--ekdp-accent,#1783ff)) 44%,var(--ekds-line,var(--ekdp-line,#888)));background:color-mix(in srgb,var(--ekds-accent,var(--ekdp-accent,#1783ff)) 6%,transparent);color:inherit;text-align:left;cursor:pointer}\n.ekds-photo-strip:hover{background:color-mix(in srgb,var(--ekds-accent,var(--ekdp-accent,#1783ff)) 11%,transparent)}\n.ekds-prev-btn{justify-content:center}\n.ekds-snow-btn{flex:1 1 auto;padding:0 11px;border-radius:8px;flex-shrink:0}\n.ekds-snow-btn.is-active{background:color-mix(in srgb,#38bdf8 18%,var(--ekds-surface,var(--ekdp-surface,transparent)));border-color:#38bdf8;color:var(--ekds-text,var(--ekdp-text,inherit));font-weight:600}\n.ekds-photo-strip__title{font-weight:600;font-size:12px}\n.ekds-photo-strip__hint,.ekds-muted{font-size:11.5px;color:var(--ekdp-text-secondary,#777);margin:0}\n.ekds-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(156px,1fr));gap:9px}\n.ekds-card{display:flex;flex-direction:column;border-radius:11px;border:1px solid var(--ekdp-line,rgba(128,128,128,.2));background:var(--ekdp-surface,transparent);overflow:hidden;cursor:pointer;transition:border-color .14s}\n.ekds-card:hover{border-color:color-mix(in srgb,var(--ekdp-accent,#1783ff) 55%,transparent)}\n.ekds-card.is-active{border-color:var(--ekdp-accent,#1783ff);box-shadow:0 0 0 1px var(--ekdp-accent,#1783ff)}\n.ekds-card.is-revealed{animation:ekds-card-reveal 1.2s ease}\n@keyframes ekds-card-reveal{0%,100%{box-shadow:0 0 0 1px var(--ekdp-accent,#1783ff)}40%{box-shadow:0 0 0 3px color-mix(in srgb,var(--ekdp-accent,#1783ff) 55%,transparent)}}\n.ekds-card:focus-visible,.ekds-card__fav:focus-visible,.ekds-btn:focus-visible,.ekds-chip:focus-visible,.ekds-mini-btn:focus-visible{outline:2px solid var(--ekdp-accent,#1783ff);outline-offset:1px}\n.ekds-card__media{position:relative;padding:7px 7px 0}\n.ekds-card__tier,.ekds-card__active-pill{position:absolute;top:12px;left:12px;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:600;background:rgba(15,20,30,.68);color:#fff}\n.ekds-card__active-pill{left:auto;right:34px;background:var(--ekdp-accent,#1783ff);color:var(--ekdp-text-on-accent,#fff)}\n.ekds-card__fav{position:absolute;top:10px;right:10px;width:22px;height:22px;display:inline-flex;align-items:center;justify-content:center;border-radius:999px;border:0;background:rgba(15,20,30,.56);color:#fff;font-size:12px;line-height:1;cursor:pointer;padding:0}\n.ekds-card__fav.is-fav{color:#fbbf24}\n.ekds-card__body{display:flex;flex-direction:column;gap:4px;padding:8px 9px 9px}\n.ekds-card__title{font-size:12.5px;font-weight:600}\n.ekds-card__desc{margin:0;font-size:11px;color:var(--ekdp-text-secondary,#777);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}\n.ekds-card__actions{padding-top:5px;margin-top:2px;border-top:1px solid var(--ekdp-line,rgba(128,128,128,.14))}\n.ekds-card__action-row,.ekds-card__confirm{display:flex;flex-wrap:wrap;align-items:center;gap:4px}\n.ekds-card__confirm-text{font-size:11px;font-weight:600;color:#e11d48;margin-right:auto}\n.ekds-mini-btn.is-danger.is-confirm{border-color:#e11d48;background:#e11d48;color:#fff}\n.ekds-mini-btn:disabled{opacity:.52;cursor:not-allowed}\n.ekds-thumb{position:relative;display:flex;height:78px;border-radius:7px;border:1px solid rgba(128,128,128,.2);overflow:hidden}\n.ekds-thumb__img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none}\n.ekds-thumb__glow{position:absolute;inset:0;pointer-events:none}\n.ekds-thumb__side{position:relative;width:26%;padding:7px 5px;border-right:1px solid rgba(128,128,128,.18);display:flex;flex-direction:column;gap:4px}\n.ekds-thumb__bar{height:4px;border-radius:99px;opacity:.55}\n.ekds-thumb__bar.is-accent{width:75%;opacity:1}\n.ekds-thumb__bar.is-short{width:55%}\n.ekds-thumb__stage{position:relative;flex:1;display:flex;flex-direction:column;gap:4px;padding:5px 6px}\n.ekds-thumb__head{display:flex;align-items:center;gap:4px;padding-bottom:3px;border-bottom:1px solid rgba(128,128,128,.15)}\n.ekds-thumb__dot{width:5px;height:5px;border-radius:99px}\n.ekds-thumb__head-line{width:32px;height:3px;border-radius:99px;background:currentColor;opacity:.2}\n.ekds-thumb__ubub{align-self:flex-end;width:52%;height:10px;border-radius:6px;border:1px solid transparent}\n.ekds-thumb__amsg{display:flex;flex-direction:column;gap:3px;padding:4px 5px;border-radius:5px;border:1px solid transparent}\n.ekds-thumb__line{height:3.5px;width:82%;border-radius:99px;opacity:.72}\n.ekds-thumb__line.is-code{height:8px;width:92%;border-radius:3px;border:1px solid transparent;opacity:.92}\n.ekds-thumb__composer{margin-top:auto;height:13px;border:1px solid transparent;display:flex;align-items:center;justify-content:flex-end;padding:0 3px}\n.ekds-thumb__send{width:7px;height:7px;border-radius:99px}\n.ekds-subhead{display:flex;align-items:center;gap:8px}\n.ekds-subhead__title{font-size:13.5px}\n.ekds-studio-head{display:grid;grid-template-columns:minmax(0,1fr);gap:6px}\n.ekds-studio-head .ekds-subhead>:first-child{margin-right:auto}\n.ekds-studio-name{width:100%;min-width:0;height:32px}\n.ekds-studio-body{display:flex;flex-direction:column;gap:9px;padding-bottom:54px}\n.ekds-step,.ekds-panel-card{border-radius:10px;border:1px solid var(--ekdp-line,rgba(128,128,128,.2));background:var(--ekdp-surface,transparent);padding:10px 11px;display:flex;flex-direction:column;gap:9px}\n.ekds-step__sum{font-weight:600;font-size:12.5px;cursor:pointer;list-style:none}\n.ekds-step__body{display:flex;flex-direction:column;gap:9px;padding-top:8px}\n.ekds-panel-card__head,.ekds-field-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}\n.ekds-check-row{display:flex;align-items:center;gap:7px;cursor:pointer;font-size:12px}\n.ekds-mood-chip{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 8px;border-radius:999px;border:1px solid var(--ekdp-line,rgba(128,128,128,.22));background:var(--ekdp-bg,transparent);color:inherit;font-size:11px;cursor:pointer}\n.ekds-mood-chip:hover{border-color:var(--ekdp-accent,#1783ff)}\n.ekds-mood-dot{width:8px;height:8px;border-radius:999px}\n.ekds-scheme-switch{display:flex;align-items:center;gap:6px;flex-wrap:wrap}\n.ekds-readability{flex-basis:100%;font-size:11.5px;line-height:1.5;color:var(--color-text-muted,inherit)}\n.ekds-readability.is-warn{color:#d97706}\n.ekds-color-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}\n.ekds-swatch-item{display:flex;align-items:center;gap:7px;padding:5px 7px;border-radius:8px;border:1px solid var(--ekdp-line,rgba(128,128,128,.18));background:var(--ekdp-bg,transparent);cursor:pointer}\n.ekds-swatch-picker{width:24px;height:24px;padding:0;border:0;background:transparent;cursor:pointer;flex-shrink:0}\n.ekds-swatch-meta{display:flex;flex-direction:column;min-width:0;font-size:11px}\n.ekds-swatch-hex{font-size:10px;color:var(--ekdp-text-secondary,#777)}\n.ekds-range{display:flex;flex-direction:column;gap:3px;font-size:12px}\n.ekds-range__head{display:flex;justify-content:space-between}\n.ekds-range__val{font-variant-numeric:tabular-nums;color:var(--ekdp-text-secondary,#777);font-size:11.5px}\n.ekds-range__input{width:100%;accent-color:var(--ekdp-accent,#1783ff)}\n.ekds-sticky-bar{position:sticky;bottom:0;display:flex;justify-content:flex-end;gap:6px;padding:9px 0 4px;background:var(--ekdp-bg,var(--color-bg,#fff));border-top:1px solid var(--ekdp-line,rgba(128,128,128,.18))}\n.ekds-warn-box,.ekds-parse-msg.is-error{padding:7px 9px;border-radius:8px;font-size:11.5px;background:color-mix(in srgb,#f59e0b 14%,transparent);border:1px solid color-mix(in srgb,#f59e0b 36%,transparent)}\n.ekds-parse-msg.is-error{background:color-mix(in srgb,#e11d48 12%,transparent);border-color:color-mix(in srgb,#e11d48 34%,transparent)}\n.ekds-import-preview{display:grid;grid-template-columns:112px minmax(0,1fr);gap:10px;align-items:center;padding:8px;border-radius:8px;background:var(--ekdp-bg,transparent);border:1px solid var(--ekdp-line,rgba(128,128,128,.18))}\n.ekds-import-preview__meta{display:flex;flex-direction:column;gap:3px;min-width:0}\n.ekds-steps-ol{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px;font-size:11.5px;color:var(--ekdp-text-secondary,#777)}\n.ekds-health-tag{padding:2px 7px;border-radius:6px;font-size:11px;background:var(--ekdp-hover,rgba(128,128,128,.1))}\n.ekds-health-tag.is-ok{background:color-mix(in srgb,#16a34a 14%,transparent);color:#16a34a}\n.ekds-empty{text-align:center;padding:20px 10px;color:var(--ekdp-text-secondary,#777)}\n.ekds-empty__actions{display:flex;justify-content:center;flex-wrap:wrap;gap:6px}\n.ekds-drop-overlay{position:absolute;inset:0;z-index:20;display:flex;align-items:center;justify-content:center;padding:18px;background:color-mix(in srgb,var(--ekdp-bg,#121212) 86%,transparent)}\n.ekds-drop-overlay__box{display:flex;flex-direction:column;align-items:center;gap:6px;padding:22px 18px;border-radius:14px;border:2px dashed var(--ekdp-accent,#1783ff);background:var(--ekdp-surface,#fff);text-align:center}\n.ekds-compare-btn.is-active{background:color-mix(in srgb,var(--ekdp-accent,#1783ff) 14%,var(--ekdp-surface,transparent));border-color:var(--ekdp-accent,#1783ff);font-weight:600}\n.ekds-cmp{display:flex;flex-direction:column;gap:7px;padding:9px;border-radius:10px;border:1px solid var(--ekdp-line,rgba(128,128,128,.22));background:var(--ekdp-surface,transparent);font-family:var(--ekdp-font-ui,system-ui,-apple-system,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif)}\n.ekds-cmp__head{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}\n.ekds-cmp__title{font-size:12px;font-weight:600}\n.ekds-cmp__scheme-group{display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:8px;border:1px solid var(--ekdp-line,rgba(128,128,128,.2));background:var(--ekdp-bg,transparent)}\n.ekds-cmp__seg{height:22px;padding:0 7px;border:0;border-radius:6px;background:transparent;color:var(--ekdp-text-secondary,inherit);font:inherit;font-size:11px;cursor:pointer;white-space:nowrap}\n.ekds-cmp__seg.is-active{background:color-mix(in srgb,var(--ekdp-accent,#1783ff) 16%,var(--ekdp-surface,transparent));color:var(--ekdp-text,inherit);font-weight:600}\n.ekds-cmp__picker{display:flex;align-items:center;gap:6px;min-width:0}\n.ekds-cmp__picker-label{font-size:11px;color:var(--ekdp-text-secondary,#777);flex-shrink:0}\n.ekds-cmp__select{flex:1 1 auto;width:100%;min-width:0;height:28px;font-size:11.5px}\n.ekds-cmp__labels{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);border:1px solid var(--ekdp-line,rgba(128,128,128,.18));border-radius:8px;overflow:hidden;background:var(--ekdp-bg,transparent)}\n.ekds-cmp__label{display:flex;align-items:center;gap:4px;min-width:0;padding:4px 6px;font-size:11px}\n.ekds-cmp__label.is-left{border-right:1px solid var(--ekdp-line,rgba(128,128,128,.18))}\n.ekds-cmp__label-role{flex-shrink:0;padding:0 4px;border-radius:4px;font-size:9.5px;font-weight:600;background:color-mix(in srgb,var(--ekdp-accent,#1783ff) 14%,transparent);color:var(--ekdp-accent,#1783ff)}\n.ekds-cmp__label.is-right .ekds-cmp__label-role{background:var(--ekdp-hover,rgba(128,128,128,.14));color:var(--ekdp-text-secondary,inherit)}\n.ekds-cmp__label-name{min-width:0;flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}\n.ekds-cmp__label-scheme{flex-shrink:0;font-size:10px;color:var(--ekdp-text-secondary,#777)}\n.ekds-cmp__stage{position:relative;height:168px;border-radius:9px;border:1px solid var(--ekdp-line,rgba(128,128,128,.24));background:var(--ekdp-bg,#fff);overflow:hidden;user-select:none;touch-action:pan-y}\n.ekds-cmp__layer{position:absolute;inset:0;pointer-events:none}\n.ekds-cmp__layer--right{z-index:1;clip-path:inset(0 0 0 var(--ekds-cmp-split,50%))}\n.ekds-cmp__layer--left{z-index:2;clip-path:inset(0 calc(100% - var(--ekds-cmp-split,50%)) 0 0)}\n.ekds-cmp__range{position:absolute;inset:0;z-index:4;width:100%;height:100%;margin:0;padding:0;opacity:0;cursor:ew-resize;-webkit-appearance:none;appearance:none;background:transparent}\n.ekds-cmp__range::-webkit-slider-runnable-track{height:100%}\n.ekds-cmp__range::-webkit-slider-thumb{-webkit-appearance:none;width:28px;height:100%}\n.ekds-cmp__range::-moz-range-track{height:100%;background:transparent}\n.ekds-cmp__range::-moz-range-thumb{width:28px;height:100%;border:0;background:transparent}\n.ekds-cmp__divider{position:absolute;top:0;bottom:0;left:var(--ekds-cmp-split,50%);z-index:3;width:2px;transform:translateX(-1px);background:rgba(255,255,255,.94);box-shadow:0 0 0 1px rgba(15,23,42,.36);pointer-events:none}\n.ekds-cmp__knob{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);display:inline-flex;align-items:center;justify-content:center;width:20px;height:26px;border-radius:999px;border:1px solid rgba(15,23,42,.28);background:#fff;color:#0f172a;font-size:11px;font-weight:700;letter-spacing:-1px;line-height:1;box-shadow:0 1px 4px rgba(15,23,42,.28)}\n.ekds-cmp__range:focus-visible+.ekds-cmp__divider{background:var(--ekdp-accent,#1783ff);box-shadow:0 0 0 1px rgba(255,255,255,.9)}\n.ekds-cmp__range:focus-visible+.ekds-cmp__divider .ekds-cmp__knob{outline:2px solid var(--ekdp-accent,#1783ff);outline-offset:2px}\n.ekds-cmp__seg:focus-visible,.ekds-cmp__select:focus-visible,.ekds-cmp__reset:focus-visible{outline:2px solid var(--ekdp-accent,#1783ff);outline-offset:1px}\n.ekds-cmp-scene{position:absolute;inset:0;display:flex;overflow:hidden;font-family:var(--ekdp-font-ui,system-ui,-apple-system,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif)}\n.ekds-cmp-scene__img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none}\n.ekds-cmp-scene__glow{position:absolute;inset:0;pointer-events:none}\n.ekds-cmp-scene__side{position:relative;width:28px;flex-shrink:0;padding:8px 5px;border-right:1px solid rgba(128,128,128,.2);display:flex;flex-direction:column;gap:5px}\n.ekds-cmp-scene__rail-bar{height:4px;border-radius:99px;opacity:.55}\n.ekds-cmp-scene__rail-bar.is-accent{width:100%;opacity:1}\n.ekds-cmp-scene__rail-bar.is-short{width:62%}\n.ekds-cmp-scene__main{position:relative;flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:5px;padding:7px 8px}\n.ekds-cmp-scene__top{display:flex;align-items:center;gap:4px;padding-bottom:4px;border-bottom:1px solid rgba(128,128,128,.18)}\n.ekds-cmp-scene__dot{width:6px;height:6px;border-radius:999px;flex-shrink:0}\n.ekds-cmp-scene__app{font-size:10px;font-weight:600;white-space:nowrap}\n.ekds-cmp-scene__scheme{margin-left:auto;font-size:9.5px;white-space:nowrap}\n.ekds-cmp-scene__ubub{align-self:flex-end;max-width:86%;padding:4px 7px;border:1px solid transparent;font-size:10.5px;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.ekds-cmp-scene__amsg{display:flex;flex-direction:column;gap:4px;padding:5px 6px;border:1px solid transparent}\n.ekds-cmp-scene__text{margin:0;font-size:10.5px;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.ekds-cmp-scene__code{margin:0;padding:4px 6px;border:1px solid transparent;font-family:var(--ekdp-font-mono,ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace);font-size:9.5px;line-height:1.38;white-space:pre;overflow:hidden}\n.ekds-cmp-scene__composer{margin-top:auto;height:24px;border:1px solid transparent;display:flex;align-items:center;justify-content:space-between;gap:6px;padding:0 4px 0 8px}\n.ekds-cmp-scene__placeholder{font-size:10px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.ekds-cmp-scene__send{width:16px;height:16px;border-radius:999px;display:inline-flex;align-items:center;justify-content:center;font-size:10px;font-weight:700;line-height:1;flex-shrink:0}\n.ekds-cmp__note,.ekds-cmp__empty{margin:0;font-size:11px;line-height:1.4;color:var(--ekdp-text-secondary,#777)}\n.ekds-cmp__meta{display:flex;align-items:center;justify-content:space-between;gap:8px}\n.ekds-cmp__readout{font-size:11px;font-variant-numeric:tabular-nums;color:var(--ekdp-text-secondary,#777)}\n.ekds-cmp__reset{font-size:11px}\n.ekds-cmp__actions{display:flex;align-items:center;gap:6px}\n.ekds-cmp__apply{flex:1 1 auto;min-width:0;justify-content:center}\n.ekds-cmp__apply-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.ekds-cmp__exit{flex:0 0 auto}\n@media(prefers-reduced-motion:reduce){.ekds-card.is-revealed{animation:none}.ekds-cmp,.ekds-cmp *{transition:none!important;animation:none!important}}\n@media(max-width:420px){\n.ekds-header{padding:8px 10px;flex-wrap:wrap}\n.ekds-main{padding:8px 10px 14px}\n.ekds-toolbar__actions{flex-wrap:wrap}\n.ekds-feature-row{flex-direction:column}\n.ekds-feature-actions{flex-direction:row}\n.ekds-prev-btn,.ekds-snow-btn{flex:1 1 0;height:28px}\n.ekds-grid{grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:7px}\n}\n@media(max-width:340px){\n.ekds-grid{grid-template-columns:1fr}\n.ekds-import-preview{grid-template-columns:1fr}\n.ekds-cmp{padding:8px}\n.ekds-cmp__seg{padding:0 6px}\n}\n';
 
 // plugins/tweaks-src/src/ui/skin-thumb.js
 var PROCEDURAL_THUMB_BG = Object.freeze({
@@ -5046,7 +5838,9 @@ function resolvePreviewScheme(skin, hostScheme) {
   if (skin?.appearance === "dark") return "dark";
   return hostScheme === "dark" ? "dark" : "light";
 }
-function createSkinThumb(doc, skin, hostScheme) {
+function createSkinThumb(doc, skin, hostScheme, options = null) {
+  const getThumbnail = typeof options?.getThumbnail === "function" ? (blobId) => options.getThumbnail(blobId) : null;
+  const SCRIM_BG2 = "linear-gradient(180deg, rgba(0,0,0,.04), rgba(0,0,0,.18))";
   const sideBar = el(
     doc,
     "div",
@@ -5067,21 +5861,125 @@ function createSkinThumb(doc, skin, hostScheme) {
   const composerSend = el(doc, "span", { class: "ekds-thumb__send" });
   const composer = el(doc, "div", { class: "ekds-thumb__composer" }, composerSend);
   const stage = el(doc, "div", { class: "ekds-thumb__stage" }, headerBar, userBubble, aiCard, composer);
+  const thumbImg = el(doc, "img", {
+    class: "ekds-thumb__img",
+    alt: "",
+    "aria-hidden": "true",
+    decoding: "async",
+    loading: "lazy",
+    hidden: true
+  });
   const overlay = el(doc, "div", { class: "ekds-thumb__glow", "aria-hidden": "true" });
-  const root = el(doc, "div", { class: "ekds-thumb", "aria-hidden": "true" }, overlay, sideBar, stage);
+  const root = el(doc, "div", { class: "ekds-thumb", "aria-hidden": "true" }, thumbImg, overlay, sideBar, stage);
+  let disposed = false;
   let lastSig = "";
+  let lastFallbackBg = "none";
+  let reqSeq = 0;
+  let activeBlobId = "";
+  let pendingBlobId = "";
+  let loadedBlobId = "";
+  let loadedUrl = "";
+  let failedBlobId = "";
+  function clearThumbImg() {
+    thumbImg.hidden = true;
+    thumbImg.removeAttribute?.("src");
+  }
+  function onImgError() {
+    if (disposed || thumbImg.hidden) return;
+    const failedSrc = thumbImg.getAttribute?.("src") || "";
+    if (!failedSrc || loadedUrl && failedSrc !== loadedUrl) return;
+    failedBlobId = loadedBlobId || activeBlobId;
+    loadedBlobId = "";
+    loadedUrl = "";
+    clearThumbImg();
+    overlay.style.backgroundImage = lastFallbackBg;
+  }
+  thumbImg.addEventListener?.("error", onImgError);
+  function requestBlobThumb(blobId) {
+    if (!getThumbnail || !blobId) return;
+    if (pendingBlobId === blobId || loadedBlobId === blobId || failedBlobId === blobId) return;
+    const mySeq = ++reqSeq;
+    const myBlobId = blobId;
+    pendingBlobId = blobId;
+    const applyEmpty = () => {
+      if (disposed || mySeq !== reqSeq || myBlobId !== activeBlobId) return;
+      pendingBlobId = "";
+      loadedBlobId = "";
+      loadedUrl = "";
+      failedBlobId = myBlobId;
+      clearThumbImg();
+      overlay.style.backgroundImage = lastFallbackBg;
+    };
+    try {
+      Promise.resolve(getThumbnail(myBlobId)).then((url) => {
+        if (disposed || mySeq !== reqSeq || myBlobId !== activeBlobId) return;
+        const cleanUrl = typeof url === "string" ? url.trim() : "";
+        if (!cleanUrl) {
+          applyEmpty();
+          return;
+        }
+        pendingBlobId = "";
+        loadedBlobId = myBlobId;
+        loadedUrl = cleanUrl;
+        failedBlobId = "";
+        if (thumbImg.getAttribute?.("src") !== cleanUrl) {
+          thumbImg.src = cleanUrl;
+        }
+        thumbImg.hidden = false;
+        overlay.style.backgroundImage = SCRIM_BG2;
+      }, applyEmpty);
+    } catch {
+      applyEmpty();
+    }
+  }
   function update(nextSkin, nextHostScheme) {
-    if (!nextSkin) return;
+    if (disposed || !nextSkin) return;
     const scheme = resolvePreviewScheme(nextSkin, nextHostScheme);
     const p = nextSkin.palette?.[scheme] || nextSkin.palette?.light;
     if (!p) return;
-    const wpKey = nextSkin.wallpaper?.mode === "procedural" ? nextSkin.wallpaper.procedural : nextSkin.wallpaper?.mode;
-    const sig = `${nextSkin.id}|${scheme}|${p.bg}|${p.sidebarBg}|${p.accent}|${p.text}|${p.userBubbleBg}|${p.composerBg}|${p.codeBg}|${wpKey}|${nextSkin.geometry?.radiusScale}`;
+    const wpMode = nextSkin.wallpaper?.mode;
+    const wpKey = wpMode === "procedural" ? nextSkin.wallpaper.procedural : wpMode;
+    const blobId = wpMode === "blob" && typeof nextSkin.wallpaper?.blobId === "string" ? nextSkin.wallpaper.blobId.trim() : "";
+    const wpOpacity = wpMode === "blob" ? Math.max(0.25, Math.min(1, Number(nextSkin.wallpaper?.opacity ?? 92) / 100)) : 1;
+    const sig = `${nextSkin.id}|${scheme}|${p.bg}|${p.sidebarBg}|${p.accent}|${p.text}|${p.userBubbleBg}|${p.composerBg}|${p.codeBg}|${wpKey}|${blobId}|${wpOpacity}|${nextSkin.material?.readingPlate ? 1 : 0}|${nextSkin.geometry?.radiusScale}`;
     if (sig === lastSig) return;
     lastSig = sig;
     root.style.background = p.bg;
     root.style.borderColor = p.line;
-    overlay.style.backgroundImage = nextSkin.wallpaper?.mode === "procedural" ? PROCEDURAL_THUMB_BG[nextSkin.wallpaper.procedural] || "none" : nextSkin.wallpaper?.mode === "blob" ? `radial-gradient(circle at 75% 24%, ${p.accentSoft}, transparent 68%)` : "none";
+    if (wpMode === "blob" && blobId) {
+      const fallbackBg = `radial-gradient(circle at 75% 24%, ${p.accentSoft}, transparent 68%)`;
+      lastFallbackBg = fallbackBg;
+      thumbImg.style.opacity = String(wpOpacity);
+      if (blobId !== activeBlobId) {
+        reqSeq += 1;
+        activeBlobId = blobId;
+        pendingBlobId = "";
+        loadedBlobId = "";
+        loadedUrl = "";
+        failedBlobId = "";
+        clearThumbImg();
+      }
+      if (loadedBlobId === blobId && loadedUrl) {
+        if (thumbImg.getAttribute?.("src") !== loadedUrl) thumbImg.src = loadedUrl;
+        thumbImg.hidden = false;
+        overlay.style.backgroundImage = SCRIM_BG2;
+      } else {
+        overlay.style.backgroundImage = fallbackBg;
+        requestBlobThumb(blobId);
+      }
+    } else {
+      if (activeBlobId || pendingBlobId || loadedBlobId || !thumbImg.hidden) {
+        reqSeq += 1;
+        activeBlobId = "";
+        pendingBlobId = "";
+        loadedBlobId = "";
+        loadedUrl = "";
+        failedBlobId = "";
+        clearThumbImg();
+      }
+      lastFallbackBg = wpMode === "procedural" ? PROCEDURAL_THUMB_BG[nextSkin.wallpaper.procedural] || "none" : wpMode === "blob" ? `radial-gradient(circle at 75% 24%, ${p.accentSoft}, transparent 68%)` : "none";
+      overlay.style.backgroundImage = lastFallbackBg;
+    }
     sideBar.style.background = p.sidebarBg;
     sideBar.style.borderRightColor = p.line;
     sideAccentBar.style.background = p.accent;
@@ -5101,8 +5999,596 @@ function createSkinThumb(doc, skin, hostScheme) {
     composer.style.borderRadius = nextSkin.geometry?.radiusScale === "sharp" ? "3px" : "8px";
     composerSend.style.background = p.accent;
   }
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    reqSeq += 1;
+    activeBlobId = "";
+    pendingBlobId = "";
+    loadedBlobId = "";
+    loadedUrl = "";
+    failedBlobId = "";
+    thumbImg.removeEventListener?.("error", onImgError);
+    clearThumbImg();
+  }
   update(skin, hostScheme);
-  return { el: root, update };
+  return { el: root, update, dispose };
+}
+
+// plugins/tweaks-src/src/ui/skin-compare.js
+var SCHEME_MODES = Object.freeze([
+  { id: "host", label: "跟随" },
+  { id: "light", label: "浅色" },
+  { id: "dark", label: "深色" }
+]);
+var SCRIM_BG = "linear-gradient(180deg, rgba(0,0,0,.04), rgba(0,0,0,.18))";
+var SAMPLE_USER_TEXT = "把卡片圆角调柔和一点";
+var SAMPLE_REPLY_TEXT = "圆角已调到 8 像素。";
+var SAMPLE_CODE_TEXT = ":root { --line: 1px; }\nbutton { border-radius: 8px; }";
+var SAMPLE_PLACEHOLDER = "输入消息或粘贴主题…";
+var instanceSeq = 0;
+function formatSchemeTag(skin, effectiveScheme) {
+  const label = effectiveScheme === "dark" ? "深" : "浅";
+  if (skin?.appearance === "light") return "固定浅";
+  if (skin?.appearance === "dark") return "固定深";
+  return label;
+}
+function clampSplit(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 50;
+  return Math.max(0, Math.min(100, Math.round(num)));
+}
+function createSceneLayer(doc, { getThumbnail }) {
+  const img = el(doc, "img", {
+    class: "ekds-cmp-scene__img",
+    alt: "",
+    "aria-hidden": "true",
+    decoding: "async",
+    loading: "eager",
+    hidden: true
+  });
+  const glow = el(doc, "div", { class: "ekds-cmp-scene__glow", "aria-hidden": "true" });
+  const railAccent = el(doc, "span", { class: "ekds-cmp-scene__rail-bar is-accent" });
+  const railLine1 = el(doc, "span", { class: "ekds-cmp-scene__rail-bar" });
+  const railLine2 = el(doc, "span", { class: "ekds-cmp-scene__rail-bar is-short" });
+  const side = el(doc, "div", { class: "ekds-cmp-scene__side" }, railAccent, railLine1, railLine2);
+  const headDot = el(doc, "span", { class: "ekds-cmp-scene__dot" });
+  const headApp = el(doc, "span", { class: "ekds-cmp-scene__app", text: "外观预览" });
+  const headScheme = el(doc, "span", { class: "ekds-cmp-scene__scheme" });
+  const top = el(doc, "div", { class: "ekds-cmp-scene__top" }, headDot, headApp, headScheme);
+  const userBubble = el(doc, "div", { class: "ekds-cmp-scene__ubub", text: SAMPLE_USER_TEXT });
+  const replyText = el(doc, "p", { class: "ekds-cmp-scene__text", text: SAMPLE_REPLY_TEXT });
+  const codeBlock = el(
+    doc,
+    "pre",
+    { class: "ekds-cmp-scene__code" },
+    el(doc, "code", { text: SAMPLE_CODE_TEXT })
+  );
+  const aiMsg = el(doc, "div", { class: "ekds-cmp-scene__amsg" }, replyText, codeBlock);
+  const placeholder = el(doc, "span", { class: "ekds-cmp-scene__placeholder", text: SAMPLE_PLACEHOLDER });
+  const sendBtn = el(doc, "span", { class: "ekds-cmp-scene__send", text: "↑" });
+  const composer = el(doc, "div", { class: "ekds-cmp-scene__composer" }, placeholder, sendBtn);
+  const main = el(doc, "div", { class: "ekds-cmp-scene__main" }, top, userBubble, aiMsg, composer);
+  const root = el(doc, "div", { class: "ekds-cmp-scene", "aria-hidden": "true" }, img, glow, side, main);
+  let disposed = false;
+  let lastSig = "";
+  let lastFallbackBg = "none";
+  let reqSeq = 0;
+  let activeBlobId = "";
+  let pendingBlobId = "";
+  let loadedBlobId = "";
+  let loadedUrl = "";
+  let failedBlobId = "";
+  function clearImg() {
+    img.hidden = true;
+    img.removeAttribute?.("src");
+  }
+  function onImgError() {
+    if (disposed || img.hidden) return;
+    const failedSrc = img.getAttribute?.("src") || "";
+    if (!failedSrc || loadedUrl && failedSrc !== loadedUrl) return;
+    failedBlobId = loadedBlobId || activeBlobId;
+    loadedBlobId = "";
+    loadedUrl = "";
+    clearImg();
+    glow.style.backgroundImage = lastFallbackBg;
+  }
+  img.addEventListener?.("error", onImgError);
+  function requestBlobThumb(blobId) {
+    if (!getThumbnail || !blobId) return;
+    if (pendingBlobId === blobId || loadedBlobId === blobId || failedBlobId === blobId) return;
+    const mySeq = ++reqSeq;
+    const myBlobId = blobId;
+    pendingBlobId = blobId;
+    const applyFallback = () => {
+      if (disposed || mySeq !== reqSeq || myBlobId !== activeBlobId) return;
+      pendingBlobId = "";
+      loadedBlobId = "";
+      loadedUrl = "";
+      failedBlobId = myBlobId;
+      clearImg();
+      glow.style.backgroundImage = lastFallbackBg;
+    };
+    try {
+      Promise.resolve(getThumbnail(myBlobId)).then((url) => {
+        if (disposed || mySeq !== reqSeq || myBlobId !== activeBlobId) return;
+        const cleanUrl = typeof url === "string" ? url.trim() : "";
+        if (!cleanUrl) {
+          applyFallback();
+          return;
+        }
+        pendingBlobId = "";
+        loadedBlobId = myBlobId;
+        loadedUrl = cleanUrl;
+        failedBlobId = "";
+        if (img.getAttribute?.("src") !== cleanUrl) img.src = cleanUrl;
+        img.hidden = false;
+        glow.style.backgroundImage = SCRIM_BG;
+      }, applyFallback);
+    } catch {
+      applyFallback();
+    }
+  }
+  function update(skin, hostScheme) {
+    if (disposed || !skin) return;
+    const scheme = resolvePreviewScheme(skin, hostScheme);
+    const p = skin.palette?.[scheme] || skin.palette?.light || skin.palette?.dark;
+    if (!p) return;
+    const bg = p.bg || (scheme === "dark" ? "#111827" : "#ffffff");
+    const sidebarBg = p.sidebarBg || bg;
+    const surfaceRaised = p.surfaceRaised || bg;
+    const line = p.line || "rgba(128,128,128,.24)";
+    const text = p.text || (scheme === "dark" ? "#f3f4f6" : "#111827");
+    const textMuted = p.textMuted || text;
+    const accent = p.accent || "#1783ff";
+    const accentSoft = p.accentSoft || accent;
+    const userBubbleBg = p.userBubbleBg || surfaceRaised;
+    const composerBg = p.composerBg || surfaceRaised;
+    const codeBg = p.codeBg || sidebarBg;
+    const wpMode = skin.wallpaper?.mode || "none";
+    const wpProc = wpMode === "procedural" ? skin.wallpaper?.procedural || "" : "";
+    const blobId = wpMode === "blob" && typeof skin.wallpaper?.blobId === "string" ? skin.wallpaper.blobId.trim() : "";
+    const wpOpacity = wpMode === "blob" ? Math.max(0.25, Math.min(1, Number(skin.wallpaper?.opacity ?? 92) / 100)) : 1;
+    const readingPlate = Boolean(skin.material?.readingPlate);
+    const sharp = skin.geometry?.radiusScale === "sharp";
+    const sig = `${skin.id}|${scheme}|${accentSoft}|${bg}|${sidebarBg}|${surfaceRaised}|${line}|${text}|${textMuted}|${accent}|${userBubbleBg}|${composerBg}|${codeBg}|${wpMode}|${wpProc}|${blobId}|${wpOpacity}|${readingPlate ? 1 : 0}|${sharp ? 1 : 0}`;
+    if (sig === lastSig) return;
+    lastSig = sig;
+    root.style.background = bg;
+    root.style.color = text;
+    if (wpMode === "blob" && blobId) {
+      lastFallbackBg = `radial-gradient(circle at 75% 24%, ${accentSoft}, transparent 68%)`;
+      img.style.opacity = String(wpOpacity);
+      if (blobId !== activeBlobId) {
+        reqSeq += 1;
+        activeBlobId = blobId;
+        pendingBlobId = "";
+        loadedBlobId = "";
+        loadedUrl = "";
+        failedBlobId = "";
+        clearImg();
+      }
+      if (loadedBlobId === blobId && loadedUrl) {
+        if (img.getAttribute?.("src") !== loadedUrl) img.src = loadedUrl;
+        img.hidden = false;
+        glow.style.backgroundImage = SCRIM_BG;
+      } else {
+        glow.style.backgroundImage = lastFallbackBg;
+        requestBlobThumb(blobId);
+      }
+    } else {
+      if (activeBlobId || pendingBlobId || loadedBlobId || !img.hidden) {
+        reqSeq += 1;
+        activeBlobId = "";
+        pendingBlobId = "";
+        loadedBlobId = "";
+        loadedUrl = "";
+        failedBlobId = "";
+        clearImg();
+      }
+      lastFallbackBg = wpMode === "procedural" ? PROCEDURAL_THUMB_BG[wpProc] || "none" : wpMode === "blob" ? `radial-gradient(circle at 75% 24%, ${accentSoft}, transparent 68%)` : "none";
+      glow.style.backgroundImage = lastFallbackBg;
+    }
+    side.style.background = sidebarBg;
+    side.style.borderRightColor = line;
+    railAccent.style.background = accent;
+    railLine1.style.background = textMuted;
+    railLine2.style.background = line;
+    top.style.borderBottomColor = line;
+    headDot.style.background = accent;
+    headApp.style.color = text;
+    headScheme.textContent = scheme === "dark" ? "深色" : "浅色";
+    headScheme.style.color = textMuted;
+    userBubble.style.background = userBubbleBg;
+    userBubble.style.borderColor = line;
+    userBubble.style.color = text;
+    userBubble.style.borderRadius = sharp ? "3px" : "8px 8px 2px 8px";
+    aiMsg.style.background = readingPlate ? surfaceRaised : "transparent";
+    aiMsg.style.borderColor = readingPlate ? line : "transparent";
+    aiMsg.style.borderRadius = sharp ? "3px" : "7px";
+    replyText.style.color = text;
+    codeBlock.style.background = codeBg;
+    codeBlock.style.borderColor = line;
+    codeBlock.style.color = text;
+    codeBlock.style.borderRadius = sharp ? "2px" : "5px";
+    composer.style.background = composerBg;
+    composer.style.borderColor = line;
+    composer.style.borderRadius = sharp ? "3px" : "8px";
+    placeholder.style.color = textMuted;
+    sendBtn.style.background = accent;
+    sendBtn.style.color = pickAccessibleForeground(accent).color;
+  }
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    reqSeq += 1;
+    activeBlobId = "";
+    pendingBlobId = "";
+    loadedBlobId = "";
+    loadedUrl = "";
+    failedBlobId = "";
+    img.removeEventListener?.("error", onImgError);
+    clearImg();
+  }
+  return { el: root, update, dispose };
+}
+function createSkinCompare({
+  doc,
+  snap,
+  allSkins,
+  initialTargetId = "",
+  getThumbnail,
+  onApply,
+  onClose
+}) {
+  instanceSeq += 1;
+  const panelId = `ekds-cmp-panel-${instanceSeq}`;
+  const selectId = `ekds-cmp-select-${instanceSeq}`;
+  const cleanupFns = [];
+  let disposed = false;
+  let applying = false;
+  let split = 50;
+  let previewSchemeMode = "host";
+  let currentSnap = snap || {};
+  let currentSkins = Array.isArray(allSkins) ? allSkins : [];
+  let selectedTargetId = initialTargetId || "";
+  function on(target, eventName, handler) {
+    if (!target?.addEventListener) return;
+    target.addEventListener(eventName, handler);
+    cleanupFns.push(() => {
+      try {
+        target.removeEventListener(eventName, handler);
+      } catch {
+      }
+    });
+  }
+  function resolveActiveSkin() {
+    if (currentSnap.effectiveSkin) return currentSnap.effectiveSkin;
+    const activeId = currentSnap.activeSkinId;
+    if (activeId) {
+      const found = currentSkins.find((s) => s.id === activeId);
+      if (found) return found;
+    }
+    return currentSkins[0] || null;
+  }
+  function resolveCandidateSkin(activeSkin) {
+    const activeId = activeSkin?.id || "";
+    const recentIds = Array.isArray(currentSnap.preferences?.recentSkinIds) ? currentSnap.preferences.recentSkinIds : [];
+    const byId = new Map(currentSkins.map((s) => [s.id, s]));
+    if (selectedTargetId && selectedTargetId !== activeId && byId.has(selectedTargetId)) {
+      return byId.get(selectedTargetId);
+    }
+    for (const id of recentIds) {
+      if (id && id !== activeId && byId.has(id)) return byId.get(id);
+    }
+    for (const s of currentSkins) {
+      if (s.id !== activeId) return s;
+    }
+    return null;
+  }
+  function resolveEffectiveHostScheme() {
+    if (previewSchemeMode === "light" || previewSchemeMode === "dark") return previewSchemeMode;
+    return currentSnap.scheme === "dark" ? "dark" : "light";
+  }
+  const schemeButtons = /* @__PURE__ */ new Map();
+  const schemeGroup = el(doc, "div", {
+    class: "ekds-cmp__scheme-group",
+    role: "group",
+    "aria-label": "明暗预览"
+  });
+  for (const mode of SCHEME_MODES) {
+    const btn = el(doc, "button", {
+      type: "button",
+      class: "ekds-cmp__seg" + (mode.id === previewSchemeMode ? " is-active" : ""),
+      "aria-pressed": mode.id === previewSchemeMode ? "true" : "false",
+      "data-cmp-scheme": mode.id,
+      text: mode.label
+    });
+    on(btn, "click", () => {
+      if (previewSchemeMode === mode.id) return;
+      previewSchemeMode = mode.id;
+      syncSchemeButtons();
+      render();
+    });
+    schemeButtons.set(mode.id, btn);
+    schemeGroup.append(btn);
+  }
+  const head = el(
+    doc,
+    "div",
+    { class: "ekds-cmp__head" },
+    el(doc, "span", { class: "ekds-cmp__title", text: "同屏对比" }),
+    schemeGroup
+  );
+  const selectLabel = el(doc, "label", {
+    class: "ekds-cmp__picker-label",
+    for: selectId,
+    text: "对比"
+  });
+  const selectEl = el(doc, "select", {
+    class: "ekds-select ekds-cmp__select",
+    id: selectId,
+    "aria-label": "选择要对比的皮肤"
+  });
+  on(selectEl, "change", () => {
+    selectedTargetId = String(selectEl.value || "");
+    render();
+  });
+  const pickerRow = el(doc, "div", { class: "ekds-cmp__picker" }, selectLabel, selectEl);
+  const leftNameEl = el(doc, "span", { class: "ekds-cmp__label-name" });
+  const leftSchemeEl = el(doc, "span", { class: "ekds-cmp__label-scheme" });
+  const rightNameEl = el(doc, "span", { class: "ekds-cmp__label-name" });
+  const rightSchemeEl = el(doc, "span", { class: "ekds-cmp__label-scheme" });
+  const labelsRow = el(
+    doc,
+    "div",
+    { class: "ekds-cmp__labels" },
+    el(
+      doc,
+      "div",
+      { class: "ekds-cmp__label is-left" },
+      el(doc, "span", { class: "ekds-cmp__label-role", text: "当前" }),
+      leftNameEl,
+      leftSchemeEl
+    ),
+    el(
+      doc,
+      "div",
+      { class: "ekds-cmp__label is-right" },
+      el(doc, "span", { class: "ekds-cmp__label-role", text: "对比" }),
+      rightNameEl,
+      rightSchemeEl
+    )
+  );
+  const leftScene = createSceneLayer(doc, { getThumbnail });
+  const rightScene = createSceneLayer(doc, { getThumbnail });
+  const leftWrap = el(doc, "div", { class: "ekds-cmp__layer ekds-cmp__layer--left", "aria-hidden": "true" }, leftScene.el);
+  const rightWrap = el(doc, "div", { class: "ekds-cmp__layer ekds-cmp__layer--right", "aria-hidden": "true" }, rightScene.el);
+  const rangeInput = el(doc, "input", {
+    class: "ekds-cmp__range",
+    type: "range",
+    min: "0",
+    max: "100",
+    step: "1",
+    value: String(split),
+    "aria-label": "左右滑动或使用方向键调节外观对比分界"
+  });
+  const dividerKnob = el(doc, "span", { class: "ekds-cmp__knob", "aria-hidden": "true", text: "‹›" });
+  const divider = el(doc, "div", { class: "ekds-cmp__divider", "aria-hidden": "true" }, dividerKnob);
+  const stage = el(
+    doc,
+    "div",
+    { class: "ekds-cmp__stage" },
+    rightWrap,
+    leftWrap,
+    rangeInput,
+    divider
+  );
+  setCssVar(stage, "--ekds-cmp-split", `${split}%`);
+  const emptyNote = el(doc, "p", {
+    class: "ekds-cmp__empty",
+    role: "status",
+    "aria-live": "polite",
+    text: "当前只有一套皮肤，暂无可对比对象。",
+    hidden: true
+  });
+  const fixedNote = el(doc, "p", {
+    class: "ekds-cmp__note",
+    role: "status",
+    "aria-live": "polite",
+    hidden: true
+  });
+  const readoutEl = el(doc, "span", { class: "ekds-cmp__readout" });
+  const resetSplitBtn = el(doc, "button", {
+    type: "button",
+    class: "ekds-link-btn ekds-cmp__reset",
+    text: "居中",
+    title: "重置分界线到 50%"
+  });
+  on(resetSplitBtn, "click", () => setSplit(50));
+  const metaRow = el(doc, "div", { class: "ekds-cmp__meta" }, readoutEl, resetSplitBtn);
+  const applyBtnText = el(doc, "span", { class: "ekds-cmp__apply-text", text: "应用对比皮肤" });
+  const applyBtn = el(doc, "button", {
+    type: "button",
+    class: "ekds-btn ekds-btn-primary ekds-btn-sm ekds-cmp__apply"
+  }, applyBtnText);
+  const exitBtn = el(doc, "button", {
+    type: "button",
+    class: "ekds-btn ekds-btn-sm ekds-cmp__exit",
+    text: "退出"
+  });
+  const actionsRow = el(doc, "div", { class: "ekds-cmp__actions" }, applyBtn, exitBtn);
+  const root = el(doc, "section", {
+    class: "ekds-cmp",
+    id: panelId,
+    role: "region",
+    "aria-label": "皮肤同屏对比试衣",
+    "data-ekdp-skin-compare": "1"
+  }, head, pickerRow, labelsRow, stage, emptyNote, fixedNote, metaRow, actionsRow);
+  function syncSchemeButtons() {
+    for (const [id, btn] of schemeButtons) {
+      const onState = id === previewSchemeMode;
+      btn.classList.toggle("is-active", onState);
+      btn.setAttribute("aria-pressed", onState ? "true" : "false");
+    }
+  }
+  function updateSplitAria() {
+    const activeSkin = resolveActiveSkin();
+    const targetSkin = resolveCandidateSkin(activeSkin);
+    const rightPct = 100 - split;
+    const leftName = activeSkin?.name || "当前皮肤";
+    const rightName = targetSkin?.name || "对比皮肤";
+    rangeInput.setAttribute("aria-valuetext", `${leftName} ${split}%，${rightName} ${rightPct}%`);
+    readoutEl.textContent = `当前 ${split}% · 对比 ${rightPct}%`;
+    resetSplitBtn.disabled = split === 50;
+  }
+  function setSplit(nextVal) {
+    split = clampSplit(nextVal);
+    if (String(rangeInput.value) !== String(split)) rangeInput.value = String(split);
+    setCssVar(stage, "--ekds-cmp-split", `${split}%`);
+    updateSplitAria();
+  }
+  function onRangeInput() {
+    setSplit(rangeInput.value);
+  }
+  on(rangeInput, "input", onRangeInput);
+  on(rangeInput, "change", onRangeInput);
+  on(rangeInput, "dblclick", () => setSplit(50));
+  on(exitBtn, "click", () => {
+    if (typeof onClose === "function") onClose();
+  });
+  on(applyBtn, "click", () => {
+    if (applying || disposed) return;
+    const activeSkin = resolveActiveSkin();
+    const targetSkin = resolveCandidateSkin(activeSkin);
+    if (!targetSkin || targetSkin.id === activeSkin?.id || typeof onApply !== "function") return;
+    const prevActiveId = activeSkin?.id || "";
+    applying = true;
+    applyBtn.disabled = true;
+    void (async () => {
+      try {
+        const applied = await onApply(targetSkin);
+        if (!disposed && applied && prevActiveId && prevActiveId !== targetSkin.id) {
+          selectedTargetId = prevActiveId;
+        }
+      } finally {
+        applying = false;
+        if (!disposed) render();
+      }
+    })();
+  });
+  on(root, "keydown", (e) => {
+    if (e.key === "Escape" && !e.defaultPrevented) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (typeof onClose === "function") onClose();
+    }
+  });
+  function syncSelectOptions(activeSkin, targetSkin) {
+    const activeId = activeSkin?.id || "";
+    const optionSig = currentSkins.map((s) => `${s.id}:${s.id === activeId ? 1 : 0}:${s.name}`).join("|");
+    if (selectEl.getAttribute?.("data-sig") !== optionSig) {
+      while (selectEl.firstChild) selectEl.removeChild(selectEl.firstChild);
+      for (const skin of currentSkins) {
+        if (skin.id === activeId) continue;
+        const opt = el(doc, "option", {
+          value: skin.id,
+          text: skin.name || skin.id
+        });
+        selectEl.append(opt);
+      }
+      selectEl.setAttribute?.("data-sig", optionSig);
+    }
+    const desired = targetSkin?.id || "";
+    if (selectEl.value !== desired) selectEl.value = desired;
+    selectEl.disabled = !targetSkin;
+  }
+  function render() {
+    if (disposed) return;
+    const activeSkin = resolveActiveSkin();
+    const targetSkin = resolveCandidateSkin(activeSkin);
+    if (targetSkin) selectedTargetId = targetSkin.id;
+    else selectedTargetId = "";
+    const hasComparison = Boolean(activeSkin && targetSkin && targetSkin.id !== activeSkin.id);
+    syncSelectOptions(activeSkin, targetSkin);
+    pickerRow.hidden = !hasComparison;
+    labelsRow.hidden = !hasComparison;
+    stage.hidden = !hasComparison;
+    metaRow.hidden = !hasComparison;
+    emptyNote.hidden = hasComparison;
+    if (!hasComparison) {
+      fixedNote.hidden = true;
+      applyBtn.disabled = true;
+      applyBtnText.textContent = "应用对比皮肤";
+      applyBtn.removeAttribute("title");
+      return;
+    }
+    const hostScheme = resolveEffectiveHostScheme();
+    const leftScheme = resolvePreviewScheme(activeSkin, hostScheme);
+    const rightScheme = resolvePreviewScheme(targetSkin, hostScheme);
+    leftNameEl.textContent = activeSkin.name || activeSkin.id;
+    leftNameEl.title = activeSkin.name || activeSkin.id;
+    leftSchemeEl.textContent = formatSchemeTag(activeSkin, leftScheme);
+    rightNameEl.textContent = targetSkin.name || targetSkin.id;
+    rightNameEl.title = targetSkin.name || targetSkin.id;
+    rightSchemeEl.textContent = formatSchemeTag(targetSkin, rightScheme);
+    leftScene.update(activeSkin, hostScheme);
+    rightScene.update(targetSkin, hostScheme);
+    const fixedNotes = [];
+    if (previewSchemeMode !== "host") {
+      if (activeSkin.appearance === "light" || activeSkin.appearance === "dark") {
+        fixedNotes.push(`「${activeSkin.name}」固定${activeSkin.appearance === "dark" ? "深色" : "浅色"}`);
+      }
+      if (targetSkin.appearance === "light" || targetSkin.appearance === "dark") {
+        fixedNotes.push(`「${targetSkin.name}」固定${targetSkin.appearance === "dark" ? "深色" : "浅色"}`);
+      }
+    }
+    if (fixedNotes.length > 0) {
+      fixedNote.textContent = `${fixedNotes.join("，")}，应用后不随明暗切换。`;
+      fixedNote.hidden = false;
+    } else {
+      fixedNote.hidden = true;
+    }
+    applyBtn.disabled = applying;
+    applyBtnText.textContent = applying ? "应用中…" : `应用「${targetSkin.name}」`;
+    applyBtn.title = `应用皮肤：${targetSkin.name}`;
+    applyBtn.setAttribute("aria-label", `应用对比皮肤 ${targetSkin.name}`);
+    updateSplitAria();
+  }
+  function sync(nextSnap, nextSkins) {
+    if (disposed) return;
+    if (nextSnap) currentSnap = nextSnap;
+    if (Array.isArray(nextSkins)) currentSkins = nextSkins;
+    render();
+  }
+  function focusInitial() {
+    if (disposed) return;
+    if (!stage.hidden) rangeInput.focus?.();
+    else exitBtn.focus?.();
+  }
+  function getSelectedTargetId() {
+    return selectedTargetId;
+  }
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    while (cleanupFns.length > 0) {
+      const fn = cleanupFns.pop();
+      fn();
+    }
+    leftScene.dispose();
+    rightScene.dispose();
+    root.remove?.();
+  }
+  render();
+  return {
+    el: root,
+    id: panelId,
+    sync,
+    focusInitial,
+    getSelectedTargetId,
+    dispose
+  };
 }
 
 // plugins/tweaks-src/src/ui/views/gallery-view.js
@@ -5113,16 +6599,114 @@ var FILTER_OPTIONS = Object.freeze([
   { id: "custom", label: "我的皮肤" },
   { id: "favorites", label: "收藏" }
 ]);
-function createGalleryView({ doc, runtime, onNavigate, onShareSkin, onExportSkin, onPickPhoto }) {
+var PROCEDURAL_SEARCH_TERMS = Object.freeze({
+  "aurora-glass": "极光 玻璃 弥散 流体 aurora",
+  "sakura-dusk": "樱花 飘樱 暮光 樱色 绘境 sakura",
+  "cyber-grid": "网格 赛博 霓虹 终端 极客 cyber grid",
+  "warm-paper": "暖纸 书卷 纸张 纸感 paper",
+  "retro-blue": "蓝银 复古 经典 蓝 retro blue"
+});
+var AMBIENT_SEARCH_TERMS = Object.freeze({
+  sakura: "樱花 飘樱 落樱 粒子 sakura",
+  snow: "落雪 雪花 飘雪 粒子 snow",
+  stardust: "星尘 星星 闪烁 粒子 stardust",
+  scanlines: "扫描线 复古 荧光 极客 scanlines",
+  "aurora-glow": "极光 呼吸 辉光 光晕 aurora glow"
+});
+function buildSkinSearchIndex(skin) {
+  const parts = [
+    skin.name || "",
+    skin.subtitle || "",
+    skin.author || "",
+    ...Array.isArray(skin.tags) ? skin.tags : [],
+    skin.id === OFFICIAL_SKIN_ID ? "官方 原版 默认" : skin.tier === "showcase" ? "高定 氛围" : skin.tier === "custom" ? "自建 自定义 我的" : "轻量 护眼"
+  ];
+  const appearance = skin.appearance || "auto";
+  if (appearance === "light") {
+    parts.push("浅色 亮色 明色 固定 固定浅色 固定亮色 固定明色 固定明暗 light");
+  } else if (appearance === "dark") {
+    parts.push("深色 暗色 夜间 黑夜 暗黑 固定 固定深色 固定暗色 固定明暗 dark");
+  } else {
+    parts.push("自动 跟随系统 自适应 浅色 亮色 明色 深色 暗色 明暗 亮暗 双色 auto light dark");
+  }
+  const wpMode = skin.wallpaper?.mode || "none";
+  if (wpMode === "blob") {
+    parts.push("壁纸 自选壁纸 自定义壁纸 图片壁纸 图片 blob wallpaper");
+  } else if (wpMode === "procedural") {
+    const proc = skin.wallpaper?.procedural || "";
+    parts.push(`壁纸 程序壁纸 背景 wallpaper procedural ${proc} ${PROCEDURAL_SEARCH_TERMS[proc] || ""}`);
+  } else {
+    parts.push("纯色 无图");
+  }
+  const effect = skin.ambient?.effect || "none";
+  if (effect !== "none") {
+    parts.push(`动效 特效 氛围 ambient ${effect} ${AMBIENT_SEARCH_TERMS[effect] || ""}`);
+  }
+  if (skin.sound?.enabled) {
+    const preset = skin.sound?.preset || "";
+    parts.push(`音效 提示音 声音 sound audio ${preset} ${preset === "retro-qq" ? "复古 蓝银 qq 清脆" : ""}`);
+  }
+  return parts.join(" ").toLowerCase();
+}
+function getPreviousSkin(snap, allSkins) {
+  const activeId = snap.effectiveSkin?.id || OFFICIAL_SKIN_ID;
+  const recentIds = Array.isArray(snap.preferences?.recentSkinIds) ? snap.preferences.recentSkinIds : [];
+  const skinById = new Map(allSkins.map((s) => [s.id, s]));
+  for (const id of recentIds) {
+    if (id && id !== activeId && skinById.has(id)) return skinById.get(id);
+  }
+  return null;
+}
+function createGalleryView({ doc, runtime, onNavigate, onShareSkin, onExportSkin, onPickPhoto, onToast }) {
   let activeFilter = "all";
   let searchQuery = "";
+  let rawSearchQuery = "";
   let lastOrderKey = "";
+  let revealTimer = null;
+  let compareHandle = null;
+  let lastCompareTargetId = "";
   const cardMap = /* @__PURE__ */ new Map();
+  function notifyToast(message, isError = false) {
+    if (typeof onToast === "function") onToast(message, isError);
+  }
+  async function handleSelectSkin(skinId, skinName = "") {
+    try {
+      const res = await runtime.selectSkin(skinId);
+      if (res && res.ok === false) {
+        const label = skinName ? `「${skinName}」` : "该皮肤";
+        const detail = res.error ? `（${res.error}）` : "";
+        notifyToast(`已切换为${label}，但保存失败，仅临时生效${detail}`, true);
+        return false;
+      }
+      return true;
+    } catch (err) {
+      notifyToast(err?.message || "切换皮肤失败", true);
+      return false;
+    }
+  }
+  async function handleUpdatePreferences(patch, label) {
+    try {
+      const res = await runtime.updatePreferences(patch);
+      if (res && res.ok === false) {
+        const detail = res.error ? `（${res.error}）` : "";
+        notifyToast(`${label}保存失败，仅临时生效${detail}`, true);
+      }
+    } catch (err) {
+      notifyToast(err?.message || `${label}失败`, true);
+    }
+  }
+  function syncFilterTabs() {
+    for (const [id, b] of filterBtns) {
+      const on = id === activeFilter;
+      b.classList.toggle("is-active", on);
+      b.setAttribute("aria-selected", on ? "true" : "false");
+    }
+  }
   const onboardingDismissBtn = el(doc, "button", {
     type: "button",
     class: "ekds-link-btn",
     text: "知道了",
-    onClick: () => void runtime.updatePreferences({ dismissedOnboarding: true })
+    onClick: () => void handleUpdatePreferences({ dismissedOnboarding: true }, "引导状态")
   });
   const onboardingBanner = el(
     doc,
@@ -5150,11 +6734,7 @@ function createGalleryView({ doc, runtime, onNavigate, onShareSkin, onExportSkin
       onClick: () => {
         if (activeFilter === item.id) return;
         activeFilter = item.id;
-        for (const [id, b] of filterBtns) {
-          const on = id === activeFilter;
-          b.classList.toggle("is-active", on);
-          b.setAttribute("aria-selected", on ? "true" : "false");
-        }
+        syncFilterTabs();
         applyVisibilityFilter(runtime.getSnapshot());
       }
     });
@@ -5164,10 +6744,11 @@ function createGalleryView({ doc, runtime, onNavigate, onShareSkin, onExportSkin
   const searchInput = el(doc, "input", {
     type: "search",
     class: "ekds-search",
-    placeholder: "搜索皮肤名称或风格…",
-    "aria-label": "搜索皮肤",
+    placeholder: "搜索名称、标签、明暗、壁纸、动效或音效…",
+    "aria-label": "搜索皮肤（支持名称、标签、明暗、壁纸、动效、音效）",
     onInput: (e) => {
-      searchQuery = String(e.target?.value || "").trim().toLowerCase();
+      rawSearchQuery = String(e.target?.value || "").trim();
+      searchQuery = rawSearchQuery.toLowerCase();
       applyVisibilityFilter(runtime.getSnapshot());
     }
   });
@@ -5192,13 +6773,78 @@ function createGalleryView({ doc, runtime, onNavigate, onShareSkin, onExportSkin
     text: "排版",
     onClick: () => onNavigate("layout")
   });
+  const compareBtn = el(doc, "button", {
+    type: "button",
+    class: "ekds-btn ekds-compare-btn",
+    "data-ekdp-compare-toggle": "1",
+    "aria-expanded": "false",
+    "aria-pressed": "false",
+    text: "对比",
+    onClick: () => {
+      if (compareHandle) closeCompare({ restoreFocus: false });
+      else openCompare();
+    }
+  });
+  function syncCompareBtn() {
+    const open = Boolean(compareHandle);
+    compareBtn.classList.toggle("is-active", open);
+    compareBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    compareBtn.setAttribute("aria-pressed", open ? "true" : "false");
+    if (open && compareHandle.id) compareBtn.setAttribute("aria-controls", compareHandle.id);
+    else compareBtn.removeAttribute("aria-controls");
+  }
+  function closeCompare({ restoreFocus = true } = {}) {
+    if (!compareHandle) return;
+    lastCompareTargetId = compareHandle.getSelectedTargetId?.() || lastCompareTargetId;
+    compareHandle.dispose();
+    compareHandle = null;
+    syncCompareBtn();
+    if (restoreFocus) compareBtn.focus?.();
+  }
+  function openCompare() {
+    if (compareHandle) return;
+    const snap = runtime.getSnapshot();
+    const allSkins = runtime.getAllSkins();
+    compareHandle = createSkinCompare({
+      doc,
+      snap,
+      allSkins,
+      initialTargetId: lastCompareTargetId,
+      getThumbnail: (blobId) => runtime.getThumbnail?.(blobId),
+      onApply: async (targetSkin) => {
+        const applied = await handleSelectSkin(targetSkin.id, targetSkin.name);
+        if (applied) notifyToast(`已应用「${targetSkin.name}」`);
+        if (compareHandle) {
+          compareHandle.sync(runtime.getSnapshot(), runtime.getAllSkins());
+        }
+        return applied;
+      },
+      onClose: () => closeCompare({ restoreFocus: true })
+    });
+    root.insertBefore(compareHandle.el, grid);
+    syncCompareBtn();
+    compareHandle.focusInitial();
+  }
   const toolbar = el(
     doc,
     "div",
     { class: "ekds-toolbar" },
     searchInput,
-    el(doc, "div", { class: "ekds-toolbar__actions" }, createBtn, importBtn, layoutBtn)
+    el(doc, "div", { class: "ekds-toolbar__actions" }, createBtn, importBtn, layoutBtn, compareBtn)
   );
+  const prevBtn = el(doc, "button", {
+    type: "button",
+    class: "ekds-btn ekds-btn-sm ekds-prev-btn",
+    "data-ekdp-prev-skin": "1",
+    text: "↩ 上一套",
+    title: "暂无可切回的上一套皮肤",
+    disabled: true,
+    onClick: () => {
+      const prev = getPreviousSkin(runtime.getSnapshot(), runtime.getAllSkins());
+      if (!prev) return;
+      void handleSelectSkin(prev.id, prev.name);
+    }
+  });
   const snowBtn = el(doc, "button", {
     type: "button",
     class: "ekds-btn ekds-btn-sm ekds-snow-btn",
@@ -5207,7 +6853,7 @@ function createGalleryView({ doc, runtime, onNavigate, onShareSkin, onExportSkin
     title: "可独立开关的反重力风输入框落雪特效（适配任意皮肤与亮/暗模式）",
     onClick: () => {
       const cur = runtime.getSnapshot().preferences?.composerEffect === "snow";
-      void runtime.updatePreferences({ composerEffect: cur ? "none" : "snow" });
+      void handleUpdatePreferences({ composerEffect: cur ? "none" : "snow" }, "落雪特效");
     }
   });
   const photoStrip = el(
@@ -5221,29 +6867,41 @@ function createGalleryView({ doc, runtime, onNavigate, onShareSkin, onExportSkin
     el(doc, "span", { class: "ekds-photo-strip__title", text: "一图生成专属皮肤" }),
     el(doc, "span", { class: "ekds-photo-strip__hint", text: "选图或直接拖入任意图片，自动取色并开启护眼底板" })
   );
-  const quickFeatureRow = el(doc, "div", { class: "ekds-feature-row" }, photoStrip, snowBtn);
+  const featureActions = el(doc, "div", { class: "ekds-feature-actions" }, prevBtn, snowBtn);
+  const quickFeatureRow = el(doc, "div", { class: "ekds-feature-row" }, photoStrip, featureActions);
   const grid = el(doc, "div", { class: "ekds-grid" });
+  const emptyText = el(doc, "p", { text: "当前分类下还没有皮肤" });
+  const emptyClearSearchBtn = el(doc, "button", {
+    type: "button",
+    class: "ekds-btn",
+    text: "清空搜索",
+    hidden: true,
+    onClick: () => {
+      rawSearchQuery = "";
+      searchQuery = "";
+      searchInput.value = "";
+      applyVisibilityFilter(runtime.getSnapshot());
+    }
+  });
+  const emptyResetBtn = el(doc, "button", {
+    type: "button",
+    class: "ekds-btn",
+    text: "查看全部皮肤",
+    onClick: () => {
+      activeFilter = "all";
+      rawSearchQuery = "";
+      searchQuery = "";
+      searchInput.value = "";
+      syncFilterTabs();
+      applyVisibilityFilter(runtime.getSnapshot());
+    }
+  });
   const emptyState = el(
     doc,
     "div",
-    { class: "ekds-empty", hidden: true },
-    el(doc, "p", { text: "当前分类下还没有皮肤" }),
-    el(doc, "button", {
-      type: "button",
-      class: "ekds-btn",
-      text: "查看全部皮肤",
-      onClick: () => {
-        activeFilter = "all";
-        searchQuery = "";
-        searchInput.value = "";
-        for (const [id, b] of filterBtns) {
-          const on = id === "all";
-          b.classList.toggle("is-active", on);
-          b.setAttribute("aria-selected", on ? "true" : "false");
-        }
-        applyVisibilityFilter(runtime.getSnapshot());
-      }
-    })
+    { class: "ekds-empty", role: "status", "aria-live": "polite", hidden: true },
+    emptyText,
+    el(doc, "div", { class: "ekds-empty__actions" }, emptyClearSearchBtn, emptyResetBtn)
   );
   const root = el(
     doc,
@@ -5258,15 +6916,30 @@ function createGalleryView({ doc, runtime, onNavigate, onShareSkin, onExportSkin
   );
   function createCardHandle(skin, scheme) {
     let currentSkin = skin;
-    const thumb = createSkinThumb(doc, skin, scheme);
+    let confirmingDelete = false;
+    let deleting = false;
+    const thumb = createSkinThumb(doc, skin, scheme, {
+      getThumbnail: (blobId) => runtime.getThumbnail?.(blobId)
+    });
     const favBtn = el(doc, "button", {
       type: "button",
       class: "ekds-card__fav",
       title: "收藏皮肤",
+      "aria-pressed": "false",
       text: "☆",
       onClick: (e) => {
         e.stopPropagation();
-        void runtime.toggleFavorite(currentSkin.id);
+        void (async () => {
+          try {
+            const res = await runtime.toggleFavorite(currentSkin.id);
+            if (res && res.ok === false) {
+              const detail = res.error ? `（${res.error}）` : "";
+              notifyToast(`「${currentSkin.name}」收藏状态保存失败，仅临时生效${detail}`, true);
+            }
+          } catch (err) {
+            notifyToast(err?.message || "更新收藏失败", true);
+          }
+        })();
       }
     });
     const tierBadge = el(doc, "span", { class: "ekds-card__tier" });
@@ -5300,6 +6973,59 @@ function createGalleryView({ doc, runtime, onNavigate, onShareSkin, onExportSkin
         onExportSkin(currentSkin);
       }
     });
+    const confirmLabel = el(doc, "span", { class: "ekds-card__confirm-text", text: "确定删除？" });
+    const confirmDeleteBtn = el(doc, "button", {
+      type: "button",
+      class: "ekds-mini-btn is-danger is-confirm",
+      text: "确认删除",
+      onClick: (e) => {
+        e.stopPropagation();
+        if (currentSkin.builtin || deleting) return;
+        const targetId = currentSkin.id;
+        const targetName = currentSkin.name;
+        deleting = true;
+        syncDeleteConfirmUi();
+        void (async () => {
+          try {
+            await runtime.deleteCustomSkin(targetId);
+            confirmingDelete = false;
+            deleting = false;
+            syncDeleteConfirmUi();
+            notifyToast(`已删除「${targetName}」`);
+          } catch (err) {
+            deleting = false;
+            confirmingDelete = false;
+            syncDeleteConfirmUi();
+            notifyToast(err?.message || `删除「${targetName}」失败`, true);
+          }
+        })();
+      }
+    });
+    const cancelDeleteBtn = el(doc, "button", {
+      type: "button",
+      class: "ekds-mini-btn",
+      text: "取消",
+      onClick: (e) => {
+        e.stopPropagation();
+        if (deleting) return;
+        confirmingDelete = false;
+        syncDeleteConfirmUi();
+        deleteBtn.focus?.();
+      }
+    });
+    const confirmWrap = el(doc, "div", {
+      class: "ekds-card__confirm",
+      hidden: true,
+      onKeydown: (e) => {
+        if (e.key === "Escape" && confirmingDelete && !deleting) {
+          e.preventDefault();
+          e.stopPropagation();
+          confirmingDelete = false;
+          syncDeleteConfirmUi();
+          deleteBtn.focus?.();
+        }
+      }
+    }, confirmLabel, confirmDeleteBtn, cancelDeleteBtn);
     const deleteBtn = el(doc, "button", {
       type: "button",
       class: "ekds-mini-btn is-danger",
@@ -5307,10 +7033,22 @@ function createGalleryView({ doc, runtime, onNavigate, onShareSkin, onExportSkin
       hidden: true,
       onClick: (e) => {
         e.stopPropagation();
-        if (!currentSkin.builtin) void runtime.deleteCustomSkin(currentSkin.id);
+        if (currentSkin.builtin) return;
+        confirmingDelete = true;
+        syncDeleteConfirmUi();
+        cancelDeleteBtn.focus?.();
       }
     });
-    const quickActions = el(doc, "div", { class: "ekds-card__actions", hidden: true }, editBtn, shareBtn, exportBtn, deleteBtn);
+    const normalActionRow = el(doc, "div", { class: "ekds-card__action-row" }, editBtn, shareBtn, exportBtn, deleteBtn);
+    const quickActions = el(doc, "div", { class: "ekds-card__actions", hidden: true }, normalActionRow, confirmWrap);
+    function syncDeleteConfirmUi() {
+      normalActionRow.hidden = confirmingDelete;
+      confirmWrap.hidden = !confirmingDelete;
+      deleteBtn.setAttribute("aria-expanded", confirmingDelete ? "true" : "false");
+      confirmDeleteBtn.disabled = deleting;
+      cancelDeleteBtn.disabled = deleting;
+      confirmDeleteBtn.textContent = deleting ? "删除中…" : "确认删除";
+    }
     const card = el(
       doc,
       "article",
@@ -5318,11 +7056,15 @@ function createGalleryView({ doc, runtime, onNavigate, onShareSkin, onExportSkin
         class: "ekds-card",
         "data-skin-card": skin.id,
         tabIndex: 0,
-        onClick: () => void runtime.selectSkin(currentSkin.id),
+        onClick: (e) => {
+          if (e.target !== card && e.target?.closest?.("button, input, select, textarea, a")) return;
+          void handleSelectSkin(currentSkin.id, currentSkin.name);
+        },
         onKeydown: (e) => {
+          if (e.target !== card) return;
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
-            void runtime.selectSkin(currentSkin.id);
+            void handleSelectSkin(currentSkin.id, currentSkin.name);
           }
         }
       },
@@ -5330,9 +7072,12 @@ function createGalleryView({ doc, runtime, onNavigate, onShareSkin, onExportSkin
       el(doc, "div", { class: "ekds-card__body" }, titleEl, descEl, quickActions)
     );
     function update(nextSkin, { isActive, isFav, scheme: nextScheme }) {
+      const skinChanged = currentSkin?.id !== nextSkin.id;
       currentSkin = nextSkin;
       thumb.update(nextSkin, nextScheme);
       card.classList.toggle("is-active", isActive);
+      if (isActive) card.setAttribute("aria-current", "true");
+      else card.removeAttribute("aria-current");
       activePill.hidden = !isActive;
       const tierText = nextSkin.id === OFFICIAL_SKIN_ID ? "官方" : nextSkin.tier === "showcase" ? "高定" : nextSkin.tier === "custom" ? "自建" : "轻量";
       if (tierBadge.textContent !== tierText) tierBadge.textContent = tierText;
@@ -5341,27 +7086,94 @@ function createGalleryView({ doc, runtime, onNavigate, onShareSkin, onExportSkin
       if (descEl.textContent !== descText) descEl.textContent = descText;
       favBtn.textContent = isFav ? "★" : "☆";
       favBtn.classList.toggle("is-fav", isFav);
+      favBtn.setAttribute("aria-pressed", isFav ? "true" : "false");
+      favBtn.setAttribute("aria-label", isFav ? `取消收藏 ${nextSkin.name}` : `收藏 ${nextSkin.name}`);
+      favBtn.title = isFav ? "取消收藏" : "收藏皮肤";
       favBtn.hidden = nextSkin.id === OFFICIAL_SKIN_ID;
+      editBtn.setAttribute("aria-label", `微调 ${nextSkin.name} 外观`);
+      shareBtn.setAttribute("aria-label", `分享 ${nextSkin.name}`);
+      exportBtn.setAttribute("aria-label", `导出 ${nextSkin.name}`);
+      deleteBtn.setAttribute("aria-label", `删除 ${nextSkin.name}`);
+      confirmDeleteBtn.setAttribute("aria-label", `确认删除 ${nextSkin.name}`);
+      cancelDeleteBtn.setAttribute("aria-label", `取消删除 ${nextSkin.name}`);
       const showActions = isActive && nextSkin.id !== OFFICIAL_SKIN_ID;
+      if (!showActions || nextSkin.builtin || skinChanged) {
+        confirmingDelete = false;
+        deleting = false;
+      }
       quickActions.hidden = !showActions;
       deleteBtn.hidden = Boolean(nextSkin.builtin);
+      syncDeleteConfirmUi();
+    }
+    function dispose2() {
+      thumb.dispose?.();
     }
     return {
       el: card,
       getSkin: () => currentSkin,
-      update
+      update,
+      dispose: dispose2
     };
   }
-  function matchesFilter(skin, favSet) {
+  function matchesCategory(skin, favSet) {
     if (activeFilter === "showcase" && skin.tier !== "showcase") return false;
     if (activeFilter === "simple" && skin.tier !== "simple") return false;
     if (activeFilter === "custom" && skin.tier !== "custom") return false;
     if (activeFilter === "favorites" && !favSet.has(skin.id)) return false;
-    if (searchQuery) {
-      const hay = `${skin.name} ${skin.subtitle} ${(skin.tags || []).join(" ")}`.toLowerCase();
-      if (!hay.includes(searchQuery)) return false;
+    return true;
+  }
+  function matchesSearch(skin, query) {
+    if (!query) return true;
+    const tokens = query.split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) return true;
+    const hay = buildSkinSearchIndex(skin);
+    const wpMode = skin.wallpaper?.mode || "none";
+    const effect = skin.ambient?.effect || "none";
+    const appearance = skin.appearance || "auto";
+    for (const token of tokens) {
+      if (token === "无壁纸" || token === "纯色无壁纸") {
+        if (wpMode !== "none") return false;
+        continue;
+      }
+      if (token === "无动效" || token === "无特效" || token === "静态") {
+        if (effect !== "none") return false;
+        continue;
+      }
+      if (token === "无音效" || token === "静音") {
+        if (skin.sound?.enabled) return false;
+        continue;
+      }
+      if (token === "固定明暗") {
+        if (appearance !== "light" && appearance !== "dark") return false;
+        continue;
+      }
+      if (!hay.includes(token)) return false;
     }
     return true;
+  }
+  function matchesFilter(skin, favSet) {
+    return matchesCategory(skin, favSet) && matchesSearch(skin, searchQuery);
+  }
+  function updateEmptyState(visibleCount) {
+    emptyState.hidden = visibleCount > 0;
+    if (visibleCount > 0) return;
+    if (searchQuery) {
+      emptyText.textContent = activeFilter === "all" ? `没有找到与「${rawSearchQuery}」匹配的皮肤` : `当前分类下没有与「${rawSearchQuery}」匹配的皮肤`;
+      emptyClearSearchBtn.hidden = activeFilter === "all";
+      emptyResetBtn.textContent = activeFilter === "all" ? "清空搜索" : "查看全部皮肤";
+    } else if (activeFilter === "favorites") {
+      emptyText.textContent = "还没有收藏的皮肤，点卡片右上角 ☆ 即可收藏";
+      emptyClearSearchBtn.hidden = true;
+      emptyResetBtn.textContent = "查看全部皮肤";
+    } else if (activeFilter === "custom") {
+      emptyText.textContent = "还没有自建皮肤，点「+ 制作」或拖入图片即可创建";
+      emptyClearSearchBtn.hidden = true;
+      emptyResetBtn.textContent = "查看全部皮肤";
+    } else {
+      emptyText.textContent = "当前分类下还没有皮肤";
+      emptyClearSearchBtn.hidden = true;
+      emptyResetBtn.textContent = "查看全部皮肤";
+    }
   }
   function applyVisibilityFilter(snap) {
     const favSet = new Set(snap.preferences?.favoriteSkinIds || []);
@@ -5371,7 +7183,7 @@ function createGalleryView({ doc, runtime, onNavigate, onShareSkin, onExportSkin
       handle.el.hidden = !visible;
       if (visible) visibleCount += 1;
     }
-    emptyState.hidden = visibleCount > 0;
+    updateEmptyState(visibleCount);
   }
   function sync(snap) {
     onboardingBanner.hidden = Boolean(snap.preferences?.dismissedOnboarding);
@@ -5380,12 +7192,17 @@ function createGalleryView({ doc, runtime, onNavigate, onShareSkin, onExportSkin
     snowBtn.setAttribute("aria-pressed", snowOn ? "true" : "false");
     snowBtn.textContent = snowOn ? "❄ 落雪已开" : "❄ 输入框落雪";
     const allSkins = runtime.getAllSkins();
+    const prevSkin = getPreviousSkin(snap, allSkins);
+    prevBtn.disabled = !prevSkin;
+    prevBtn.title = prevSkin ? `切回上一套：${prevSkin.name}` : "暂无可切回的上一套皮肤";
+    prevBtn.setAttribute("aria-label", prevSkin ? `切回上一套：${prevSkin.name}` : "暂无可切回的上一套皮肤");
     const activeId = snap.effectiveSkin?.id || OFFICIAL_SKIN_ID;
     const favSet = new Set(snap.preferences?.favoriteSkinIds || []);
     const scheme = snap.scheme === "dark" ? "dark" : "light";
     const nextIdSet = new Set(allSkins.map((s) => s.id));
     for (const [id, handle] of cardMap.entries()) {
       if (!nextIdSet.has(id)) {
+        handle.dispose?.();
         handle.el.remove();
         cardMap.delete(id);
       }
@@ -5409,8 +7226,55 @@ function createGalleryView({ doc, runtime, onNavigate, onShareSkin, onExportSkin
     }
     lastOrderKey = orderKey;
     applyVisibilityFilter(snap);
+    if (compareHandle) compareHandle.sync(snap, allSkins);
   }
-  return { el: root, sync };
+  function revealActive() {
+    const snap = runtime.getSnapshot();
+    sync(snap);
+    const activeId = snap.effectiveSkin?.id || snap.activeSkinId || OFFICIAL_SKIN_ID;
+    const handle = cardMap.get(activeId);
+    if (!handle) return false;
+    const favSet = new Set(snap.preferences?.favoriteSkinIds || []);
+    const skin = handle.getSkin();
+    let changed = false;
+    if (!matchesCategory(skin, favSet)) {
+      activeFilter = "all";
+      syncFilterTabs();
+      changed = true;
+    }
+    if (!matchesSearch(skin, searchQuery)) {
+      rawSearchQuery = "";
+      searchQuery = "";
+      searchInput.value = "";
+      changed = true;
+    }
+    if (changed) applyVisibilityFilter(snap);
+    if (handle.el.hidden) return false;
+    try {
+      handle.el.scrollIntoView?.({ block: "nearest", behavior: "auto" });
+    } catch {
+      try {
+        handle.el.scrollIntoView?.();
+      } catch {
+      }
+    }
+    if (revealTimer) clearTimeout(revealTimer);
+    handle.el.classList.remove("is-revealed");
+    void handle.el.offsetWidth;
+    handle.el.classList.add("is-revealed");
+    revealTimer = setTimeout(() => {
+      revealTimer = null;
+      handle.el.classList.remove("is-revealed");
+    }, 1400);
+    return true;
+  }
+  function dispose() {
+    clearTimeout(revealTimer);
+    closeCompare({ restoreFocus: false });
+    for (const handle of cardMap.values()) handle.dispose();
+    cardMap.clear();
+  }
+  return { el: root, sync, revealActive, dispose };
 }
 
 // plugins/tweaks-src/src/ui/views/import-view.js
@@ -5490,12 +7354,12 @@ function createImportView({ doc, runtime, onBack, onToast, onShareSkin, onExport
     onClick: async () => {
       if (!parsedResult?.ok) return;
       try {
-        const saved = await runtime.saveCustomSkin(parsedResult.skin, { activate: true });
+        const saved = await runtime.saveCustomSkin(parsedResult.skin, { activate: true, imported: true });
         pasteArea.value = "";
         parsedResult = null;
         resetParseUi();
         onToast(`已导入并启用「${saved.name}」`);
-        onBack();
+        onBack({ imported: true });
       } catch (err) {
         onToast(err?.message || "导入失败", true);
       }
@@ -5557,17 +7421,31 @@ function createImportView({ doc, runtime, onBack, onToast, onShareSkin, onExport
       onShareSkin(skin);
     }
   });
+  const exportSummary = el(doc, "small", {
+    class: "ekds-muted",
+    text: "本次 ZIP 仅打包当前启用的素材；已关闭或未启用的素材不会导出。"
+  });
   const exportZipBtn = el(doc, "button", {
     type: "button",
     class: "ekds-btn ekds-btn-sm",
     text: "导出完整皮肤包 (.zip)",
-    onClick: () => {
+    onClick: async () => {
       const skin = runtime.getSnapshot().effectiveSkin;
       if (skin.id === OFFICIAL_SKIN_ID) {
         onToast("当前是官方原版，切换任意皮肤后即可导出");
         return;
       }
-      onExportSkin(skin);
+      const info = summarizeSkinExportAssets(skin);
+      exportSummary.textContent = info.summaryText;
+      if (info.missingLabels.length > 0) {
+        onToast(`无法导出：已开启的${info.missingLabels.join("、")}素材缺失，请重新上传或关闭后再试`, true);
+        return;
+      }
+      try {
+        await onExportSkin(skin);
+      } catch (err) {
+        onToast(err?.message || "导出失败", true);
+      }
     }
   });
   const exportCard = el(
@@ -5575,7 +7453,8 @@ function createImportView({ doc, runtime, onBack, onToast, onShareSkin, onExport
     "section",
     { class: "ekds-panel-card" },
     el(doc, "strong", { text: "分享与导出当前皮肤" }),
-    el(doc, "p", { class: "ekds-muted", text: "分享码适合聊天快速传配色；ZIP 整包会同时打包壁纸、立绘与提示音素材。" }),
+    el(doc, "p", { class: "ekds-muted", text: "分享码仅含配色与参数，不含本地标识、文件名和图片/声音；ZIP 仅打包实际启用的素材。" }),
+    exportSummary,
     el(doc, "div", { class: "ekds-inline-btns" }, copyShareBtn, exportZipBtn)
   );
   const quotaText = el(doc, "small", { class: "ekds-muted", text: "已用素材空间：0 B" });
@@ -5671,6 +7550,7 @@ function createImportView({ doc, runtime, onBack, onToast, onShareSkin, onExport
   function sync(snap) {
     const q = snap.blobQuota || { totalBytes: 0, quotaBytes: 32 * 1024 * 1024, count: 0 };
     quotaText.textContent = `素材占用：${formatBytes(q.totalBytes)} / ${formatBytes(q.quotaBytes)}（${q.count} 个文件）`;
+    exportSummary.textContent = summarizeSkinExportAssets(snap.effectiveSkin).summaryText;
     const regions = snap.anchorReport?.regions || [];
     const matchedCount = regions.filter((r) => r.matched).length;
     healthSummary.textContent = regions.length > 0 ? `当前页面适配：${matchedCount} / ${regions.length} 个主要区域已正常识别` : "当前使用官方原版，切至任意皮肤后自动启用界面适配";
@@ -5736,6 +7616,7 @@ function makeCheckRow(doc, input, label) {
 }
 
 // plugins/tweaks-src/src/ui/views/layout-view.js
+var READING_FONT_VALUES = /* @__PURE__ */ new Set(["skin", "default", "serif", "humanist", "mono"]);
 function createLayoutView({ doc, runtime, onBack }) {
   const head = el(
     doc,
@@ -5749,6 +7630,31 @@ function createLayoutView({ doc, runtime, onBack }) {
   const tidyCheck = el(doc, "input", { type: "checkbox", onChange: () => void runtime.updateTweaksConfig({ sidebarTidy: tidyCheck.checked }) });
   const densitySel = makeSelect(doc, [["default", "默认间距"], ["airy", "舒展（留白更多）"], ["compact", "紧凑（一屏看更多）"]], (v) => void runtime.updateTweaksConfig({ density: v }));
   const bodyScaleSel = makeSelect(doc, [["90", "较小 · 90%"], ["100", "默认 · 100%"], ["110", "舒适 · 110%"], ["120", "大字 · 120%"]], (v) => void runtime.updateTweaksConfig({ bodyFontScale: Number(v) }));
+  let readingFontSeq = 0;
+  const readingFontError = el(doc, "p", { class: "ekds-muted", hidden: true });
+  readingFontError.setAttribute("role", "alert");
+  const readingFontSel = makeSelect(doc, [
+    ["skin", "跟随当前皮肤"],
+    ["default", "系统默认"],
+    ["serif", "衬线体"],
+    ["humanist", "人文无衬线"],
+    ["mono", "等宽体"]
+  ], async (v) => {
+    const seq = ++readingFontSeq;
+    readingFontError.hidden = true;
+    readingFontError.textContent = "";
+    try {
+      const res = await runtime.updatePreferences({ readingFont: v });
+      if (seq !== readingFontSeq || !res || res.ok !== false) return;
+      readingFontError.textContent = res.error ? `正文阅读字体未保存：${res.error}` : "正文阅读字体未保存，仅当前会话生效。";
+      readingFontError.hidden = false;
+    } catch (err) {
+      if (seq !== readingFontSeq) return;
+      readingFontError.textContent = `正文阅读字体保存失败：${err?.message || err}`;
+      readingFontError.hidden = false;
+    }
+  });
+  readingFontSel.setAttribute("data-ekdp-layout-reading-font", "1");
   const codeScaleRange = makeRange(doc, { label: "代码块字号比例", min: 85, max: 120, step: 5, onInput: (v) => void runtime.updateTweaksConfig({ subtleCodeFontScale: v }) });
   const cornerSel = makeSelect(doc, [["default", "默认圆角"], ["soft", "柔和圆角 · 18px"], ["square", "利落直角 · 4px"]], (v) => void runtime.updateTweaksConfig({ cornerStyle: v }));
   const accentPresetSel = makeSelect(doc, [
@@ -5805,6 +7711,9 @@ function createLayoutView({ doc, runtime, onBack }) {
       widthRange.el,
       makeFieldRow(doc, "对话间距", densitySel),
       makeFieldRow(doc, "正文字号", bodyScaleSel),
+      makeFieldRow(doc, "正文阅读字体", readingFontSel),
+      el(doc, "p", { class: "ekds-muted", text: "仅作用于非官方皮肤正文，不影响 UI 与代码字体。" }),
+      readingFontError,
       codeScaleRange.el,
       makeFieldRow(doc, "输入框与代码块圆角", cornerSel),
       makeCheckRow(doc, tidyCheck, "精简左侧栏顶部（自动避让其他控件）")
@@ -5848,6 +7757,7 @@ function createLayoutView({ doc, runtime, onBack }) {
       if (doc.activeElement !== customHexText) customHexText.value = c.customAccentHex || "";
     }
     if (p) {
+      readingFontSel.value = READING_FONT_VALUES.has(p.readingFont) ? p.readingFont : "skin";
       composerFxSel.value = p.composerEffect || "none";
       accentModeSel.value = p.accentOverrideMode;
       quickModeSel.value = p.quickSwitcherMode;
@@ -5856,6 +7766,94 @@ function createLayoutView({ doc, runtime, onBack }) {
     }
   }
   return { el: root, sync };
+}
+
+// plugins/tweaks-src/src/ui/edit-history.js
+var DEFAULT_HISTORY_LIMIT = 50;
+var DEFAULT_MERGE_WINDOW_MS = 800;
+function defaultClone(value) {
+  if (typeof globalThis.structuredClone === "function") return globalThis.structuredClone(value);
+  return value === void 0 ? void 0 : JSON.parse(JSON.stringify(value));
+}
+function createEditHistory({
+  limit = DEFAULT_HISTORY_LIMIT,
+  mergeWindowMs = DEFAULT_MERGE_WINDOW_MS,
+  clone = defaultClone,
+  now = () => Date.now()
+} = {}) {
+  const maxSteps = Math.max(1, Math.floor(Number(limit) || DEFAULT_HISTORY_LIMIT));
+  const windowMs = Math.max(0, Number(mergeWindowMs) || 0);
+  let entries = [];
+  let index = -1;
+  let lastMergeKey = null;
+  let lastMergeTime = 0;
+  function seal() {
+    lastMergeKey = null;
+    lastMergeTime = 0;
+  }
+  function reset(initialState) {
+    entries = [clone(initialState)];
+    index = 0;
+    seal();
+  }
+  function clear() {
+    entries = [];
+    index = -1;
+    seal();
+  }
+  function push(nextState, { mergeKey = null } = {}) {
+    if (entries.length === 0) {
+      reset(nextState);
+      return;
+    }
+    const ts = now();
+    const key = typeof mergeKey === "string" && mergeKey ? mergeKey : null;
+    const canMerge = Boolean(
+      key && key === lastMergeKey && index > 0 && index === entries.length - 1 && ts - lastMergeTime <= windowMs
+    );
+    if (canMerge) {
+      entries[index] = clone(nextState);
+      lastMergeTime = ts;
+      return;
+    }
+    if (index < entries.length - 1) {
+      entries.length = index + 1;
+    }
+    entries.push(clone(nextState));
+    index = entries.length - 1;
+    while (entries.length > maxSteps + 1) {
+      entries.shift();
+      index -= 1;
+    }
+    lastMergeKey = key;
+    lastMergeTime = key ? ts : 0;
+  }
+  function undo() {
+    if (index <= 0) return null;
+    index -= 1;
+    seal();
+    return clone(entries[index]);
+  }
+  function redo() {
+    if (index < 0 || index >= entries.length - 1) return null;
+    index += 1;
+    seal();
+    return clone(entries[index]);
+  }
+  return {
+    reset,
+    clear,
+    push,
+    seal,
+    undo,
+    redo,
+    canUndo: () => index > 0,
+    canRedo: () => index >= 0 && index < entries.length - 1,
+    current: () => index >= 0 ? clone(entries[index]) : null,
+    // Avoid walking the whole stack on every slider event.
+    snapshots: () => entries.map((entry) => clone(entry)),
+    size: () => entries.length
+  };
 }
 
 // plugins/tweaks-src/src/ui/views/studio-view.js
@@ -5869,6 +7867,18 @@ var COLOR_FIELDS = Object.freeze([
   { key: "accent", label: "主题强调" },
   { key: "line", label: "分割线" }
 ]);
+var TEXT_FONT_OPTIONS = Object.freeze([
+  ["default", "系统默认"],
+  ["humanist", "现代无衬线"],
+  ["serif", "书卷衬线体"],
+  ["mono", "极客等宽体"]
+]);
+var CODE_FONT_OPTIONS = Object.freeze([
+  ["default", "系统默认"],
+  ["jetbrains", "JetBrains Mono"],
+  ["fira", "Fira Code"],
+  ["mono", "极客等宽体"]
+]);
 var CSS_SNIPPETS = Object.freeze([
   { label: "顶部栏", code: 'html[data-ekdp-skin-active="1"] [data-ekds-region="chat-header"] {\n  border-bottom: 1px solid var(--color-line);\n}' },
   { label: "左侧栏", code: 'html[data-ekdp-skin-active="1"] [data-ekds-region="sidebar"] {\n  border-right: 1px solid var(--color-line);\n}' },
@@ -5876,51 +7886,215 @@ var CSS_SNIPPETS = Object.freeze([
   { label: "输入框", code: 'html[data-ekdp-skin-active="1"] .composer-card {\n  box-shadow: 0 8px 24px -10px rgba(0, 0, 0, 0.2);\n}' },
   { label: "代码块", code: 'html[data-ekdp-skin-active="1"] :is(pre, .code-block) {\n  border: 1px solid var(--color-line);\n}' }
 ]);
+function fastCloneSkin(s) {
+  if (!s || typeof s !== "object") return s;
+  return {
+    ...s,
+    tags: Array.isArray(s.tags) ? [...s.tags] : [],
+    palette: {
+      light: { ...s.palette?.light || {} },
+      dark: { ...s.palette?.dark || {} }
+    },
+    typography: { ...s.typography || {} },
+    geometry: { ...s.geometry || {} },
+    material: { ...s.material || {} },
+    wallpaper: { ...s.wallpaper || {} },
+    sticker: { ...s.sticker || {} },
+    ambient: { ...s.ambient || {} },
+    sound: { ...s.sound || {} }
+  };
+}
+function skinFingerprint(skin) {
+  const str = JSON.stringify(fastCloneSkin(normalizeSkin(skin)));
+  let h1 = 2166136261;
+  let h2 = 2654435769;
+  for (let i = 0; i < str.length; i += 1) {
+    const c = str.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 16777619);
+    h2 = Math.imul(h2 ^ c, 2246822507);
+  }
+  return `${(h1 >>> 0).toString(36)}-${(h2 >>> 0).toString(36)}-${str.length}`;
+}
+function resolveEditSchemeForSkin(skin, snap) {
+  if (skin?.appearance === "light" || skin?.appearance === "dark") return skin.appearance;
+  const host = snap?.scheme || snap?.effectiveScheme;
+  return host === "dark" ? "dark" : "light";
+}
+function ensureUniqueSkinId(preferredBase, existingIds) {
+  preferredBase = sanitizeSkinId(preferredBase, "custom").slice(0, 32);
+  const stamp = Date.now().toString(36);
+  let candidate = sanitizeSkinId(`${preferredBase}-${stamp}`, `custom-${Date.now().toString(36)}`);
+  let n = 1;
+  while (existingIds.has(candidate) || candidate === OFFICIAL_SKIN_ID) {
+    candidate = sanitizeSkinId(`${preferredBase}-${stamp}-${n}`, `custom-${Date.now().toString(36)}-${n}`);
+    n += 1;
+  }
+  return candidate;
+}
+function makeFontSelect(doc, baseOptions, onChange) {
+  const select = makeSelect(doc, baseOptions, onChange);
+  let customOpt = null;
+  return {
+    el: select,
+    set(value, customName = "") {
+      const needCustom = value === "custom" || Boolean(customName);
+      if (needCustom) {
+        const label = customName ? `自定义（${customName}）` : "自定义字体";
+        if (!customOpt) {
+          customOpt = el(doc, "option", { value: "custom", text: label });
+          select.append(customOpt);
+        } else {
+          customOpt.textContent = label;
+        }
+      } else if (customOpt) {
+        if (typeof customOpt.remove === "function") customOpt.remove();
+        else customOpt.parentNode?.removeChild?.(customOpt);
+        customOpt = null;
+      }
+      select.value = value || "default";
+    }
+  };
+}
 function createStudioView({ doc, runtime, onBack, onToast }) {
   let draft = null;
   let editScheme = "light";
   let sourceWasBuiltin = false;
+  let baseSkinId = "";
+  let baseUpdatedAt = "";
+  let baseFingerprint = "";
+  let dirty = false;
+  let draftRevision = 0;
+  let saving = false;
+  let sessionToken = 0;
+  let uploadSeq = 0;
+  let draftSessionId = "";
+  let lastSavedSessionId = "";
+  const history = createEditHistory({ limit: 50, mergeWindowMs: 800, clone: fastCloneSkin });
+  function readDraftSafe() {
+    try {
+      return typeof runtime?.readDraft === "function" ? runtime.readDraft() : null;
+    } catch {
+      return null;
+    }
+  }
+  function writeDraftSafe(value) {
+    try {
+      if (typeof runtime?.writeDraft === "function") runtime.writeDraft(value);
+    } catch {
+    }
+  }
+  function toPreviewSkin(skin) {
+    if (!skin) return null;
+    return { ...skin, appearance: editScheme };
+  }
+  function pushPreviewStructural() {
+    if (!draft) return;
+    runtime.setPreviewSkin(toPreviewSkin(draft));
+  }
+  function persistDraft() {
+    if (!draft) return;
+    lastSavedSessionId = draftSessionId;
+    writeDraftSafe({
+      version: 1,
+      sessionId: draftSessionId,
+      skin: draft,
+      readHistory: history.snapshots,
+      editScheme,
+      sourceWasBuiltin,
+      baseSkinId,
+      baseUpdatedAt,
+      baseFingerprint,
+      updatedAt: Date.now()
+    });
+  }
+  function hasTargetSkinChanged() {
+    if (!draft || sourceWasBuiltin) return false;
+    const targetId = baseSkinId || draft.id;
+    if (!targetId) return false;
+    const customSkins = runtime.getSnapshot()?.customSkins || [];
+    const existing = customSkins.find((s) => s?.id === targetId);
+    if (!existing) return false;
+    if (!baseFingerprint) return true;
+    const existingUpdatedAt = typeof existing.updatedAt === "string" ? existing.updatedAt : "";
+    if (existingUpdatedAt !== baseUpdatedAt) return true;
+    return skinFingerprint(existing) !== baseFingerprint;
+  }
   const backBtn = el(doc, "button", {
     type: "button",
     class: "ekds-btn ekds-btn-ghost",
     text: "← 返回画廊",
-    onClick: () => discardAndExit()
+    onClick: () => exitToGallery()
   });
   const nameInput = el(doc, "input", {
     type: "text",
     class: "ekds-input ekds-studio-name",
+    "aria-label": "皮肤名称",
     placeholder: "给这套皮肤起个名字",
     onInput: () => {
       if (!draft) return;
       draft.name = nameInput.value;
-    }
+      recordDraftMutation("name");
+    },
+    onChange: () => history.seal(),
+    onBlur: () => history.seal()
   });
-  const previewPill = el(doc, "span", { class: "ekds-pill is-info", text: "实时预览" });
-  const head = el(doc, "div", { class: "ekds-subhead" }, backBtn, nameInput, previewPill);
+  const undoBtn = el(doc, "button", {
+    type: "button",
+    class: "ekds-btn ekds-btn-ghost ekds-btn-sm",
+    text: "撤销",
+    title: "撤销上一步修改",
+    disabled: true,
+    onClick: () => handleUndo()
+  });
+  const redoBtn = el(doc, "button", {
+    type: "button",
+    class: "ekds-btn ekds-btn-ghost ekds-btn-sm",
+    text: "重做",
+    title: "重做已撤销修改",
+    disabled: true,
+    onClick: () => handleRedo()
+  });
+  const head = el(
+    doc,
+    "div",
+    { class: "ekds-studio-head" },
+    el(doc, "div", { class: "ekds-subhead" }, backBtn, undoBtn, redoBtn),
+    nameInput
+  );
   const appearanceSel = makeSelect(doc, [
     ["auto", "跟随系统（浅色 + 深色）"],
     ["light", "始终浅色"],
     ["dark", "始终深色"]
-  ], (v) => updateDraftStructural((d) => {
-    d.appearance = v;
-  }));
+  ], (v) => {
+    if (!draft) return;
+    if (v === "light" || v === "dark") editScheme = v;
+    updateDraftStructural((d) => {
+      d.appearance = v;
+    });
+    syncControls();
+  });
+  function switchEditScheme(next) {
+    if (next !== "light" && next !== "dark") return;
+    if (editScheme === next) return;
+    editScheme = next;
+    history.seal();
+    syncControls();
+    if (draft) {
+      pushPreviewStructural();
+      if (dirty) persistDraft();
+    }
+  }
   const schemeLightBtn = el(doc, "button", {
     type: "button",
     class: "ekds-chip is-active",
     text: "浅色配色",
-    onClick: () => {
-      editScheme = "light";
-      syncControls();
-    }
+    onClick: () => switchEditScheme("light")
   });
   const schemeDarkBtn = el(doc, "button", {
     type: "button",
     class: "ekds-chip",
     text: "深色配色",
-    onClick: () => {
-      editScheme = "dark";
-      syncControls();
-    }
+    onClick: () => switchEditScheme("dark")
   });
   const moodRow = el(doc, "div", { class: "ekds-mood-row" });
   for (const mood of MOOD_PALETTE_PRESETS) {
@@ -5953,13 +8127,14 @@ function createStudioView({ doc, runtime, onBack, onToast }) {
       onInput: () => {
         if (!draft) return;
         const hex = picker.value;
-        hexOut.textContent = hex;
         updateDraftStructural((d) => {
           const cur = d.palette[editScheme];
           d.palette[editScheme] = derivePaletteFromSeeds({ ...cur, [field.key]: hex }, editScheme);
-        });
+        }, { mergeKey: `color:${editScheme}:${field.key}` });
+        syncColorInputs();
         syncReadability();
-      }
+      },
+      onChange: () => history.seal()
     });
     const hexOut = el(doc, "code", { class: "ekds-swatch-hex", text: "#000000" });
     colorInputs.set(field.key, { picker, hexOut });
@@ -5995,14 +8170,8 @@ function createStudioView({ doc, runtime, onBack, onToast }) {
       doc,
       "div",
       { class: "ekds-step__body" },
-      el(doc, "div", { class: "ekds-field-row" }, el(doc, "span", { text: "明暗策略" }), appearanceSel),
-      el(
-        doc,
-        "div",
-        { class: "ekds-field-row" },
-        el(doc, "span", { text: "一键情绪配色" }),
-        moodRow
-      ),
+      makeFieldRow(doc, "明暗策略", appearanceSel),
+      makeFieldRow(doc, "一键情绪配色", moodRow),
       el(doc, "div", { class: "ekds-scheme-switch" }, schemeLightBtn, schemeDarkBtn, readabilityBadge),
       colorGrid,
       autoHarmonizeBtn
@@ -6037,7 +8206,7 @@ function createStudioView({ doc, runtime, onBack, onToast }) {
       const file = wpFileInput.files?.[0];
       wpFileInput.value = "";
       if (!file || !draft) return;
-      await handleUploadWallpaper(file);
+      await replaceWallpaper(file);
     }
   });
   const wpUploadBtn = el(doc, "button", {
@@ -6046,23 +8215,23 @@ function createStudioView({ doc, runtime, onBack, onToast }) {
     text: "选择图片并自动取色",
     onClick: () => wpFileInput.click()
   });
-  const wpPresetRow = el(doc, "div", { class: "ekds-field-row" }, el(doc, "span", { text: "艺术背景" }), wpPresetSel);
-  const wpUploadRow = el(doc, "div", { class: "ekds-field-row" }, el(doc, "span", { text: "本地图片" }), wpUploadBtn, wpFileInput);
+  const wpPresetRow = makeFieldRow(doc, "艺术背景", wpPresetSel);
+  const wpUploadRow = makeFieldRow(doc, "本地图片", wpUploadBtn, wpFileInput);
   const dimSlider = makeRange(doc, { label: "壁纸护眼压暗", min: 0, max: 80, onInput: (v) => updateDraftHot((d) => {
     d.wallpaper.dimOpacity = v;
-  }) });
+  }, "hot:wallpaper.dimOpacity") });
   const wpOpacitySlider = makeRange(doc, { label: "壁纸可见度", min: 15, max: 100, onInput: (v) => updateDraftHot((d) => {
     d.wallpaper.opacity = v;
-  }) });
+  }, "hot:wallpaper.opacity") });
   const wpBlurSlider = makeRange(doc, { label: "背景柔焦", min: 0, max: 20, unit: "px", onInput: (v) => updateDraftHot((d) => {
     d.wallpaper.blurPx = v;
-  }) });
+  }, "hot:wallpaper.blurPx") });
   const sideOpacitySlider = makeRange(doc, { label: "侧栏不透明度", min: 45, max: 100, onInput: (v) => updateDraftHot((d) => {
     d.material.sidebarOpacity = v;
-  }) });
+  }, "hot:material.sidebarOpacity") });
   const compOpacitySlider = makeRange(doc, { label: "输入框不透明度", min: 55, max: 100, onInput: (v) => updateDraftHot((d) => {
     d.material.composerOpacity = v;
-  }) });
+  }, "hot:material.composerOpacity") });
   const readingPlateToggle = el(doc, "input", {
     type: "checkbox",
     onChange: () => updateDraftStructural((d) => {
@@ -6071,15 +8240,15 @@ function createStudioView({ doc, runtime, onBack, onToast }) {
   });
   const readingAlphaSlider = makeRange(doc, { label: "护眼底板浓度", min: 65, max: 98, onInput: (v) => updateDraftHot((d) => {
     d.material.readingPlateOpacity = v;
-  }) });
-  const uiFontSel = makeSelect(doc, [
-    ["default", "系统默认"],
-    ["humanist", "现代无衬线"],
-    ["serif", "书卷衬线体"],
-    ["mono", "极客等宽体"]
-  ], (v) => updateDraftStructural((d) => {
+  }, "hot:material.readingPlateOpacity") });
+  const uiFontSel = makeFontSelect(doc, TEXT_FONT_OPTIONS, (v) => updateDraftStructural((d) => {
     d.typography.uiFont = v;
+  }));
+  const transcriptFontSel = makeFontSelect(doc, TEXT_FONT_OPTIONS, (v) => updateDraftStructural((d) => {
     d.typography.transcriptFont = v;
+  }));
+  const codeFontSel = makeFontSelect(doc, CODE_FONT_OPTIONS, (v) => updateDraftStructural((d) => {
+    d.typography.codeFont = v;
   }));
   const radiusSel = makeSelect(doc, [
     ["default", "默认圆角"],
@@ -6118,13 +8287,17 @@ function createStudioView({ doc, runtime, onBack, onToast }) {
   const wpSlidersWrap = el(
     doc,
     "div",
-    { class: "ekds-stack" },
+    {
+      class: "ekds-stack",
+      onChange: () => history.seal(),
+      onPointerup: () => history.seal()
+    },
     dimSlider.el,
     wpOpacitySlider.el,
     wpBlurSlider.el,
     sideOpacitySlider.el,
     compOpacitySlider.el,
-    el(doc, "label", { class: "ekds-check-row" }, readingPlateToggle, el(doc, "span", { text: "开启对话阅读护眼底板（有壁纸时推荐）" })),
+    makeCheckRow(doc, readingPlateToggle, "开启对话阅读护眼底板（有壁纸时推荐）"),
     readingAlphaSlider.el
   );
   const step2 = el(
@@ -6136,14 +8309,16 @@ function createStudioView({ doc, runtime, onBack, onToast }) {
       doc,
       "div",
       { class: "ekds-step__body" },
-      el(doc, "div", { class: "ekds-field-row" }, el(doc, "span", { text: "背景模式" }), wpModeSel),
+      makeFieldRow(doc, "背景模式", wpModeSel),
       wpPresetRow,
       wpUploadRow,
       wpSlidersWrap,
-      el(doc, "div", { class: "ekds-field-row" }, el(doc, "span", { text: "阅读字体" }), uiFontSel),
-      el(doc, "div", { class: "ekds-field-row" }, el(doc, "span", { text: "圆角风格" }), radiusSel),
-      el(doc, "div", { class: "ekds-field-row" }, el(doc, "span", { text: "氛围动效" }), ambientSel),
-      el(doc, "div", { class: "ekds-field-row" }, el(doc, "span", { text: "操作提示音" }), soundSel),
+      makeFieldRow(doc, "界面字体", uiFontSel.el),
+      makeFieldRow(doc, "阅读字体", transcriptFontSel.el),
+      makeFieldRow(doc, "代码字体", codeFontSel.el),
+      makeFieldRow(doc, "圆角风格", radiusSel),
+      makeFieldRow(doc, "氛围动效", ambientSel),
+      makeFieldRow(doc, "操作提示音", soundSel),
       soundAuditionRow
     )
   );
@@ -6156,9 +8331,11 @@ function createStudioView({ doc, runtime, onBack, onToast }) {
       if (!draft) return;
       updateDraftStructural((d) => {
         d.customCss = cssArea.value;
-      });
+      }, { mergeKey: "customCss" });
       syncCssSafety();
-    }
+    },
+    onChange: () => history.seal(),
+    onBlur: () => history.seal()
   });
   const snippetRow = el(doc, "div", { class: "ekds-inline-btns" });
   for (const snip of CSS_SNIPPETS) {
@@ -6218,27 +8395,93 @@ function createStudioView({ doc, runtime, onBack, onToast }) {
   const root = el(
     doc,
     "div",
-    { class: "ekds-view ekds-studio-view", "data-ekdp-view": "studio", hidden: true },
+    {
+      class: "ekds-view ekds-studio-view",
+      "data-ekdp-view": "studio",
+      hidden: true,
+      onKeydown: (e) => {
+        if (!draft || !e.metaKey && !e.ctrlKey || e.altKey) return;
+        const target = e.target;
+        const tag = String(target?.tagName || "").toUpperCase();
+        if (tag === "TEXTAREA" || tag === "INPUT" && target?.type === "text") return;
+        const key = String(e.key || "").toLowerCase();
+        if (key === "z" && !e.shiftKey) {
+          if (!history.canUndo()) return;
+          e.preventDefault?.();
+          handleUndo();
+        } else if (key === "z" && e.shiftKey || key === "y" && !e.shiftKey) {
+          if (!history.canRedo()) return;
+          e.preventDefault?.();
+          handleRedo();
+        }
+      }
+    },
     head,
     body,
     stickyBar
   );
-  function updateDraftHot(mutator) {
+  function syncHistoryButtons() {
+    undoBtn.disabled = !history.canUndo();
+    redoBtn.disabled = !history.canRedo();
+  }
+  function recordDraftMutation(mergeKey = null) {
+    dirty = true;
+    draftRevision += 1;
+    history.push(draft, { mergeKey });
+    syncHistoryButtons();
+    persistDraft();
+  }
+  function updateDraftHot(mutator, mergeKey = null) {
     if (!draft) return;
     mutator(draft);
-    runtime.setPreviewHotVars(draft);
+    runtime.setPreviewHotVars(toPreviewSkin(draft));
+    recordDraftMutation(mergeKey);
   }
-  function updateDraftStructural(mutator) {
+  function updateDraftStructural(mutator, { mergeKey = null } = {}) {
     if (!draft) return;
     mutator(draft);
     draft = cloneSkin(normalizeSkin(draft));
-    runtime.setPreviewSkin(draft);
+    pushPreviewStructural();
+    recordDraftMutation(mergeKey);
+  }
+  function applyRestoredSkin(skin) {
+    if (!skin) return;
+    draft = cloneSkin(normalizeSkin(skin));
+    if (!sourceWasBuiltin && baseSkinId) draft.id = baseSkinId;
+    draftRevision += 1;
+    dirty = true;
+    syncControls();
+    pushPreviewStructural();
+    persistDraft();
+  }
+  function handleUndo() {
+    if (!draft) return;
+    applyRestoredSkin(history.undo());
+  }
+  function handleRedo() {
+    if (!draft) return;
+    applyRestoredSkin(history.redo());
+  }
+  function syncColorInputs() {
+    if (!draft) return;
+    const p = draft.palette[editScheme];
+    for (const [key, pair] of colorInputs) {
+      const hex = p[key] || "#808080";
+      if (pair.picker.value !== hex) pair.picker.value = hex;
+      if (pair.hexOut.textContent !== hex) pair.hexOut.textContent = hex;
+    }
   }
   function syncReadability() {
     if (!draft) return;
     const p = draft.palette[editScheme];
-    const ratio = contrastRatio(p.text, p.bg);
-    const ok = ratio >= 4.5;
+    const rawIssues = readabilityIssues(p);
+    const issues = Array.isArray(rawIssues) ? rawIssues.filter(Boolean) : [];
+    if (issues.length > 0) {
+      readabilityBadge.textContent = `已自动调整${issues.join("、")}的对比度`;
+      readabilityBadge.classList.toggle("is-warn", false);
+      return;
+    }
+    const ok = contrastRatio(p.text, p.bg) >= 4.5;
     readabilityBadge.textContent = ok ? "文字清晰度：清晰舒适" : "文字清晰度：偏弱，建议微调";
     readabilityBadge.classList.toggle("is-warn", !ok);
   }
@@ -6265,12 +8508,7 @@ function createStudioView({ doc, runtime, onBack, onToast }) {
     appearanceSel.value = draft.appearance || "auto";
     schemeLightBtn.classList.toggle("is-active", editScheme === "light");
     schemeDarkBtn.classList.toggle("is-active", editScheme === "dark");
-    const p = draft.palette[editScheme];
-    for (const [key, pair] of colorInputs) {
-      const hex = p[key] || "#808080";
-      pair.picker.value = hex;
-      pair.hexOut.textContent = hex;
-    }
+    syncColorInputs();
     syncReadability();
     wpModeSel.value = draft.wallpaper.mode;
     wpPresetSel.value = draft.wallpaper.procedural === "none" ? "aurora-glass" : draft.wallpaper.procedural;
@@ -6281,24 +8519,34 @@ function createStudioView({ doc, runtime, onBack, onToast }) {
     compOpacitySlider.set(draft.material.composerOpacity);
     readingPlateToggle.checked = Boolean(draft.material.readingPlate);
     readingAlphaSlider.set(draft.material.readingPlateOpacity);
-    uiFontSel.value = draft.typography.uiFont;
+    uiFontSel.set(draft.typography.uiFont, draft.typography.customUiFont);
+    transcriptFontSel.set(draft.typography.transcriptFont, draft.typography.customTranscriptFont);
+    codeFontSel.set(draft.typography.codeFont, draft.typography.customCodeFont);
     radiusSel.value = draft.geometry.radiusScale;
     ambientSel.value = draft.ambient.effect;
     soundSel.value = draft.sound.enabled ? draft.sound.preset : "none";
     cssArea.value = draft.customCss || "";
     syncWallpaperVisibility();
     syncCssSafety();
+    syncHistoryButtons();
   }
-  async function handleUploadWallpaper(file) {
+  async function replaceWallpaper(file) {
+    if (!file || !draft) return false;
+    const mySession = sessionToken;
+    const myUpload = ++uploadSeq;
+    const isStale = () => !draft || sessionToken !== mySession || uploadSeq !== myUpload;
     try {
       const extracted = await extractPaletteFromImageFile(file);
+      if (isStale()) return false;
       let blobId = "";
       let assetName = file.name;
       if (runtime.hasBlobApi()) {
         const up = await runtime.uploadAsset(file, "image", "skins/wallpapers");
+        if (isStale()) return false;
         blobId = up.meta.id;
         assetName = up.assetName;
       }
+      if (isStale()) return false;
       updateDraftStructural((d) => {
         d.palette.light = derivePaletteFromSeeds({ ...d.palette.light, accent: extracted.accentHex }, "light");
         d.palette.dark = derivePaletteFromSeeds({ ...d.palette.dark, accent: extracted.accentHex }, "dark");
@@ -6313,15 +8561,25 @@ function createStudioView({ doc, runtime, onBack, onToast }) {
       });
       syncControls();
       onToast(blobId ? "壁纸已载入并自动提取配色" : "已自动提取配色（当前环境不支持保存大图）");
+      return true;
     } catch (err) {
+      if (isStale()) return false;
       onToast(err?.message || "图片处理失败", true);
+      return false;
     }
   }
   function openForSkin(skin, { mode = "edit" } = {}) {
+    sessionToken += 1;
+    uploadSeq += 1;
+    saving = false;
+    dirty = false;
+    draftSessionId = `draft-${Date.now().toString(36)}-${sessionToken}`;
     const snap = runtime.getSnapshot();
-    editScheme = snap.scheme === "dark" ? "dark" : "light";
     if (mode === "create" || !skin || skin.id === OFFICIAL_SKIN_ID) {
       sourceWasBuiltin = true;
+      baseSkinId = "";
+      baseUpdatedAt = "";
+      baseFingerprint = "";
       draft = cloneSkin(normalizeSkin({
         id: `custom-${Date.now().toString(36)}`,
         name: "我的新皮肤",
@@ -6333,41 +8591,133 @@ function createStudioView({ doc, runtime, onBack, onToast }) {
       }));
     } else {
       sourceWasBuiltin = Boolean(skin.builtin);
-      draft = cloneSkin(skin);
+      const normalizedSource = normalizeSkin(skin);
+      draft = cloneSkin(normalizedSource);
       if (sourceWasBuiltin) {
+        baseSkinId = "";
+        baseUpdatedAt = "";
+        baseFingerprint = "";
         draft.id = sanitizeSkinId(`${skin.id}-custom-${Date.now().toString(36).slice(-4)}`);
         draft.name = `${skin.name} · 定制版`;
         draft.builtin = false;
         draft.tier = "custom";
+      } else {
+        baseSkinId = normalizedSource.id;
+        baseUpdatedAt = normalizedSource.updatedAt || "";
+        baseFingerprint = skinFingerprint(normalizedSource);
       }
     }
+    editScheme = resolveEditSchemeForSkin(draft, snap);
+    history.reset(draft);
     syncControls();
-    runtime.setPreviewSkin(draft);
+    pushPreviewStructural();
+  }
+  function resumeDraft() {
+    const saved = readDraftSafe();
+    if (!saved || typeof saved !== "object" || !saved.skin) return false;
+    sessionToken += 1;
+    uploadSeq += 1;
+    saving = false;
+    dirty = true;
+    const snap = runtime.getSnapshot();
+    draft = cloneSkin(normalizeSkin(saved.skin));
+    sourceWasBuiltin = Boolean(saved.sourceWasBuiltin);
+    baseSkinId = typeof saved.baseSkinId === "string" ? saved.baseSkinId : "";
+    baseUpdatedAt = typeof saved.baseUpdatedAt === "string" ? saved.baseUpdatedAt : "";
+    baseFingerprint = typeof saved.baseFingerprint === "string" ? saved.baseFingerprint : "";
+    editScheme = saved.editScheme === "light" || saved.editScheme === "dark" ? saved.editScheme : resolveEditSchemeForSkin(draft, snap);
+    const curHist = history.current();
+    const sameSession = Boolean(
+      saved.sessionId && saved.sessionId === lastSavedSessionId && curHist && skinFingerprint(curHist) === skinFingerprint(draft)
+    );
+    draftSessionId = saved.sessionId || `draft-${Date.now().toString(36)}-${sessionToken}`;
+    if (!sameSession) {
+      history.reset(draft);
+    }
+    syncControls();
+    pushPreviewStructural();
+    if (!sourceWasBuiltin && hasTargetSkinChanged()) {
+      onToast("原皮肤已变更，保存时将另存为新皮肤以避免覆盖");
+    }
+    return true;
   }
   async function commitSave({ asNew = false } = {}) {
-    if (!draft) return;
+    if (!draft || saving) return;
+    saving = true;
+    const mySession = sessionToken;
+    const savedRevision = draftRevision;
     try {
       const toSave = cloneSkin(draft);
       toSave.name = String(nameInput.value || "").trim() || "我的自定义皮肤";
-      if (asNew || sourceWasBuiltin || toSave.id === OFFICIAL_SKIN_ID) {
-        toSave.id = sanitizeSkinId(`${toSave.name}-${Date.now().toString(36).slice(-4)}`, `custom-${Date.now().toString(36)}`);
+      const targetChanged = !asNew && !sourceWasBuiltin && hasTargetSkinChanged();
+      const existingIds = new Set([
+        ...runtime.getSnapshot()?.customSkins || [],
+        ...typeof runtime.getAllSkins === "function" ? runtime.getAllSkins() : []
+      ].map((s) => s?.id).filter(Boolean));
+      if (asNew || sourceWasBuiltin || targetChanged || toSave.id === OFFICIAL_SKIN_ID) {
+        toSave.id = ensureUniqueSkinId(toSave.name, existingIds);
+        toSave.builtin = false;
+        toSave.tier = "custom";
       }
-      await runtime.saveCustomSkin(toSave, { activate: true });
+      const saved = await runtime.saveCustomSkin(toSave, {
+        activate: true,
+        createOnly: asNew || sourceWasBuiltin || targetChanged
+      });
+      if (sessionToken !== mySession) return;
+      if (draftRevision !== savedRevision) {
+        baseSkinId = saved.id;
+        baseUpdatedAt = saved.updatedAt;
+        baseFingerprint = skinFingerprint(saved);
+        sourceWasBuiltin = false;
+        draft.id = saved.id;
+        persistDraft();
+        pushPreviewStructural();
+        onToast("已保存先前版本，最新改动仍留在草稿中");
+        return;
+      }
+      sessionToken += 1;
+      uploadSeq += 1;
       draft = null;
-      onToast(`已保存并启用「${toSave.name}」`);
-      onBack();
+      dirty = false;
+      lastSavedSessionId = "";
+      history.clear();
+      writeDraftSafe(null);
+      onToast(targetChanged ? `已另存并启用「${toSave.name}」（原皮肤已变更，未覆盖）` : `已保存并启用「${toSave.name}」`);
+      onBack({ saved: true });
     } catch (err) {
       onToast(err?.message || "保存皮肤失败", true);
+    } finally {
+      if (sessionToken === mySession) saving = false;
     }
   }
-  function discardAndExit() {
+  function exitToGallery() {
+    sessionToken += 1;
+    uploadSeq += 1;
+    if (dirty && draft) persistDraft();
     draft = null;
+    runtime.setPreviewSkin(null);
+    onBack();
+  }
+  function discardAndExit() {
+    sessionToken += 1;
+    uploadSeq += 1;
+    dirty = false;
+    draft = null;
+    lastSavedSessionId = "";
+    history.clear();
+    writeDraftSafe(null);
     runtime.setPreviewSkin(null);
     onBack();
   }
   return {
     el: root,
     openForSkin,
+    resumeDraft,
+    replaceWallpaper,
+    suspend() {
+      sessionToken += 1;
+      uploadSeq += 1;
+    },
     sync() {
     }
   };
@@ -6383,6 +8733,9 @@ function createStudioPanelRenderer(runtime) {
     let currentView = "gallery";
     let toastTimer = null;
     let disposed = false;
+    let galleryScrollTop = 0;
+    let pendingStudioPayload = null;
+    let dragDepth = 0;
     const styleEl = el(doc, "style", { text: studio_default });
     const activeDot = el(doc, "span", { class: "ekds-header__dot" });
     const activeName = el(doc, "strong", { class: "ekds-header__name", text: "官方原版" });
@@ -6406,8 +8759,27 @@ function createStudioPanelRenderer(runtime) {
       "data-ekdp-skin-safe-reset": "1",
       text: "恢复官方",
       onClick: async () => {
-        await runtime.resetToOfficial();
-        showToast("已恢复官方原版外观");
+        try {
+          const res = await runtime.resetToOfficial();
+          if (disposed) return;
+          if (res && typeof res === "object" && res.ok === false) {
+            syncDraftBanner();
+            showToast(`已临时恢复官方外观，未能保存${res.error ? `（${res.error}）` : ""}`, true);
+            return;
+          }
+          clearPendingStudioPrompt();
+          if (currentView === "studio") {
+            switchView("gallery");
+          } else {
+            runtime.setPreviewSkin(null);
+            sync();
+          }
+          const hasDraft = Boolean(readDraftSafe());
+          showToast(hasDraft ? "已恢复官方原版外观；编辑草稿已保留" : "已恢复官方原版外观");
+        } catch (err) {
+          if (disposed) return;
+          showToast(err?.message || "恢复官方原版外观失败", true);
+        }
       }
     });
     const header = el(
@@ -6417,18 +8789,94 @@ function createStudioPanelRenderer(runtime) {
       el(doc, "div", { class: "ekds-header__info" }, activeDot, activeName, previewTag),
       el(doc, "div", { class: "ekds-header__actions" }, restoreSwitcherBtn, safeResetBtn)
     );
+    const draftConfirmText = el(doc, "div", { class: "ekds-onboarding__text" });
+    const draftConfirmResumeBtn = el(doc, "button", {
+      type: "button",
+      class: "ekds-btn ekds-btn-primary ekds-btn-sm",
+      text: "继续编辑草稿",
+      onClick: () => {
+        clearPendingStudioPrompt();
+        switchView("studio", { resume: true });
+      }
+    });
+    const draftConfirmOverwriteBtn = el(doc, "button", {
+      type: "button",
+      class: "ekds-btn ekds-btn-sm",
+      text: "覆盖并继续",
+      onClick: () => {
+        const pending = pendingStudioPayload || {};
+        clearPendingStudioPrompt();
+        runtime.writeDraft(null);
+        openStudioConfirmed(pending);
+      }
+    });
+    const draftConfirmCancelBtn = el(doc, "button", {
+      type: "button",
+      class: "ekds-btn ekds-btn-ghost ekds-btn-sm",
+      text: "取消",
+      onClick: () => clearPendingStudioPrompt()
+    });
+    const draftConfirmBar = el(
+      doc,
+      "div",
+      {
+        class: "ekds-onboarding",
+        "data-ekdp-draft-confirm": "1",
+        role: "alertdialog",
+        hidden: true
+      },
+      draftConfirmText,
+      el(doc, "div", { class: "ekds-inline-btns" }, draftConfirmResumeBtn, draftConfirmOverwriteBtn, draftConfirmCancelBtn)
+    );
+    const draftBannerMsg = el(doc, "div", { class: "ekds-onboarding__text", text: "有未保存的编辑草稿，可继续编辑或丢弃。" });
+    const resumeDraftBtn = el(doc, "button", {
+      type: "button",
+      class: "ekds-btn ekds-btn-primary ekds-btn-sm",
+      "data-ekdp-resume-draft": "1",
+      text: "继续编辑",
+      onClick: () => {
+        clearPendingStudioPrompt();
+        switchView("studio", { resume: true });
+      }
+    });
+    const discardDraftBtn = el(doc, "button", {
+      type: "button",
+      class: "ekds-btn ekds-btn-ghost ekds-btn-sm",
+      "data-ekdp-discard-draft": "1",
+      text: "丢弃草稿",
+      onClick: () => {
+        if (typeof runtime.writeDraft === "function") {
+          try {
+            runtime.writeDraft(null);
+          } catch (err) {
+            showToast(err?.message || "丢弃草稿失败", true);
+            return;
+          }
+        }
+        clearPendingStudioPrompt();
+        syncDraftBanner();
+        showToast("已丢弃未保存的草稿");
+      }
+    });
+    const draftBanner = el(
+      doc,
+      "div",
+      {
+        class: "ekds-onboarding",
+        "data-ekdp-draft-banner": "1",
+        hidden: true
+      },
+      draftBannerMsg,
+      el(doc, "div", { class: "ekds-inline-btns" }, resumeDraftBtn, discardDraftBtn)
+    );
     const toastEl = el(doc, "div", { class: "ekds-toast", role: "status", hidden: true });
+    const dropOverlayTitle = el(doc, "strong", { text: "松手立即导入或一图生皮" });
+    const dropOverlayDesc = el(doc, "small", { text: "支持图片（自动取色生成壁纸皮肤）、.kimi-skin.zip、VS Code / Base16 JSON" });
     const dropOverlay = el(
       doc,
       "div",
       { class: "ekds-drop-overlay", hidden: true },
-      el(
-        doc,
-        "div",
-        { class: "ekds-drop-overlay__box" },
-        el(doc, "strong", { text: "松手立即导入或一图生皮" }),
-        el(doc, "small", { text: "支持图片（自动取色生成壁纸皮肤）、.kimi-skin.zip、VS Code / Base16 JSON" })
-      )
+      el(doc, "div", { class: "ekds-drop-overlay__box" }, dropOverlayTitle, dropOverlayDesc)
     );
     const photoInput = el(doc, "input", {
       type: "file",
@@ -6440,6 +8888,45 @@ function createStudioPanelRenderer(runtime) {
         if (file) await handleOnePhotoFile(file);
       }
     });
+    function getDraftName(draft) {
+      if (!draft || typeof draft !== "object") return "";
+      return String(draft.name || draft.skin?.name || draft.draft?.name || "").trim();
+    }
+    function readDraftSafe() {
+      if (typeof runtime.readDraft !== "function") return null;
+      try {
+        const draft = runtime.readDraft();
+        return draft && typeof draft === "object" ? draft : null;
+      } catch {
+        return null;
+      }
+    }
+    function clearPendingStudioPrompt() {
+      pendingStudioPayload = null;
+      draftConfirmBar.hidden = true;
+    }
+    function promptOverwriteDraft(payload, draft) {
+      pendingStudioPayload = payload;
+      const name = getDraftName(draft);
+      const actionLabel = payload.mode === "create" ? "新建皮肤" : "编辑其他皮肤";
+      draftConfirmText.textContent = name ? `当前有未保存的编辑草稿「${name}」，${actionLabel}会覆盖该草稿。` : `当前有未保存的编辑草稿，${actionLabel}会覆盖该草稿。`;
+      draftConfirmBar.hidden = false;
+    }
+    function syncDraftBanner() {
+      if (disposed) return;
+      const draft = readDraftSafe();
+      const hasDraft = Boolean(draft);
+      draftBanner.hidden = !hasDraft;
+      if (!hasDraft) {
+        clearPendingStudioPrompt();
+        return;
+      }
+      const name = getDraftName(draft);
+      const nextText = name ? `有未保存的编辑草稿「${name}」，可继续编辑或丢弃。` : "有未保存的编辑草稿，可继续编辑或丢弃。";
+      if (draftBannerMsg.textContent !== nextText) {
+        draftBannerMsg.textContent = nextText;
+      }
+    }
     function showToast(message, isError = false) {
       if (disposed) return;
       if (toastTimer) clearTimeout(toastTimer);
@@ -6454,14 +8941,17 @@ function createStudioPanelRenderer(runtime) {
     async function handleShareSkin(skin) {
       const code = encodeSkinShareCode(skin);
       const ok = await copyTextToClipboard(code);
+      if (disposed) return;
       showToast(ok ? `已复制「${skin.name}」分享码，直接发给朋友粘贴导入即可` : "复制分享码失败", !ok);
     }
     async function handleExportSkin(skin) {
       try {
         const exported = await runtime.exportSkinZip(skin);
+        if (disposed) return;
         const ok = triggerFileDownload(exported.bytes, exported.filename, "application/zip");
         showToast(ok ? `已导出 ${exported.filename}（含 ${exported.fileCount} 个文件）` : "当前环境不支持下载文件", !ok);
       } catch (err) {
+        if (disposed) return;
         showToast(err?.message || "导出皮肤包失败", true);
       }
     }
@@ -6469,10 +8959,12 @@ function createStudioPanelRenderer(runtime) {
       try {
         showToast("正在从图片提取主色并生成皮肤…");
         const extracted = await extractPaletteFromImageFile(file);
+        if (disposed) return;
         let blobId = "";
         let assetName = file.name;
         if (runtime.hasBlobApi()) {
           const uploaded = await runtime.uploadAsset(file, "image", "skins/wallpapers");
+          if (disposed) return;
           blobId = uploaded.meta.id;
           assetName = uploaded.assetName;
         }
@@ -6486,37 +8978,59 @@ function createStudioPanelRenderer(runtime) {
           generated.wallpaper.mode = "none";
           generated.subtitle = `由图片自动提取配色生成（${extracted.scheme === "light" ? "浅色" : "深色"}基调）`;
         }
-        const saved = await runtime.saveCustomSkin(generated, { activate: true });
-        switchView("gallery");
+        const saved = await runtime.saveCustomSkin(generated, { activate: true, createOnly: true });
+        if (disposed) return;
+        switchView("gallery", { revealActive: true });
         showToast(`已生成并启用「${saved.name}」`);
       } catch (err) {
+        if (disposed) return;
         showToast(err?.message || "一图生皮失败", true);
       }
     }
     async function handleDroppedFile(file) {
-      if (!file) return;
+      if (!file || disposed) return;
       const name = String(file.name || "");
       const type = String(file.type || "").toLowerCase();
       if (type.startsWith("image/") || IMAGE_RE.test(name)) {
+        if (currentView === "studio") {
+          if (typeof studioView.replaceWallpaper !== "function") {
+            showToast("当前编辑器不支持拖入替换壁纸", true);
+            return;
+          }
+          try {
+            await studioView.replaceWallpaper(file);
+            if (!disposed) syncDraftBanner();
+          } catch (err) {
+            if (!disposed) showToast(err?.message || "替换壁纸失败", true);
+          }
+          return;
+        }
         await handleOnePhotoFile(file);
         return;
       }
+      const wasInStudio = currentView === "studio";
       if (/\.zip$/i.test(name) || type.includes("zip")) {
         try {
           const imported = await runtime.importSkinZip(file);
-          switchView("gallery");
-          showToast(`已导入皮肤包「${imported.skin.name}」（含 ${imported.importedMediaCount} 个素材）`);
+          if (disposed) return;
+          switchView("gallery", { revealActive: true });
+          const draftNote = wasInStudio && readDraftSafe() ? "；编辑草稿已保留，点「继续编辑」可找回" : "";
+          showToast(`已导入皮肤包「${imported.skin.name}」（含 ${imported.importedMediaCount} 个素材）${draftNote}`);
         } catch (err) {
+          if (disposed) return;
           showToast(err?.message || "导入 ZIP 皮肤包失败", true);
         }
         return;
       }
       try {
         const text = typeof file.text === "function" ? await file.text() : "";
+        if (disposed) return;
         switchView("import");
         importView.loadTextForImport(text);
-        showToast(`已读取「${name}」，确认预览后点「导入并应用」`);
+        const draftNote = wasInStudio && readDraftSafe() ? "；编辑草稿已保留，回画廊可继续编辑" : "";
+        showToast(`已读取「${name}」，确认预览后点「导入并应用」${draftNote}`);
       } catch (err) {
+        if (disposed) return;
         showToast(err?.message || "读取主题文件失败", true);
       }
     }
@@ -6526,18 +9040,19 @@ function createStudioPanelRenderer(runtime) {
       onNavigate: (view, payload) => switchView(view, payload),
       onShareSkin: (skin) => void handleShareSkin(skin),
       onExportSkin: (skin) => void handleExportSkin(skin),
-      onPickPhoto: () => photoInput.click()
+      onPickPhoto: () => photoInput.click(),
+      onToast: showToast
     });
     const studioView = createStudioView({
       doc,
       runtime,
-      onBack: () => switchView("gallery"),
+      onBack: (info) => switchView("gallery", { revealActive: Boolean(info?.saved) }),
       onToast: showToast
     });
     const importView = createImportView({
       doc,
       runtime,
-      onBack: () => switchView("gallery"),
+      onBack: (info) => switchView("gallery", { revealActive: Boolean(info?.imported) }),
       onToast: showToast,
       onShareSkin: (skin) => void handleShareSkin(skin),
       onExportSkin: (skin) => void handleExportSkin(skin),
@@ -6554,45 +9069,12 @@ function createStudioPanelRenderer(runtime) {
       import: importView,
       layout: layoutView
     };
-    function switchView(nextView, payload = {}) {
-      const target = views[nextView] ? nextView : "gallery";
-      if (currentView === "studio" && target !== "studio") {
-        runtime.setPreviewSkin(null);
-      }
-      currentView = target;
-      for (const [key, view] of Object.entries(views)) {
-        view.el.hidden = key !== target;
-      }
-      if (target === "studio") {
-        const snap = runtime.getSnapshot();
-        studioView.openForSkin(payload.skin || snap.effectiveSkin, { mode: payload.mode || "edit" });
-      } else if (target === "import") {
-        void runtime.refreshDiagnostics();
-      }
-      sync();
-    }
-    function sync() {
-      if (disposed) return;
-      const requested = runtime.consumeRequestedTab?.();
-      if (requested && views[requested] && requested !== currentView) {
-        switchView(requested);
-        return;
-      }
-      const snap = runtime.getSnapshot();
-      const eff = snap.effectiveSkin;
-      const scheme = snap.effectiveScheme || (snap.scheme === "dark" ? "dark" : "light");
-      if (root.dataset.ekdpScheme !== scheme) root.dataset.ekdpScheme = scheme;
-      const accent = eff?.palette?.[scheme]?.accent || "#1783ff";
-      activeDot.style.background = accent;
-      if (activeName.textContent !== (eff?.name || "官方原版")) {
-        activeName.textContent = eff?.name || "官方原版";
-      }
-      previewTag.hidden = !snap.isPreview;
-      restoreSwitcherBtn.hidden = snap.preferences?.quickSwitcherMode !== "hidden";
-      safeResetBtn.classList.toggle("is-dim", eff?.id === OFFICIAL_SKIN_ID && !snap.isPreview);
-      galleryView.sync(snap);
-      if (currentView === "import") importView.sync(snap);
-      if (currentView === "layout") layoutView.sync(snap);
+    if (typeof galleryView.el.prepend === "function") {
+      galleryView.el.prepend(draftBanner);
+    } else if (typeof galleryView.el.insertBefore === "function") {
+      galleryView.el.insertBefore(draftBanner, galleryView.el.firstChild || null);
+    } else {
+      galleryView.el.append(draftBanner);
     }
     const bodyWrap = el(
       doc,
@@ -6609,15 +9091,138 @@ function createStudioPanelRenderer(runtime) {
       { class: "ekds-root", "data-ekdp-skin-studio": "1", "data-ekdp-managed": "1" },
       styleEl,
       header,
+      draftConfirmBar,
       toastEl,
       bodyWrap,
       dropOverlay,
       photoInput
     );
-    let dragDepth = 0;
+    function resetViewScroll(viewEl) {
+      bodyWrap.scrollTop = 0;
+      if (viewEl) {
+        viewEl.scrollTop = 0;
+        const inner = viewEl.querySelector?.(".ekds-studio-body");
+        if (inner) inner.scrollTop = 0;
+      }
+    }
+    function enterView(target) {
+      const prevView = currentView;
+      if (prevView === "gallery" && target !== "gallery") {
+        galleryScrollTop = bodyWrap.scrollTop || 0;
+      }
+      if (prevView === "studio" && target !== "studio") {
+        studioView.suspend();
+        runtime.setPreviewSkin(null);
+      }
+      currentView = target;
+      for (const [key, view] of Object.entries(views)) {
+        view.el.hidden = key !== target;
+      }
+      return prevView;
+    }
+    function openStudioConfirmed(payload = {}) {
+      enterView("studio");
+      resetViewScroll(studioView.el);
+      const snap = runtime.getSnapshot();
+      studioView.openForSkin(payload.skin || snap.effectiveSkin, { mode: payload.mode || "edit" });
+      sync();
+    }
+    function switchView(nextView, payload = {}) {
+      if (disposed) return;
+      const target = views[nextView] ? nextView : "gallery";
+      if (target === "studio") {
+        if (payload.resume) {
+          if (typeof studioView.resumeDraft !== "function" || !readDraftSafe()) {
+            syncDraftBanner();
+            showToast("没有可恢复的编辑草稿");
+            return;
+          }
+          clearPendingStudioPrompt();
+          const prevGalleryScroll = galleryScrollTop;
+          const prevView2 = enterView("studio");
+          resetViewScroll(studioView.el);
+          const resumed = studioView.resumeDraft();
+          if (resumed === false) {
+            currentView = prevView2;
+            for (const [key, view] of Object.entries(views)) {
+              view.el.hidden = key !== prevView2;
+            }
+            if (prevView2 === "gallery") {
+              galleryScrollTop = prevGalleryScroll;
+              bodyWrap.scrollTop = galleryScrollTop;
+            }
+            syncDraftBanner();
+            showToast("没有可恢复的编辑草稿");
+            return;
+          }
+          sync();
+          return;
+        }
+        const existingDraft = readDraftSafe();
+        if (existingDraft && !payload.forceOverwrite) {
+          promptOverwriteDraft(payload, existingDraft);
+          return;
+        }
+        clearPendingStudioPrompt();
+        openStudioConfirmed(payload);
+        return;
+      }
+      clearPendingStudioPrompt();
+      const prevView = enterView(target);
+      if (target === "import") {
+        resetViewScroll(importView.el);
+        void runtime.refreshDiagnostics();
+      } else if (target === "layout") {
+        resetViewScroll(layoutView.el);
+      }
+      sync();
+      if (target === "gallery" && currentView === "gallery") {
+        if (payload.revealActive) {
+          galleryScrollTop = 0;
+          galleryView.revealActive?.();
+        } else if (prevView !== "gallery") {
+          bodyWrap.scrollTop = galleryScrollTop;
+        }
+      }
+    }
+    function sync() {
+      if (disposed) return;
+      const requested = runtime.consumeRequestedTab?.();
+      if (requested && views[requested] && requested !== currentView) {
+        if (requested === "studio" && readDraftSafe()) {
+          switchView("studio", { resume: true });
+        } else {
+          switchView(requested);
+        }
+        return;
+      }
+      const snap = runtime.getSnapshot();
+      const eff = snap.effectiveSkin;
+      const scheme = snap.effectiveScheme || (snap.scheme === "dark" ? "dark" : "light");
+      if (root.dataset.ekdpScheme !== scheme) root.dataset.ekdpScheme = scheme;
+      const accent = eff?.palette?.[scheme]?.accent || "#1783ff";
+      activeDot.style.background = accent;
+      if (activeName.textContent !== (eff?.name || "官方原版")) {
+        activeName.textContent = eff?.name || "官方原版";
+      }
+      previewTag.hidden = !snap.isPreview;
+      restoreSwitcherBtn.hidden = snap.preferences?.quickSwitcherMode !== "hidden";
+      safeResetBtn.classList.toggle("is-dim", eff?.id === OFFICIAL_SKIN_ID && !snap.isPreview);
+      galleryView.sync(snap);
+      syncDraftBanner();
+      if (currentView === "import") importView.sync(snap);
+      if (currentView === "layout") layoutView.sync(snap);
+    }
     const onDragEnter = (e) => {
       e.preventDefault?.();
       dragDepth += 1;
+      if (currentView === "studio") {
+        dropOverlayTitle.textContent = "松手替换当前壁纸或导入主题";
+        dropOverlayDesc.textContent = "图片将直接替换当前壁纸并保留编辑草稿；ZIP / JSON / Base16 将切换导入并保留草稿";
+      } else {
+        dropOverlayTitle.textContent = "松手立即导入或一图生皮";
+        dropOverlayDesc.textContent = "支持图片（自动取色生成壁纸皮肤）、.kimi-skin.zip、VS Code / Base16 JSON";
+      }
       dropOverlay.hidden = false;
     };
     const onDragOver = (e) => {
@@ -6644,10 +9249,16 @@ function createStudioPanelRenderer(runtime) {
     sync();
     return () => {
       disposed = true;
+      studioView.suspend();
+      galleryView.dispose();
       if (toastTimer) {
         clearTimeout(toastTimer);
         toastTimer = null;
       }
+      clearPendingStudioPrompt();
+      galleryScrollTop = 0;
+      dragDepth = 0;
+      dropOverlay.hidden = true;
       unsubscribe();
       root.removeEventListener("dragenter", onDragEnter);
       root.removeEventListener("dragover", onDragOver);
@@ -6673,6 +9284,31 @@ var PENDING_BLOB_CLEANUP_KEY = /* @__PURE__ */ Symbol.for("ekdp.tweaks-pending-b
 var REMOUNT_HANDOFF_FALLBACK_MS = 6e3;
 var REMOUNT_BLOB_FALLBACK_MS = 6e4;
 var STORAGE_RETRY_DELAYS_MS = Object.freeze([1e3, 2e3, 4e3, 8e3]);
+var MAX_RECENT_SKINS = 3;
+var BUILTIN_SKIN_ID_SET = new Set(BUILTIN_SKINS.map((s) => s.id));
+function cloneDraft(draft) {
+  return draft?.skin ? { ...draft, skin: cloneSkin(draft.skin) } : null;
+}
+function buildNextRecentSkinIds(currentRecent, prevActiveId, nextActiveId, validCustomIds) {
+  const allowedCustom = validCustomIds ? new Set(validCustomIds) : null;
+  const isAvailable = (id) => {
+    if (!id || id === nextActiveId) return false;
+    if (BUILTIN_SKIN_ID_SET.has(id)) return true;
+    return allowedCustom ? allowedCustom.has(id) : true;
+  };
+  const next = [];
+  const push = (id) => {
+    if (!isAvailable(id) || next.includes(id)) return;
+    next.push(id);
+  };
+  if (prevActiveId && prevActiveId !== nextActiveId) {
+    push(prevActiveId);
+  }
+  for (const id of Array.isArray(currentRecent) ? currentRecent : []) {
+    push(id);
+  }
+  return next.slice(0, MAX_RECENT_SKINS);
+}
 function revokeBlobUrlSafe(url) {
   if (!url || typeof url !== "string" || !url.startsWith("blob:")) return;
   try {
@@ -6774,8 +9410,13 @@ async function activateTweaks(ctx) {
   let customSkins = [];
   let persistedCustomSkinIds = [];
   let persistedSkinStateSnapshot = null;
-  let preferences = { ...DEFAULT_PREFERENCES, favoriteSkinIds: [] };
+  let preferences = normalizePreferences(DEFAULT_PREFERENCES);
   let previewSkin = null;
+  let editorDraft = null;
+  let skinWriteChain = Promise.resolve();
+  let pendingSkinWrites = 0;
+  let writeSeq = 0;
+  let selectionSeq = 0;
   let assetUrls = /* @__PURE__ */ new Map();
   let lastResolvedBlobKey = "";
   let anchorReport = { route: "chat", regions: [] };
@@ -6803,6 +9444,7 @@ async function activateTweaks(ctx) {
   const backdropManager = createBackdropManager(getDoc, { ownerId: instanceId });
   const composerFxManager = createComposerEffectManager(getDoc, { ownerId: instanceId });
   const blobAssets = createBlobAssetManager(ctx);
+  const thumbnails = createThumbnails(ctx);
   const soundEngine = createSoundEngine();
   const disposables = [];
   function cancelPendingHandoffCleanup() {
@@ -7127,7 +9769,7 @@ async function activateTweaks(ctx) {
       readConfigFromStorage(ctx, { fallbackCustomAccentHex: lastValidCustomHex }),
       readSkinStateFromStorage(ctx)
     ]);
-    if (disposed || seq !== loadSeq) return;
+    if (disposed || seq !== loadSeq || pendingSkinWrites > 0) return;
     const failedConfigKeys = new Set(cfgResult.failedKeys || []);
     let nextCfg = cfgResult.config;
     if (cfgResult.hadError && hasLoadedConfig) {
@@ -7191,6 +9833,7 @@ async function activateTweaks(ctx) {
     preferences = skinState.preferences;
     persistedCustomSkinIds = persistedIds;
     customSkins = mergedCustomSkins;
+    syncThumbnailRetention();
     hasLoadedSkinState = true;
     explicitUserOverride = false;
     preservedHandoffDom = false;
@@ -7306,13 +9949,100 @@ async function activateTweaks(ctx) {
       customSkinIds: [...Array.isArray(next.customSkinIds) ? next.customSkinIds : readRes.base.customSkinIds]
     };
     try {
-      await writeSkinStateMeta(ctx, normalizedNext);
+      if (!await writeSkinStateMeta(ctx, normalizedNext)) throw new Error("当前运行环境缺少存储写入能力");
       persistedSkinStateSnapshot = normalizedNext;
       persistedCustomSkinIds = [...normalizedNext.customSkinIds];
       return { ok: true, state: normalizedNext };
     } catch (error) {
       return { ok: false, error };
     }
+  }
+  function syncThumbnailRetention() {
+    if (disposed) return;
+    const ids = /* @__PURE__ */ new Set();
+    for (const skin of customSkins) {
+      for (const id of collectSkinBlobIds(skin)) ids.add(id);
+    }
+    if (previewSkin) {
+      for (const id of collectSkinBlobIds(previewSkin)) ids.add(id);
+    }
+    if (editorDraft?.skin) {
+      for (const id of collectSkinBlobIds(editorDraft.skin)) ids.add(id);
+    }
+    thumbnails.retain([...ids]);
+  }
+  function enqueueSkinWrite(task) {
+    const myWriteSeq = ++writeSeq;
+    loadSeq += 1;
+    pendingSkinWrites += 1;
+    const run = () => Promise.resolve().then(() => task(myWriteSeq)).finally(() => {
+      pendingSkinWrites = Math.max(0, pendingSkinWrites - 1);
+    });
+    const next = skinWriteChain.then(run, run);
+    skinWriteChain = next.catch(() => {
+    });
+    return next;
+  }
+  async function switchToSkin(skinId) {
+    cancelHotVarRaf();
+    clearStorageRetry();
+    storageRetryAttempt = 0;
+    loadSeq += 1;
+    explicitUserOverride = true;
+    preservedHandoffDom = false;
+    const mySelectionSeq = ++selectionSeq;
+    const target = findSkinById(skinId, customSkins);
+    const prevActiveId = activeSkinId;
+    activeSkinId = target.id;
+    previewSkin = null;
+    preferences = normalizePreferences({
+      ...preferences,
+      recentSkinIds: buildNextRecentSkinIds(
+        preferences.recentSkinIds,
+        prevActiveId,
+        target.id,
+        customSkins.map((s) => s.id)
+      )
+    });
+    syncThumbnailRetention();
+    const applyPromise = refreshActiveAssetsAndApply();
+    const writePromise = enqueueSkinWrite(async (myWriteSeq) => {
+      if (disposed) {
+        return { ok: false, skinId: target.id, persisted: false, error: "插件已停用" };
+      }
+      const saved = await mutateSkinStateMeta((base) => ({
+        ...base,
+        activeSkinId: target.id,
+        preferences: normalizePreferences({
+          ...base.preferences,
+          recentSkinIds: buildNextRecentSkinIds(
+            base.preferences.recentSkinIds,
+            base.activeSkinId,
+            target.id,
+            base.customSkinIds
+          )
+        })
+      }));
+      if (!disposed && saved.ok && saved.state) {
+        if (myWriteSeq === writeSeq && mySelectionSeq === selectionSeq) {
+          preferences = saved.state.preferences;
+          applyCompositeVisuals();
+        } else if (mySelectionSeq === selectionSeq) {
+          preferences = normalizePreferences({
+            ...saved.state.preferences,
+            recentSkinIds: preferences.recentSkinIds
+          });
+        }
+      }
+      return {
+        ok: saved.ok,
+        skinId: target.id,
+        persisted: saved.ok,
+        error: saved.error ? String(saved.error.message || saved.error) : ""
+      };
+    });
+    const [, result] = await Promise.all([applyPromise, writePromise]);
+    return result;
   }
   function onWindowFocus() {
     if (disposed) return;
@@ -7348,6 +10078,16 @@ async function activateTweaks(ctx) {
     getAllSkins,
     hasBlobApi: () => blobAssets.hasBlobApi(),
     getActiveBlobUrlCount: () => blobAssets.getActiveBlobUrlCount(),
+    getThumbnail(blobId) {
+      if (disposed || !blobId) return Promise.resolve("");
+      return thumbnails.get(blobId);
+    },
+    readDraft() {
+      return cloneDraft(editorDraft);
+    },
+    writeDraft(objOrNull) {
+      if (!disposed) editorDraft = cloneDraft(objOrNull);
+    },
     subscribe(listener) {
       subscribers.add(listener);
       return () => subscribers.delete(listener);
@@ -7381,6 +10121,7 @@ async function activateTweaks(ctx) {
       }
       cancelHotVarRaf();
       previewSkin = skin ? normalizeSkin(skin) : null;
+      syncThumbnailRetention();
       const nextBlobKey = getSkinBlobKey(getEffectiveSkin());
       if (nextBlobKey === lastResolvedBlobKey) {
         applyCompositeVisuals();
@@ -7388,48 +10129,11 @@ async function activateTweaks(ctx) {
         void refreshActiveAssetsAndApply();
       }
     },
-    async selectSkin(skinId) {
-      cancelHotVarRaf();
-      clearStorageRetry();
-      storageRetryAttempt = 0;
-      loadSeq += 1;
-      explicitUserOverride = true;
-      preservedHandoffDom = false;
-      const target = findSkinById(skinId, customSkins);
-      activeSkinId = target.id;
-      previewSkin = null;
-      await refreshActiveAssetsAndApply();
-      const saved = await mutateSkinStateMeta((base) => ({
-        ...base,
-        activeSkinId: target.id
-      }));
-      return {
-        ok: saved.ok,
-        skinId: target.id,
-        persisted: saved.ok,
-        error: saved.error ? String(saved.error.message || saved.error) : ""
-      };
+    selectSkin(skinId) {
+      return switchToSkin(skinId);
     },
-    async resetToOfficial() {
-      cancelHotVarRaf();
-      clearStorageRetry();
-      storageRetryAttempt = 0;
-      loadSeq += 1;
-      explicitUserOverride = true;
-      preservedHandoffDom = false;
-      previewSkin = null;
-      activeSkinId = OFFICIAL_SKIN_ID;
-      await refreshActiveAssetsAndApply();
-      const saved = await mutateSkinStateMeta((base) => ({
-        ...base,
-        activeSkinId: OFFICIAL_SKIN_ID
-      }));
-      return {
-        ok: saved.ok,
-        skinId: OFFICIAL_SKIN_ID,
-        persisted: saved.ok,
-        error: saved.error ? String(saved.error.message || saved.error) : ""
-      };
+    resetToOfficial() {
+      return switchToSkin(OFFICIAL_SKIN_ID);
     },
     async cycleSkin() {
       const all = getAllSkins();
@@ -7438,50 +10142,82 @@ async function activateTweaks(ctx) {
       await runtime.selectSkin(next.id);
       return next;
     },
-    async updatePreferences(patch) {
-      const saved = await mutateSkinStateMeta((base) => ({
-        ...base,
-        preferences: normalizePreferences({ ...base.preferences, ...patch })
-      }));
-      if (saved.ok && saved.state) {
-        preferences = saved.state.preferences;
-        if (!hasLoadedSkinState && !explicitUserOverride && saved.state.activeSkinId) {
-          activeSkinId = saved.state.activeSkinId;
+    updatePreferences(patch) {
+      return enqueueSkinWrite(async (myWriteSeq) => {
+        if (disposed) {
+          return { ok: false, persisted: false, error: "插件已停用" };
         }
-      } else {
-        preferences = normalizePreferences({ ...preferences, ...patch });
-      }
-      applyCompositeVisuals();
-      return {
-        ok: saved.ok,
-        persisted: saved.ok,
-        error: saved.error ? String(saved.error.message || saved.error) : ""
-      };
-    },
-    async toggleFavorite(skinId) {
-      const saved = await mutateSkinStateMeta((base) => {
-        const set = new Set(base.preferences.favoriteSkinIds || []);
-        if (set.has(skinId)) set.delete(skinId);
-        else set.add(skinId);
-        return {
+        const saved = await mutateSkinStateMeta((base) => ({
           ...base,
-          preferences: normalizePreferences({ ...base.preferences, favoriteSkinIds: [...set] })
+          preferences: normalizePreferences({ ...base.preferences, ...patch })
+        }));
+        if (disposed) {
+          return { ok: false, persisted: false, error: "插件已停用" };
+        }
+        if (saved.ok && saved.state) {
+          if (myWriteSeq === writeSeq) {
+            preferences = saved.state.preferences;
+            if (!hasLoadedSkinState && !explicitUserOverride && saved.state.activeSkinId) {
+              activeSkinId = saved.state.activeSkinId;
+            }
+            applyCompositeVisuals();
+          } else {
+            preferences = normalizePreferences({
+              ...saved.state.preferences,
+              recentSkinIds: preferences.recentSkinIds
+            });
+          }
+        } else if (myWriteSeq === writeSeq) {
+          preferences = normalizePreferences({ ...preferences, ...patch });
+          applyCompositeVisuals();
+        }
+        return {
+          ok: saved.ok,
+          persisted: saved.ok,
+          error: saved.error ? String(saved.error.message || saved.error) : ""
         };
       });
-      if (saved.ok && saved.state) {
-        preferences = saved.state.preferences;
-      } else {
-        const set = new Set(preferences.favoriteSkinIds || []);
-        if (set.has(skinId)) set.delete(skinId);
-        else set.add(skinId);
-        preferences = normalizePreferences({ ...preferences, favoriteSkinIds: [...set] });
-      }
-      applyCompositeVisuals();
-      return {
-        ok: saved.ok,
-        persisted: saved.ok,
-        error: saved.error ? String(saved.error.message || saved.error) : ""
-      };
+    },
+    toggleFavorite(skinId) {
+      return enqueueSkinWrite(async (myWriteSeq) => {
+        if (disposed) {
+          return { ok: false, persisted: false, error: "插件已停用" };
+        }
+        const saved = await mutateSkinStateMeta((base) => {
+          const set = new Set(base.preferences.favoriteSkinIds || []);
+          if (set.has(skinId)) set.delete(skinId);
+          else set.add(skinId);
+          return {
+            ...base,
+            preferences: normalizePreferences({ ...base.preferences, favoriteSkinIds: [...set] })
+          };
+        });
+        if (disposed) {
+          return { ok: false, persisted: false, error: "插件已停用" };
+        }
+        if (saved.ok && saved.state) {
+          if (myWriteSeq === writeSeq) {
+            preferences = saved.state.preferences;
+            applyCompositeVisuals();
+          } else {
+            preferences = normalizePreferences({
+              ...saved.state.preferences,
+              recentSkinIds: preferences.recentSkinIds
+            });
+          }
+        } else if (myWriteSeq === writeSeq) {
+          const set = new Set(preferences.favoriteSkinIds || []);
+          if (set.has(skinId)) set.delete(skinId);
+          else set.add(skinId);
+          preferences = normalizePreferences({ ...preferences, favoriteSkinIds: [...set] });
+          applyCompositeVisuals();
+        }
+        return {
+          ok: saved.ok,
+          persisted: saved.ok,
+          error: saved.error ? String(saved.error.message || saved.error) : ""
+        };
+      });
     },
     async updateTweaksConfig(patch) {
       config = normalizeConfig({ ...config, ...patch }, { fallbackCustomAccentHex: lastValidCustomHex });
@@ -7490,62 +10226,127 @@ async function activateTweaks(ctx) {
       });
       applyCompositeVisuals();
     },
-    async saveCustomSkin(skin, { activate = true } = {}) {
+    saveCustomSkin(skin, { activate = true, imported = false, createOnly = false } = {}) {
       cancelHotVarRaf();
-      const readRes = await readTrustedMetaBase();
-      if (!readRes.ok) {
-        throw new Error("皮肤索引暂时不可读，已取消保存以防覆盖已有自定义皮肤列表");
-      }
-      const { skin: saved, index } = await saveCustomSkinToStorage(ctx, skin, {
-        activeSkinId: readRes.base.activeSkinId,
-        preferences: readRes.base.preferences,
-        customSkinIds: readRes.base.customSkinIds,
-        activate
+      const mySelectionSeq = activate ? ++selectionSeq : selectionSeq;
+      return enqueueSkinWrite(async (myWriteSeq) => {
+        if (disposed) {
+          throw new Error("插件已停用，已取消保存");
+        }
+        const readRes = await readTrustedMetaBase();
+        if (!readRes.ok) {
+          throw new Error("皮肤索引暂时不可读，已取消保存以防覆盖已有自定义皮肤列表");
+        }
+        const takenIds = /* @__PURE__ */ new Set([
+          ...BUILTIN_SKINS.map((s) => s.id),
+          ...readRes.base.customSkinIds,
+          ...customSkins.map((s) => s.id)
+        ]);
+        const candidate = imported || createOnly && takenIds.has(skin.id) ? uniqueImportedSkin(skin, takenIds) : skin;
+        const normalizedId = normalizeSkin({ ...candidate, builtin: false, tier: "custom" }).id;
+        if (BUILTIN_SKIN_ID_SET.has(normalizedId)) throw new Error("不能覆盖内置皮肤");
+        const resolvedActiveId = activate ? normalizedId : readRes.base.activeSkinId;
+        const resolvedPreferences = normalizePreferences({
+          ...readRes.base.preferences,
+          recentSkinIds: buildNextRecentSkinIds(
+            readRes.base.preferences.recentSkinIds,
+            readRes.base.activeSkinId,
+            resolvedActiveId,
+            readRes.base.customSkinIds
+          )
+        });
+        const { skin: saved, index } = await saveCustomSkinToStorage(ctx, candidate, {
+          activeSkinId: readRes.base.activeSkinId,
+          preferences: resolvedPreferences,
+          customSkinIds: readRes.base.customSkinIds,
+          expectedSkin: customSkins.find((item) => item.id === normalizedId),
+          activate
+        });
+        persistedCustomSkinIds = index;
+        persistedSkinStateSnapshot = {
+          activeSkinId: resolvedActiveId,
+          preferences: resolvedPreferences,
+          customSkinIds: [...index]
+        };
+        const map = new Map(customSkins.map((s) => [s.id, s]));
+        map.set(saved.id, saved);
+        customSkins = index.map((id) => map.get(id)).filter(Boolean);
+        if (myWriteSeq === writeSeq) {
+          preferences = resolvedPreferences;
+        } else {
+          preferences = normalizePreferences({
+            ...resolvedPreferences,
+            recentSkinIds: preferences.recentSkinIds
+          });
+        }
+        if (activate && mySelectionSeq === selectionSeq && !disposed) {
+          explicitUserOverride = true;
+          preservedHandoffDom = false;
+          activeSkinId = saved.id;
+          previewSkin = null;
+        }
+        syncThumbnailRetention();
+        if (activate && mySelectionSeq !== selectionSeq) {
+          notifySubscribers();
+        } else {
+          await refreshActiveAssetsAndApply();
+        }
+        void runtime.refreshDiagnostics();
+        return saved;
       });
-      persistedCustomSkinIds = index;
-      persistedSkinStateSnapshot = {
-        activeSkinId: activate ? saved.id : readRes.base.activeSkinId,
-        preferences: readRes.base.preferences,
-        customSkinIds: [...index]
-      };
-      const map = new Map(customSkins.map((s) => [s.id, s]));
-      map.set(saved.id, saved);
-      customSkins = index.map((id) => map.get(id)).filter(Boolean);
-      if (activate) {
-        explicitUserOverride = true;
-        preservedHandoffDom = false;
-        activeSkinId = saved.id;
-        previewSkin = null;
-      }
-      await refreshActiveAssetsAndApply();
-      void runtime.refreshDiagnostics();
-      return saved;
     },
-    async deleteCustomSkin(skinId) {
-      const readRes = await readTrustedMetaBase();
-      if (!readRes.ok) {
-        throw new Error("皮肤索引暂时不可读，已取消删除以防破坏自定义皮肤列表");
-      }
-      const nextIds = await deleteCustomSkinFromStorage(ctx, skinId, {
-        activeSkinId: readRes.base.activeSkinId,
-        preferences: readRes.base.preferences,
-        customSkinIds: readRes.base.customSkinIds
+    deleteCustomSkin(skinId) {
+      return enqueueSkinWrite(async (myWriteSeq) => {
+        if (disposed) {
+          throw new Error("插件已停用，已取消删除");
+        }
+        const readRes = await readTrustedMetaBase();
+        if (!readRes.ok) {
+          throw new Error("皮肤索引暂时不可读，已取消删除以防破坏自定义皮肤列表");
+        }
+        const cleanId = sanitizeSkinId(skinId, "");
+        const nextCustomIdsBase = readRes.base.customSkinIds.filter((id) => id !== cleanId);
+        const nextActiveId = readRes.base.activeSkinId === cleanId ? OFFICIAL_SKIN_ID : readRes.base.activeSkinId;
+        const nextPreferences = normalizePreferences({
+          ...readRes.base.preferences,
+          favoriteSkinIds: readRes.base.preferences.favoriteSkinIds.filter((id) => id !== cleanId),
+          recentSkinIds: buildNextRecentSkinIds(
+            readRes.base.preferences.recentSkinIds,
+            "",
+            nextActiveId,
+            nextCustomIdsBase
+          )
+        });
+        const nextIds = await deleteCustomSkinFromStorage(ctx, skinId, {
+          activeSkinId: readRes.base.activeSkinId,
+          preferences: nextPreferences,
+          customSkinIds: readRes.base.customSkinIds
+        });
+        persistedCustomSkinIds = nextIds;
+        persistedSkinStateSnapshot = {
+          activeSkinId: nextActiveId,
+          preferences: nextPreferences,
+          customSkinIds: [...nextIds]
+        };
+        const map = new Map(customSkins.map((s) => [s.id, s]));
+        map.delete(cleanId);
+        customSkins = nextIds.map((id) => map.get(id)).filter(Boolean);
+        if (myWriteSeq === writeSeq) {
+          preferences = nextPreferences;
+        } else {
+          preferences = normalizePreferences({
+            ...nextPreferences,
+            recentSkinIds: preferences.recentSkinIds.filter((id) => id !== cleanId)
+          });
+        }
+        if (activeSkinId === cleanId) {
+          activeSkinId = OFFICIAL_SKIN_ID;
+          previewSkin = null;
+        }
+        syncThumbnailRetention();
+        await refreshActiveAssetsAndApply();
+        void runtime.refreshDiagnostics();
       });
-      persistedCustomSkinIds = nextIds;
-      persistedSkinStateSnapshot = {
-        activeSkinId: readRes.base.activeSkinId === skinId ? OFFICIAL_SKIN_ID : readRes.base.activeSkinId,
-        preferences: readRes.base.preferences,
-        customSkinIds: [...nextIds]
-      };
-      const map = new Map(customSkins.map((s) => [s.id, s]));
-      map.delete(skinId);
-      customSkins = nextIds.map((id) => map.get(id)).filter(Boolean);
-      if (activeSkinId === skinId) {
-        activeSkinId = OFFICIAL_SKIN_ID;
-        previewSkin = null;
-      }
-      await refreshActiveAssetsAndApply();
-      void runtime.refreshDiagnostics();
     },
     async uploadAsset(file, kind, prefix) {
       const uploaded = await blobAssets.uploadAssetFile(file, kind, prefix);
@@ -7554,7 +10355,7 @@ async function activateTweaks(ctx) {
     },
     async importSkinZip(file) {
       const result = await blobAssets.importSkinZipFile(file);
-      const saved = await runtime.saveCustomSkin(result.skin, { activate: true });
+      const saved = await runtime.saveCustomSkin(result.skin, { activate: true, imported: true });
       return { skin: saved, importedMediaCount: result.importedMediaCount };
     },
     async exportSkinZip(skin) {
@@ -7565,12 +10366,15 @@ async function activateTweaks(ctx) {
       if (latest.metaReadFailed || latest.hadError || latest.customSkinIds.length !== latest.customSkins.length) {
         return { deletedCount: 0, reclaimedBytes: 0, skipped: true, reason: "皮肤配置暂未读取完整，已跳过清理以保护正在使用的素材，请稍后重试" };
       }
-      const referencedSkins = [...customSkins];
-      const knownIds = new Set(referencedSkins.map((s) => s.id));
-      for (const skin of latest.customSkins) {
-        if (!knownIds.has(skin.id)) referencedSkins.push(skin);
-      }
+      const referencedSkins = [
+        ...customSkins,
+        ...latest.customSkins
+      ];
+      if (previewSkin) referencedSkins.push(previewSkin);
+      if (editorDraft?.skin) referencedSkins.push(editorDraft.skin);
+      if (editorDraft?.readHistory) referencedSkins.push(...editorDraft.readHistory());
       const out = await blobAssets.cleanupOrphanBlobs(referencedSkins);
+      syncThumbnailRetention();
       await runtime.refreshDiagnostics();
       return { ...out, skipped: false };
     },
@@ -7638,6 +10442,8 @@ async function activateTweaks(ctx) {
     }
     floatingHandle = null;
     panelHandle = null;
+    editorDraft = null;
+    thumbnails.dispose();
     globalThis.removeEventListener?.(UPDATED_EVENT, onTweaksUpdated);
     globalThis.removeEventListener?.("storage", onWindowStorage);
     const doc = getDoc();

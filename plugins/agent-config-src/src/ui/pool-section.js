@@ -2,12 +2,69 @@ import { acquireStyles, buildBanner, createNode, disposeAllIn,
   nextPanelId, observeTheme, renderSectionHeader, setButtonDisabled,
   READBACK_MISMATCH_MESSAGE, TIMING } from "./shared.js";
 import { errorMessage, isConflictError, normalizePoolResponse } from "../services/agents.js";
-import { parseTimeout, timeoutRange, formatTimeout } from "../model/timeout.js";
+import { parseTimeout, timeoutRange, formatTimeout, readTimeoutMs } from "../model/timeout.js";
 import { parseIntInRange, validateNumberInput } from "../state/pool.js";
 import { notifyChange, subscribeToChanges, createRefresh, conflictBanner } from "../state/sync.js";
 
 const STEPS_MIN = 1;
 const STEPS_MAX = 5000;
+
+function readTimeoutValue(raw, snap) {
+  const data = raw && typeof raw === "object" ? raw : null;
+  if (data) {
+    const ms = readTimeoutMs(data);
+    if (typeof ms === "number" && Number.isFinite(ms)) return { kind: "ms", value: ms };
+    if (Object.prototype.hasOwnProperty.call(data, "timeoutMs")) {
+      const value = data.timeoutMs;
+      if (value === null || value === undefined || value === "") return { kind: "unset" };
+      if (typeof value === "number") return Number.isFinite(value) ? { kind: "raw", value } : { kind: "invalid" };
+      return { kind: "invalid" };
+    }
+  }
+  if (snap?.timeoutText) {
+    const parsed = parseTimeout(snap.timeoutText);
+    if (!parsed.error && typeof parsed.value === "number" && Number.isFinite(parsed.value)) {
+      return { kind: "ms", value: parsed.value };
+    }
+    return { kind: "invalid" };
+  }
+  return { kind: "unset" };
+}
+
+function readStepsValue(raw, snap) {
+  const data = raw && typeof raw === "object" ? raw : null;
+  if (data && Object.prototype.hasOwnProperty.call(data, "maxStepsPerTurn")) {
+    const value = data.maxStepsPerTurn;
+    if (value === null || value === undefined || value === "") return { kind: "unset" };
+    if (typeof value === "number") return Number.isFinite(value) ? { kind: "num", value } : { kind: "invalid" };
+    if (typeof value === "string") {
+      const trimmed = value.trim();
+      if (!trimmed) return { kind: "unset" };
+      const num = Number(trimmed);
+      return Number.isFinite(num) ? { kind: "num", value: num } : { kind: "invalid" };
+    }
+    return { kind: "invalid" };
+  }
+  if (snap?.stepsText) {
+    const num = parseIntInRange(snap.stepsText, STEPS_MIN, STEPS_MAX);
+    return num !== null ? { kind: "num", value: num } : { kind: "invalid" };
+  }
+  return { kind: "unset" };
+}
+
+function readLimitValues(raw, snap) {
+  return {
+    timeout: readTimeoutValue(raw, snap),
+    steps: readStepsValue(raw, snap),
+  };
+}
+
+function sameLimitValue(a, b) {
+  if (!a || !b || a.kind !== b.kind) return false;
+  if (a.kind === "unset") return true;
+  if (a.kind === "invalid") return false;
+  return a.value === b.value;
+}
 
 export function mountRuntimeLimitsSection(ctx, hostEl, options = {}) {
   const doc = hostEl.ownerDocument || document;
@@ -34,12 +91,17 @@ export function mountRuntimeLimitsSection(ctx, hostEl, options = {}) {
     loaded: false,
     loadError: null,
     remote: null,
+    remoteValues: { timeout: null, steps: null },
+    savedRevision: {},
     baseRevision: {},
+    baseValue: {},
     refreshing: false,
     timeoutSaved: "",
+    timeoutSavedValue: null,
     timeoutText: "",
     timeoutDirty: false,
     stepsSaved: "",
+    stepsSavedValue: null,
     stepsText: "",
     stepsDirty: false,
     saving: null,
@@ -59,27 +121,41 @@ export function mountRuntimeLimitsSection(ctx, hostEl, options = {}) {
   };
   const hasDraft = () => state.timeoutDirty || state.stepsDirty;
   function updateDraft(key, dirty) {
-    if (dirty && !state[`${key}Dirty`]) state.baseRevision[key] = state.remote?.revision;
-    if (!dirty) delete state.baseRevision[key];
+    if (dirty && !state[`${key}Dirty`]) {
+      state.baseRevision[key] = state.savedRevision[key] ?? state.remote?.revision;
+      state.baseValue[key] = state[`${key}SavedValue`];
+    }
+    if (!dirty) {
+      delete state.baseRevision[key];
+      delete state.baseValue[key];
+    }
     state[`${key}Dirty`] = dirty;
     state[`${key}Notice`] = null;
   }
 
   function applyPoolSnapshot(raw, { preserveTimeoutDraft = false, preserveStepsDraft = false } = {}) {
     const snap = normalizePoolResponse(raw);
+    const values = readLimitValues(raw, snap);
     state.remote = snap;
+    state.remoteValues = values;
     state.loaded = true;
     state.loadError = null;
     if (!preserveTimeoutDraft) {
       state.timeoutSaved = snap.timeoutText;
+      state.timeoutSavedValue = values.timeout;
+      state.savedRevision.timeout = snap.revision;
       state.timeoutText = snap.timeoutText;
       delete state.baseRevision.timeout;
+      delete state.baseValue.timeout;
       state.timeoutDirty = false;
     }
     if (!preserveStepsDraft) {
       state.stepsSaved = snap.stepsText;
+      state.stepsSavedValue = values.steps;
+      state.savedRevision.steps = snap.revision;
       state.stepsText = snap.stepsText;
       delete state.baseRevision.steps;
+      delete state.baseValue.steps;
       state.stepsDirty = false;
     }
     return snap;
@@ -95,9 +171,10 @@ export function mountRuntimeLimitsSection(ctx, hostEl, options = {}) {
       const raw = await ctx.core.request("agents.pool.get", undefined, { signal });
       if (disposed || !isCurrent()) return;
       const preserve = !discard;
+      const skipRender = silent && hasDraft();
       applyPoolSnapshot(raw, {
-        preserveTimeoutDraft: preserve && state.timeoutDirty,
-        preserveStepsDraft: preserve && state.stepsDirty,
+        preserveTimeoutDraft: preserve && (state.timeoutDirty || skipRender),
+        preserveStepsDraft: preserve && (state.stepsDirty || skipRender),
       });
       if (discard) state.banner = null;
     } catch (err) {
@@ -169,7 +246,9 @@ export function mountRuntimeLimitsSection(ctx, hostEl, options = {}) {
     state[`${key}Notice`] = null;
     render();
     try {
-      let sentRevision = forceRevision ?? state.baseRevision[key] ?? state.remote?.revision;
+      let sentRevision = forceRevision ?? state.baseRevision[key] ?? state.savedRevision[key] ?? state.remote?.revision;
+      const editStartValue = state.baseValue[key];
+      const canCompareRetry = forceRevision == null && Boolean(editStartValue);
       for (let attempt = 0; attempt < 2; attempt += 1) {
         try {
           const response = await ctx.core.request("agents.pool.set", {
@@ -182,8 +261,16 @@ export function mountRuntimeLimitsSection(ctx, hostEl, options = {}) {
             preserveStepsDraft: key !== "steps" && state.stepsDirty,
           });
           if (snapshot.revision) {
-            if (key !== "timeout" && state.timeoutDirty && state.baseRevision.timeout === sentRevision) state.baseRevision.timeout = snapshot.revision;
-            if (key !== "steps" && state.stepsDirty && state.baseRevision.steps === sentRevision) state.baseRevision.steps = snapshot.revision;
+            const otherKey = key === "timeout" ? "steps" : "timeout";
+            if (
+              state[`${otherKey}Dirty`]
+              && state.baseRevision[otherKey] === sentRevision
+              && state.baseValue[otherKey]
+              && sameLimitValue(state.baseValue[otherKey], state.remoteValues[otherKey])
+            ) {
+              state.baseRevision[otherKey] = snapshot.revision;
+              state.savedRevision[otherKey] = snapshot.revision;
+            }
           }
           notifyChange("pool", panelId);
           if (!snapshot.readbackMatched) {
@@ -197,16 +284,27 @@ export function mountRuntimeLimitsSection(ctx, hostEl, options = {}) {
           return;
         } catch (err) {
           if (disposed) return;
-          if (attempt === 0 && isConflictError(err)) {
-            const raw = await ctx.core.request("agents.pool.get");
+          if (attempt === 0 && isConflictError(err) && canCompareRetry) {
+            let raw;
+            try {
+              raw = await ctx.core.request("agents.pool.get");
+            } catch {
+              handleSaveError(key, err);
+              return;
+            }
             if (disposed) return;
             const latest = applyPoolSnapshot(raw, {
               preserveTimeoutDraft: key === "timeout" || state.timeoutDirty,
               preserveStepsDraft: key === "steps" || state.stepsDirty,
             });
-            if (latest.revision && latest.revision !== sentRevision) {
+            if (
+              latest.revision
+              && latest.revision !== sentRevision
+              && sameLimitValue(editStartValue, state.remoteValues[key])
+            ) {
               sentRevision = latest.revision;
               state.baseRevision[key] = latest.revision;
+              state.savedRevision[key] = latest.revision;
               continue;
             }
           }

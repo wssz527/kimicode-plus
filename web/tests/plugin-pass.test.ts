@@ -127,7 +127,7 @@ test("issues a complete, atomic session guard through the panel, then revokes th
   assert.ok(Date.parse(String(issued.expiresAt)) > Date.now());
   assert.equal(issued.sessionId, "s1");
   assert.equal(issued.sessionTitle, "Title s1");
-  assert.deepEqual(issued.presets, ["tests", "readonly"]);
+  assert.deepEqual(issued.presets, ["readonly"]);
   assert.deepEqual(issued.customPatterns, []);
   assert.equal(issued.approvedCount, 0);
 
@@ -291,7 +291,7 @@ test("pass does not restore a tombstoned guard after reactivation and clears the
   h.instance.dispose();
   const restart = await startPass(t, shared, { mount: true, approvals: [safeApproval] });
   assert.deepEqual(restart.approvals, []);
-  assert.ok(restart.panel.querySelectorAll(".ekdp-ps-notice span").some(node => node.textContent === "撤销未写入共享存储"));
+  assert.ok(restart.panel.querySelectorAll(".ekdp-ps-notice span").some(node => node.textContent === "关闭未同步"));
   assert.ok(restart.panel.querySelectorAll("button").some(node => node.textContent === "重试同步"));
   t.mock.timers.tick(1000);
   await setImmediate();
@@ -384,7 +384,7 @@ test("pass does not flash revocation error banner while normal revoke RPC is sti
   const revoking = h.revoke("s1");
   await setImmediate();
   assert.ok(
-    !h.panel.querySelectorAll(".ekdp-ps-notice span").some(node => node.textContent === "撤销未写入共享存储"),
+    !h.panel.querySelectorAll(".ekdp-ps-notice span").some(node => node.textContent === "关闭未同步"),
     "in-flight normal revocation must not flash the write-failure banner",
   );
   releaseWrite();

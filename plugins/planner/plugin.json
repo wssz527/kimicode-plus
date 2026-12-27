@@ -1,10 +1,10 @@
 {
   "id": "kimicode-plus.planner",
   "name": "方案规划",
-  "version": "1.0.14",
+  "version": "1.0.15",
   "minCoreVersion": "0.2.15",
   "apiVersion": 2,
-  "description": "从网页或本地项目整理需求方案，编辑确认后一键交给新对话执行。",
+  "description": "整理网页或本地项目方案，确认后交给新对话执行，也可导出 Markdown。",
   "author": "KimiCode+",
   "license": "MIT",
   "hostVersions": ["1.*"],

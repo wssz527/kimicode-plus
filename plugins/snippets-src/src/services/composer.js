@@ -1,6 +1,7 @@
 const COMPOSER_EXCLUDE_SELECTOR = [
   ".ekdp-snip-root",
   ".ekdp-snip-popover",
+  ".ekdp-snip-form",
   ".settings-dialog",
   "[role=\"dialog\"] .settings-tab-list",
   ".ekdp-slot-settings-slot",
@@ -8,9 +9,9 @@ const COMPOSER_EXCLUDE_SELECTOR = [
 ].join(", ");
 
 function isUsableComposerInput(node) {
-  if (!node || typeof node.getBoundingClientRect !== "function") return false;
+  if (!node || node.isConnected === false || typeof node.getBoundingClientRect !== "function") return false;
   if (node.disabled || node.readOnly || node.closest?.("[hidden], [inert], [aria-hidden='true']")) return false;
-  if (node.closest?.(".ekdp-snip-root, .ekdp-snip-popover")) return false;
+  if (node.closest?.(".ekdp-snip-root, .ekdp-snip-popover, .ekdp-snip-form")) return false;
   const rect = node.getBoundingClientRect();
   if (rect.width < 80 || rect.height < 18) return false;
   const style = node.ownerDocument?.defaultView?.getComputedStyle?.(node);
@@ -123,8 +124,11 @@ function inputEvent(doc, type, data) {
   return Init ? new Init(type, options) : new (doc.defaultView?.Event || Event)(type, options);
 }
 
-function insertIntoComposerElement(doc, target, text, savedSelection) {
-  if (!target) return false;
+function insertIntoComposerElement(doc, target, text, savedSelection, canInsert) {
+  const allowed = () => typeof canInsert !== "function" || Boolean(canInsert());
+  if (!target || target.isConnected === false || target.disabled || target.readOnly) return false;
+  if (typeof target.getBoundingClientRect === "function" && !isUsableComposerInput(target)) return false;
+  if (!allowed()) return false;
   if (target.tagName === "TEXTAREA" || target.tagName === "INPUT") {
     const prev = String(target.value ?? "");
     const start = Number.isFinite(target.selectionStart) ? target.selectionStart : prev.length;
@@ -132,7 +136,9 @@ function insertIntoComposerElement(doc, target, text, savedSelection) {
     const separator = start > 0 && start === end && !/\s$/.test(prev.slice(0, start)) ? "\n" : "";
     const next = prev.slice(0, start) + separator + text + prev.slice(end);
     target.focus();
+    if (!allowed()) return false;
     if (!target.dispatchEvent(inputEvent(doc, "beforeinput", separator + text))) return target.value === next;
+    if (!allowed()) return false;
     const prototype = target.tagName === "TEXTAREA"
       ? doc.defaultView?.HTMLTextAreaElement?.prototype : doc.defaultView?.HTMLInputElement?.prototype;
     const setter = prototype && Object.getOwnPropertyDescriptor(prototype, "value")?.set;
@@ -175,6 +181,7 @@ function insertIntoComposerElement(doc, target, text, savedSelection) {
     return false;
   };
   target.focus();
+  if (!allowed()) return false;
   selection.removeAllRanges();
   selection.addRange(range);
   const beforeinputAllowed = target.dispatchEvent(inputEvent(doc, "beforeinput", text));
@@ -182,6 +189,7 @@ function insertIntoComposerElement(doc, target, text, savedSelection) {
     if (!beforeinputAllowed && target.textContent === before) return false;
     return insertedMatches(target.textContent);
   }
+  if (!allowed()) return false;
   const inserted = doc.createTextNode(text);
   range.deleteContents();
   range.insertNode(inserted);
@@ -193,9 +201,11 @@ function insertIntoComposerElement(doc, target, text, savedSelection) {
   return insertedMatches(target.textContent);
 }
 
-export async function insertIntoComposer(doc, text, { composer, anchorEl, target, selection } = {}) {
+export async function insertIntoComposer(doc, text, { composer, anchorEl, target, selection, canInsert } = {}) {
   const value = String(text ?? "");
   if (!value) return false;
+  const allowed = () => typeof canInsert !== "function" || Boolean(canInsert());
+  if (!allowed()) return false;
   try {
     target ??= findActiveComposerInput(doc, anchorEl);
     if (typeof composer?.insertText === "function") {
@@ -203,14 +213,15 @@ export async function insertIntoComposer(doc, text, { composer, anchorEl, target
       try {
         const result = await composer.insertText(value);
         if (result === true || result?.inserted === true) return true;
-        const after = target?.value ?? target?.textContent;
-        if (after !== before) return typeof after === "string" && after.includes(value);
       } catch {
-        const after = target?.value ?? target?.textContent;
-        if (after !== before) return typeof after === "string" && after.includes(value);
+        // Fallback check below.
       }
+      if (!allowed()) return false;
+      const after = target?.value ?? target?.textContent;
+      if (after !== before && target?.isConnected !== false) return typeof after === "string" && after.includes(value);
     }
-    return insertIntoComposerElement(doc, target, value, selection);
+    if (!allowed()) return false;
+    return insertIntoComposerElement(doc, target, value, selection, allowed);
   } catch {
     return false;
   }

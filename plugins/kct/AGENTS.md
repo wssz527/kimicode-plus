@@ -2,7 +2,7 @@
 
 | 项目 | 当前值 |
 | --- | --- |
-| 插件 ID、版本 | `kimicode-plus.kct` · `1.0.12` |
+| 插件 ID、版本 | `kimicode-plus.kct` · `1.0.13` |
 | 发行 | 默认内嵌官方插件，支持独立签名热更新 |
 | API、执行模式、最低核心 | `apiVersion: 1`，默认 `inline`，`minCoreVersion: 0.2.15` |
 | 运行时文件 | `plugin.json`、`LICENSE`、`NOTICE.md`、`renderer.js`、`settings.js` |
@@ -20,3 +20,7 @@ node plugins/kct-src/build/bundle.mjs --check
 ```
 
 回归运行 `web/tests/kct-plugin.test.ts`、`web/tests/plugin-kct-v2.test.ts` 与 `web/tests/settings-hierarchy.test.ts`。共享工作区使用独立的 TypeScript 输出目录，并从 `web/` 运行编译后的测试。
+
+## 1.0.13 维护要点
+
+增加「复制译文」。仅复制当前译文，保留代码与换行，复制失败时可手动选择，不会重新翻译。

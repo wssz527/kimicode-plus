@@ -1466,7 +1466,7 @@ function hashKey(text) {
 }
 
 // plugins/kct-src/src/styles/translation.css
-var translation_default = '[data-ekdp-kct-view="translated"] [data-ekdp-kct-hidden]{display:none!important}\n[data-ekdp-kct-view="original"] .ekdp-kct-translated{display:none!important}\n.ekdp-kct-bar{display:flex;align-items:center;justify-content:flex-end;gap:4px;font:12px/20px var(--font-ui,sans-serif);color:var(--color-text-secondary,var(--color-text-muted,light-dark(#666,#aaa)))}\n.ekdp-kct-bar[hidden]{display:none}\n.ekdp-kct-btn{font:inherit;color:inherit;background:transparent;border:0;border-radius:4px;padding:0 5px;cursor:pointer;white-space:nowrap}\n.ekdp-kct-btn:hover{color:var(--color-text,light-dark(#222,#eee));background:var(--color-hover,rgba(128,128,128,.1))}\n.ekdp-kct-btn:focus-visible{outline:2px solid var(--blue,#4385ef);outline-offset:2px}\n.ekdp-kct-btn:disabled{cursor:default}\n.ekdp-kct-status{color:var(--color-text-secondary,var(--color-text-muted,light-dark(#666,#aaa)));font-size:11px}\n.ekdp-kct-status:empty{display:none}\n.ekdp-kct-status[data-state="error"]{color:var(--color-danger,var(--red,light-dark(#b42318,#f97066)))}\n:where(.ekdp-kct-translated){font:var(--text-base,13px)/var(--leading-normal,1.5) var(--font-ui,sans-serif);font-weight:var(--weight-regular,400);color:var(--color-text-muted,var(--color-text-secondary,light-dark(#666,#aaa)));margin:0;padding:6px 0 0}\n.ekdp-kct-translated{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}\n.ekdp-kct-panel{position:fixed;z-index:2147483000;gap:10px;box-sizing:border-box;padding:12px 14px;\n  box-shadow:var(--ekdp-shadow-md);font-size:12px;text-align:left}\n.ekdp-kct-panel-head{display:flex;align-items:center;justify-content:space-between;gap:12px}\n.ekdp-kct-panel-head strong{font-size:13px;font-weight:600}\n.ekdp-kct-field{display:flex;flex-direction:column;gap:4px}\n.ekdp-kct-field>span{color:var(--color-text-secondary,var(--ink-muted,light-dark(#666,#aaa)));font-size:11px}\n.ekdp-kct-input{width:100%;box-sizing:border-box;font:inherit;color:inherit;background:var(--surface-sunken,light-dark(#f3f5f8,#26272b));border:1px solid var(--color-line,var(--line,light-dark(rgba(0,0,0,.14),rgba(255,255,255,.16))));border-radius:6px;padding:4px 6px}\n.ekdp-kct-input:focus-visible{outline:2px solid var(--blue,#4385ef);outline-offset:1px}\n.ekdp-kct-check{display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer}\n.ekdp-kct-check input{margin:0}\n.ekdp-kct-note{margin:0;color:var(--color-text-secondary,var(--ink-muted,light-dark(#666,#aaa)));font-size:11px;line-height:1.5;overflow-wrap:anywhere}\n.ekdp-kct-note:empty{display:none}\n.ekdp-kct-panel-actions{display:flex;align-items:center;gap:8px}\n.ekdp-kct-custom{display:flex;flex-direction:column;gap:10px}\n.ekdp-kct-stats{opacity:.85}\n\n.ekdp-kct-bar{flex-wrap:wrap}\n.ekdp-kct-destination{font-size:11px;min-width:0;overflow-wrap:anywhere}\n.ekdp-kct-destination[hidden]{display:none}\n';
+var translation_default = '[data-ekdp-kct-view="translated"] [data-ekdp-kct-hidden]{display:none!important}\n[data-ekdp-kct-view="original"] .ekdp-kct-translated{display:none!important}\n.ekdp-kct-bar{display:flex;align-items:center;justify-content:flex-end;gap:4px;font:12px/20px var(--font-ui,sans-serif);color:var(--color-text-secondary,var(--color-text-muted,light-dark(#666,#aaa)))}\n.ekdp-kct-bar[hidden]{display:none}\n.ekdp-kct-btn{font:inherit;color:inherit;background:transparent;border:0;border-radius:4px;padding:0 5px;cursor:pointer;white-space:nowrap}\n.ekdp-kct-btn:hover{color:var(--color-text,light-dark(#222,#eee));background:var(--color-hover,rgba(128,128,128,.1))}\n.ekdp-kct-btn:focus-visible{outline:2px solid var(--blue,#4385ef);outline-offset:2px}\n.ekdp-kct-btn:disabled{cursor:default}\n.ekdp-kct-status{color:var(--color-text-secondary,var(--color-text-muted,light-dark(#666,#aaa)));font-size:11px}\n.ekdp-kct-status:empty{display:none}\n.ekdp-kct-status[data-state="error"]{color:var(--color-danger,var(--red,light-dark(#b42318,#f97066)))}\n:where(.ekdp-kct-translated){font:var(--text-base,13px)/var(--leading-normal,1.5) var(--font-ui,sans-serif);font-weight:var(--weight-regular,400);color:var(--color-text-muted,var(--color-text-secondary,light-dark(#666,#aaa)));margin:0;padding:6px 0 0}\n.ekdp-kct-translated{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;user-select:text}\n.ekdp-kct-panel{position:fixed;z-index:2147483000;gap:10px;box-sizing:border-box;padding:12px 14px;\n  box-shadow:var(--ekdp-shadow-md);font-size:12px;text-align:left}\n.ekdp-kct-panel-head{display:flex;align-items:center;justify-content:space-between;gap:12px}\n.ekdp-kct-panel-head strong{font-size:13px;font-weight:600}\n.ekdp-kct-field{display:flex;flex-direction:column;gap:4px}\n.ekdp-kct-field>span{color:var(--color-text-secondary,var(--ink-muted,light-dark(#666,#aaa)));font-size:11px}\n.ekdp-kct-input{width:100%;box-sizing:border-box;font:inherit;color:inherit;background:var(--surface-sunken,light-dark(#f3f5f8,#26272b));border:1px solid var(--color-line,var(--line,light-dark(rgba(0,0,0,.14),rgba(255,255,255,.16))));border-radius:6px;padding:4px 6px}\n.ekdp-kct-input:focus-visible{outline:2px solid var(--blue,#4385ef);outline-offset:1px}\n.ekdp-kct-check{display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer}\n.ekdp-kct-check input{margin:0}\n.ekdp-kct-note{margin:0;color:var(--color-text-secondary,var(--ink-muted,light-dark(#666,#aaa)));font-size:11px;line-height:1.5;overflow-wrap:anywhere}\n.ekdp-kct-note:empty{display:none}\n.ekdp-kct-panel-actions{display:flex;align-items:center;gap:8px}\n.ekdp-kct-custom{display:flex;flex-direction:column;gap:10px}\n.ekdp-kct-stats{opacity:.85}\n\n.ekdp-kct-bar{flex-wrap:wrap}\n.ekdp-kct-destination{font-size:11px;min-width:0;overflow-wrap:anywhere}\n.ekdp-kct-destination[hidden]{display:none}\n.ekdp-kct-copy[hidden]{display:none}\n.ekdp-kct-copy[data-state="copied"]{color:var(--color-success,var(--green,light-dark(#067647,#6ce9a6)))}\n.ekdp-kct-copy[data-state="error"]{color:var(--color-danger,var(--red,light-dark(#b42318,#f97066)))}\n.ekdp-kct-copy-note{flex-basis:100%;text-align:right;font-size:11px;line-height:1.4;color:var(--color-danger,var(--red,light-dark(#b42318,#f97066)));min-width:0;max-width:100%;overflow-wrap:anywhere}\n.ekdp-kct-copy-note[hidden],.ekdp-kct-copy-note:empty{display:none}\n@media (max-width:480px){.ekdp-kct-bar{row-gap:2px}.ekdp-kct-copy-note{text-align:left}}\n@media (prefers-reduced-motion:reduce){.ekdp-kct-copy,.ekdp-kct-copy-note{transition:none;animation:none}}\n';
 
 // plugins/kct-src/src/model/stream.js
 var STREAM_DEBOUNCE_MS = 700;
@@ -1819,6 +1819,8 @@ function createBlockScheduler(engine, { translationBody: translationBody2, readS
 
 // plugins/kct-src/src/ui/thinking-block.js
 var KCT_DISPOSE_KEY = "__ekdpKctDispose";
+var COPY_LABEL = "复制译文";
+var COPY_RESET_MS = 2e3;
 function decorateThinking(ctx, engine, blocks, popover, scheduler) {
   const { schedule, cancel, requestTranslation } = scheduler;
   return ctx.ui.decorate("thinking", (block, info) => {
@@ -1841,6 +1843,8 @@ function decorateThinking(ctx, engine, blocks, popover, scheduler) {
     const status = toolbarButton("", "", "ekdp-kct-status");
     status.setAttribute("aria-live", "polite");
     status.disabled = true;
+    const copy = toolbarButton(COPY_LABEL, COPY_LABEL, "ekdp-kct-copy");
+    copy.hidden = true;
     const toggle = toolbarButton("翻译", "翻译这段思考");
     toggle.setAttribute("aria-pressed", "false");
     const settings = toolbarButton("设置", "翻译设置");
@@ -1849,7 +1853,12 @@ function decorateThinking(ctx, engine, blocks, popover, scheduler) {
     const destination = document.createElement("span");
     destination.className = "ekdp-kct-destination";
     destination.hidden = true;
-    bar.append(status, destination, toggle, settings);
+    const copyNote = document.createElement("span");
+    copyNote.className = "ekdp-kct-copy-note";
+    copyNote.setAttribute("role", "status");
+    copyNote.setAttribute("aria-live", "polite");
+    copyNote.hidden = true;
+    bar.append(status, destination, copy, toggle, settings, copyNote);
     head.after(bar);
     const state = {
       block,
@@ -1859,6 +1868,8 @@ function decorateThinking(ctx, engine, blocks, popover, scheduler) {
       root,
       status,
       destination,
+      copy,
+      copyNote,
       toggle,
       info,
       rawTextWrappers: [],
@@ -1882,11 +1893,16 @@ function decorateThinking(ctx, engine, blocks, popover, scheduler) {
       timerDue: 0,
       timerForce: false,
       streamSince: 0,
+      copyTimer: 0,
+      copySeq: 0,
+      copyFeedback: "",
+      disposed: false,
       // 译文是用哪一组设置产生的；设置变化后与之比较以决定是否重译。
       signature: translationSignature(engine.settings)
     };
     blocks.add(state);
     bar.hidden = !info.open;
+    copy.addEventListener("click", () => copyTranslation(state));
     toggle.addEventListener("click", () => {
       if (state.rendered) {
         state.preferOriginal = state.view === "translated";
@@ -1908,6 +1924,8 @@ function decorateThinking(ctx, engine, blocks, popover, scheduler) {
     const dispose = () => {
       if (disposed) return;
       disposed = true;
+      state.disposed = true;
+      resetCopyFeedback(state, true);
       if (block[KCT_DISPOSE_KEY] === dispose) {
         delete block[KCT_DISPOSE_KEY];
       }
@@ -1932,7 +1950,11 @@ function decorateThinking(ctx, engine, blocks, popover, scheduler) {
         if (disposed) return;
         state.info = next;
         bar.hidden = !next.open;
-        if (!next.open) popover.closeFor(settings);
+        if (!next.open) {
+          popover.closeFor(settings);
+          resetCopyFeedback(state, true);
+        }
+        syncCopyButton(state);
         schedule(state, false);
       },
       dispose
@@ -1943,7 +1965,82 @@ function revealOriginal(state) {
   for (const node of state.body.querySelectorAll("[data-ekdp-kct-hidden]")) node.removeAttribute("data-ekdp-kct-hidden");
   for (const wrapper of state.rawTextWrappers.splice(0)) wrapper.replaceWith(...wrapper.childNodes);
 }
+function readTranslatedText(state) {
+  return state.rendered && !state.skipped && state.copyText?.trim() ? state.copyText : "";
+}
+function copyErrorHint(state) {
+  return state.view === "translated" ? "复制失败，请手动选择译文" : "复制失败，请切到译文后手动选择";
+}
+function resetCopyFeedback(state, cancelPending = false) {
+  if (state.copyTimer) {
+    clearTimeout(state.copyTimer);
+    state.copyTimer = 0;
+  }
+  if (cancelPending) state.copySeq = (state.copySeq ?? 0) + 1;
+  state.copyFeedback = "";
+  if (state.copy) {
+    state.copy.textContent = COPY_LABEL;
+    state.copy.title = COPY_LABEL;
+    state.copy.setAttribute("aria-label", COPY_LABEL);
+    delete state.copy.dataset.state;
+  }
+  if (state.copyNote) {
+    state.copyNote.textContent = "";
+    state.copyNote.hidden = true;
+  }
+}
+function showCopyResult(state, kind, message = "") {
+  if (state.disposed || !state.copy) return;
+  if (state.copyTimer) {
+    clearTimeout(state.copyTimer);
+    state.copyTimer = 0;
+  }
+  state.copyFeedback = kind;
+  state.copy.dataset.state = kind;
+  if (kind === "copied") {
+    state.copy.textContent = "已复制";
+    state.copy.title = "已复制译文";
+    state.copy.setAttribute("aria-label", "已复制译文");
+    if (state.copyNote) {
+      state.copyNote.textContent = "";
+      state.copyNote.hidden = true;
+    }
+    state.copyTimer = setTimeout(() => {
+      state.copyTimer = 0;
+      if (!state.disposed && state.copyFeedback === "copied") resetCopyFeedback(state);
+    }, COPY_RESET_MS);
+    return;
+  }
+  const hint = message || copyErrorHint(state);
+  state.copy.textContent = "复制失败";
+  state.copy.title = hint;
+  state.copy.setAttribute("aria-label", hint);
+  if (state.copyNote) {
+    state.copyNote.textContent = hint;
+    state.copyNote.hidden = false;
+  }
+}
+function syncCopyButton(state) {
+  if (!state.copy) return;
+  const available = Boolean(readTranslatedText(state));
+  state.copy.hidden = !available;
+  if (!available) resetCopyFeedback(state, true);
+}
+async function copyTranslation(state) {
+  const text = readTranslatedText(state);
+  if (state.disposed || !text) return;
+  resetCopyFeedback(state, true);
+  const seq = state.copySeq;
+  let result = "copied";
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    result = "error";
+  }
+  if (!state.disposed && seq === state.copySeq && text === readTranslatedText(state)) showCopyResult(state, result);
+}
 function setView(state, view) {
+  const prevView = state.view;
   state.view = view;
   state.block.setAttribute("data-ekdp-kct-view", view);
   if (view === "original") revealOriginal(state);
@@ -1964,6 +2061,12 @@ function setView(state, view) {
   state.toggle.setAttribute("aria-label", state.toggle.title);
   state.toggle.setAttribute("aria-pressed", String(view === "translated"));
   state.toggle.hidden = state.skipped;
+  if (state.copy) {
+    syncCopyButton(state);
+    if (prevView !== view && state.copyFeedback === "error") {
+      showCopyResult(state, "error", copyErrorHint(state));
+    }
+  }
 }
 function render(state, text, { allowSkip = true } = {}) {
   let node = state.body.querySelector(".ekdp-kct-translated");
@@ -1985,6 +2088,8 @@ function render(state, text, { allowSkip = true } = {}) {
     state.body.appendChild(node);
   }
   if (node.textContent !== text) node.textContent = text;
+  if (state.copyText !== text) resetCopyFeedback(state, true);
+  state.copyText = text;
   state.rendered = true;
   setView(state, state.preferOriginal ? "original" : "translated");
 }
@@ -2227,6 +2332,8 @@ function createSettingsPopover(ctx, engine, blocks) {
     auto.className = "ekdp-kct-check";
     const autoInput = document.createElement("input");
     autoInput.type = "checkbox";
+    autoInput.className = "ekdp-p-switch";
+    autoInput.setAttribute("role", "switch");
     autoInput.checked = engine.settings.autoTranslate !== false;
     autoInput.addEventListener("change", () => void apply({ autoTranslate: autoInput.checked }));
     auto.append(autoInput, document.createTextNode(" 展开后自动翻译"));
@@ -2314,9 +2421,9 @@ function createSettingsPopover(ctx, engine, blocks) {
     try {
       const result = await ctx.core.request("credentials.list");
       const entry = Array.isArray(result?.items) ? result.items.find((item) => item?.name === CREDENTIAL) : null;
-      node.textContent = entry?.stored ? entry.unlocked ? "密钥已保存，请求时由核心注入。" : "密钥已保存，但凭据库处于锁定状态；解锁后才能请求。" : "尚未保存密钥；多数自定义服务需要密钥。";
+      node.textContent = entry?.stored ? entry.unlocked ? "密钥已保存，当前可用，插件不留存，按设置发给所选服务。" : "密钥已保存，当前已锁定，解锁后可用。" : "尚未保存密钥，多数自定义服务需要密钥。";
     } catch (error) {
-      node.textContent = `无法读取凭据状态：${messageOf(error)}`;
+      node.textContent = `无法读取密钥状态，${messageOf(error)}`;
     }
   }
   function field(labelText, control) {

@@ -75,6 +75,8 @@ export type PluginCapabilityName =
   | "accounts:read"
   | "accounts:manage"
   | "mcp:probe"
+  | "automation:hold"
+  | "schedule:summary"
   | "automation:manage"
   | "workspace:read"
   | "extbridge:manage"
@@ -764,6 +766,8 @@ export interface PluginContext {
     approve(input: { id: string; interactionId: string; value: unknown }): Promise<unknown>;
     abort(id: string): Promise<unknown>;
     open(id: string): Promise<void>;
+    /** Open alongside the current conversation when the host's split view is enabled. */
+    openBeside?(id: string): Promise<void>;
     activeId?(): string;
     history(input: { id: string; beforeOrdinal?: number; pageSize?: number; agentId?: string }): Promise<SessionHistoryPage>;
     /**

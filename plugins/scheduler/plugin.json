@@ -1,10 +1,10 @@
 {
   "id": "kimicode-plus.scheduler",
   "name": "定时任务",
-  "version": "1.1.5",
-  "minCoreVersion": "0.2.15",
+  "version": "1.1.6",
+  "minCoreVersion": "0.2.36",
   "apiVersion": 2,
-  "description": "按设定的时间自动给指定项目发消息干活，电脑关机错过也能补跑。",
+  "description": "按设定的时间自动给指定项目发消息，关机错过可以补跑。打开会话失败时保留未读。",
   "author": "KimiCode+",
   "license": "MIT",
   "hostVersions": ["1.*"],

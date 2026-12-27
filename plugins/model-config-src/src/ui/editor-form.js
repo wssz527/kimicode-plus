@@ -12,9 +12,23 @@ export function button(doc, className, label, action, click) {
   return node;
 }
 
-export function createEditorForm({ doc, core, store, model, keys, batch = false, valid, onSave, onChange = () => {}, onClose }) {
+function readExpectedRevision(model) {
+  return typeof model?.revision === "string" && model.revision.trim() ? model.revision.trim() : undefined;
+}
+
+export function createEditorForm({ doc, core, store, model, keys, batch = false, stageOnly = false, valid, onSave, onChange = () => {}, onClose }) {
   let base = model;
   let draft = createDraftFromModel(base);
+  if (batch) {
+    draft.offEffortText = "";
+    draft.offEffortTouched = false;
+  }
+  const initialRevisions = new Map();
+  for (const key of keys) {
+    const item = !batch && key === model?.qualifiedKey ? model : store?.snapshot?.byKey?.get?.(key);
+    const rev = readExpectedRevision(item);
+    if (rev !== undefined) initialRevisions.set(key, rev);
+  }
   let patch;
   let revision = 0;
   let saving = false;
@@ -24,6 +38,9 @@ export function createEditorForm({ doc, core, store, model, keys, batch = false,
   let suggestionController;
   const composing = new Set();
   const node = createNode(doc, "div", "ekdp-mc-editor-form");
+  const readonlyNotice = createNode(doc, "p", "ekdp-mc-d-meta ekdp-mc-readonly-reason");
+  readonlyNotice.setAttribute("role", "status");
+  node.append(readonlyNotice);
   const status = createNode(doc, "p", "ekdp-mc-d-status");
   status.setAttribute("role", "status");
   const preview = createNode(doc, "p", "ekdp-mc-d-meta ekdp-mc-change-preview");
@@ -85,12 +102,9 @@ export function createEditorForm({ doc, core, store, model, keys, batch = false,
   for (const mode of THINKING_MODES) {
     const control = pill(modes, mode.label, { kind: "mode", mode: mode.key }, () => draft.thinking === mode.key, () => {
       draft.thinking = mode.key;
-      if (mode.key !== "toggle") draft.adaptiveThinking = false;
     });
     control.title = mode.hint;
   }
-  pill(modes, "自适应思考", { kind: "adaptive" }, () => draft.thinking === "toggle" && draft.adaptiveThinking,
-    () => { draft.adaptiveThinking = !draft.adaptiveThinking; }, () => draft.thinking === "toggle");
   const efforts = group("支持的思考强度");
   const effortControls = new Set();
   function addEffortControls() {
@@ -103,9 +117,46 @@ export function createEditorForm({ doc, core, store, model, keys, batch = false,
       }, () => draft.thinking !== "none");
     }
   }
+  const defaultEffortInfo = createNode(doc, "p", "ekdp-mc-d-meta ekdp-mc-default-effort");
+  defaultEffortInfo.setAttribute("data-ekdp-mc-info", "default-effort");
+  const offEffortWrap = createNode(doc, "div", "ekdp-mc-d-off-effort");
+  const offEffortLabel = createNode(doc, "span", "ekdp-mc-d-label", "关闭思考时使用的档位");
+  const offEffortInput = createNode(doc, "input", "ekdp-mc-d-input");
+  offEffortInput.type = "text";
+  offEffortInput.placeholder = batch ? "留空保留各模型原有设置，如 none" : "非空自定义值，如 none";
+  offEffortInput.setAttribute("autocomplete", "off");
+  offEffortInput.setAttribute("spellcheck", "false");
+  offEffortInput.setAttribute("aria-label", "关闭思考时使用的档位");
+  offEffortInput.setAttribute("data-ekdp-mc-field", "off_effort");
+  offEffortInput.addEventListener("compositionstart", () => {
+    composing.add(offEffortInput);
+    revision += 1;
+    render();
+  });
+  offEffortInput.addEventListener("compositionend", () => {
+    composing.delete(offEffortInput);
+    change(() => {
+      draft.offEffortText = offEffortInput.value;
+      draft.offEffortTouched = true;
+    });
+    tryRebase();
+  });
+  offEffortInput.addEventListener("input", event => {
+    if (!event.isComposing && !composing.has(offEffortInput)) {
+      change(() => {
+        draft.offEffortText = offEffortInput.value;
+        draft.offEffortTouched = true;
+      });
+    }
+  });
+  const offEffortMeta = createNode(doc, "p", "ekdp-mc-d-meta");
+  const offEffortIssue = createNode(doc, "p", "ekdp-mc-d-issue");
+  offEffortIssue.setAttribute("role", "status");
+  offEffortWrap.append(offEffortLabel, offEffortInput, offEffortMeta, offEffortIssue);
   const thinkSec = createNode(doc, "div", "ekdp-mc-d-sec");
   thinkSec.append(createNode(doc, "span", "ekdp-mc-d-label", "思考模式"), modes,
-    createNode(doc, "p", "ekdp-mc-d-meta", "控制模型是否在回答前思考，以及能选哪些思考强度。"), efforts);
+    createNode(doc, "p", "ekdp-mc-d-meta", "控制模型是否在回答前思考，以及能选哪些思考强度。"), efforts,
+    defaultEffortInfo, offEffortWrap);
   const top = createNode(doc, "div", "ekdp-mc-d-top");
   top.append(capSec, thinkSec);
   node.append(top);
@@ -174,7 +225,7 @@ export function createEditorForm({ doc, core, store, model, keys, batch = false,
   });
   discard.hidden = true;
   const close = onClose && button(doc, "ekdp-mc-d-quiet", "收起", "close", () => onClose(false));
-  const save = !readOnly() && button(doc, "ekdp-mc-d-primary", batch ? `保存到 ${keys.length} 个模型` : "保存", "save", () => void saveForm());
+  const save = !readOnly() && button(doc, "ekdp-mc-d-primary", stageOnly ? (batch ? `暂存到 ${keys.length} 个模型` : "暂存") : (batch ? `保存到 ${keys.length} 个模型` : "保存"), "save", () => void saveForm());
   const suggest = !batch && !readOnly() && button(doc, "ekdp-mc-tb-btn", "填入目录建议", "suggest", () => void suggestForm());
   if (suggest) {
     const suggestionBar = createNode(doc, "div", "ekdp-mc-d-suggest");
@@ -190,6 +241,9 @@ export function createEditorForm({ doc, core, store, model, keys, batch = false,
   function render() {
     const next = project();
     const locked = store.isBusy(keys);
+    const reason = readOnly() ? (base.readonlyReason || "当前模型为只读，无法直接写入配置。") : "";
+    readonlyNotice.hidden = !reason;
+    setTextIfChanged(readonlyNotice, reason);
     addEffortControls();
     for (const { control, selected, enabled } of controls) {
       const active = selected();
@@ -197,6 +251,27 @@ export function createEditorForm({ doc, core, store, model, keys, batch = false,
       control.classList.toggle("is-active", active);
       control.disabled = !editable() || !enabled();
     }
+    if (batch) {
+      defaultEffortInfo.hidden = true;
+    } else {
+      defaultEffortInfo.hidden = false;
+      setTextIfChanged(defaultEffortInfo, `当前官方默认档位：${base.defaultEffort || "未设置"}（只读，官方接口不支持直接修改）`);
+    }
+    const offValue = draft.offEffortText ?? "";
+    if (!composing.has(offEffortInput) && offEffortInput.value !== offValue) {
+      offEffortInput.value = offValue;
+    }
+    offEffortInput.readOnly = !editable();
+    const offError = next.errors.offEffort || "";
+    offEffortInput.setAttribute("aria-invalid", String(Boolean(offError)));
+    setTextIfChanged(offEffortIssue, offError);
+    offEffortIssue.hidden = !offError;
+    setTextIfChanged(
+      offEffortMeta,
+      batch
+        ? "仅非空值会批量写入；留空省略并保留各模型原有设置，不可用于清空已有值。"
+        : `当前值：${base.offEffort || "未设置"}。仅非空值可写，省略保留原值${base.offEffort ? "，不可清空已有值" : ""}。`,
+    );
     custom.hidden = !base.customCaps.length;
     setTextIfChanged(custom, base.customCaps.length ? `保留自定义能力：${base.customCaps.join("、")}` : "");
     for (const { key, input, read, shortcuts, meta, issue } of fields) {
@@ -241,6 +316,14 @@ export function createEditorForm({ doc, core, store, model, keys, batch = false,
     pendingBase = null;
     base = model;
     draft = createDraftFromModel(model);
+    if (batch) {
+      draft.offEffortText = "";
+      draft.offEffortTouched = false;
+    } else {
+      initialRevisions.clear();
+      const rev = readExpectedRevision(model);
+      if (rev !== undefined && model?.qualifiedKey) initialRevisions.set(model.qualifiedKey, rev);
+    }
     revision += 1;
     patch = null;
     setTextIfChanged(source, "");
@@ -250,7 +333,14 @@ export function createEditorForm({ doc, core, store, model, keys, batch = false,
   }
 
   function capture() {
-    return { model: base, patch: project(), revision, draft };
+    return {
+      model: base,
+      patch: project(),
+      revision,
+      draft,
+      expectedRevision: readExpectedRevision(base),
+      expectedRevisions: new Map(initialRevisions),
+    };
   }
 
   function finish(saved, result) {
@@ -274,10 +364,10 @@ export function createEditorForm({ doc, core, store, model, keys, batch = false,
       saving = false;
       return;
     }
-    report("正在保存并核对…");
+    report(stageOnly ? "正在暂存…" : "正在保存并核对…");
     render();
     try {
-      const result = await onSave(saved.patch.edit);
+      const result = await onSave(saved.patch.edit, batch ? new Map(saved.expectedRevisions) : saved.expectedRevision);
       if (!isCurrent()) return;
       if (batch) onClose(true);
       else finish(saved, result);
@@ -317,7 +407,8 @@ export function createEditorForm({ doc, core, store, model, keys, batch = false,
       }
       const before = {
         ...base, knownCaps: [...draft.caps], thinking: draft.thinking,
-        adaptiveThinking: draft.adaptiveThinking, supportEfforts: [...draft.efforts],
+        supportEfforts: [...draft.efforts],
+        offEffort: String(draft.offEffortText ?? "").trim(),
         maxContextSize: parseTokenSize(draft.contextText).value ?? base.maxContextSize,
         maxOutputSize: requested.patch.effectiveOutput,
       };

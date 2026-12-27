@@ -1,6 +1,6 @@
 # 临时免确认维护交接
 
-`kimicode-plus.pass` 1.0.6 是按需安装的官方 inline 插件，通过签名通道独立热更。`apiVersion` 为 2，`minCoreVersion` 为 `0.2.15`，适用宿主 `1.*`。
+`kimicode-plus.pass` 1.0.7 是按需安装的官方 inline 插件，通过签名通道独立热更。`apiVersion` 为 2，`minCoreVersion` 为 `0.2.15`，适用宿主 `1.*`。
 
 ## 源码与发行
 
@@ -19,3 +19,5 @@ node plugins/pass-src/build/bundle.mjs --check
 - 项目脚本、测试和构建在聊天中逐次确认。Git 自动放行使用逐子命令审批表。审计和表单偏好分别使用 `pass.auditLog` 和 `pass.formPrefs`。
 
 独立验证入口为 `web/tests/plugin-pass-v2.test.ts` 和 `web/tests/plugin-pass.test.ts`。并行改版用 `work/` 下独立 TypeScript 输出目录。旧用例的 Go 测试免确认及 CAS 冲突后强写断言应由共享测试维护者与新版策略对齐。
+
+只显示可实际自动放行的规则，测试和构建仍在对话中逐次确认。

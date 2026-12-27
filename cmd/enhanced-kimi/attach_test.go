@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"enhancedkimi/internal/desktop"
+
+	"github.com/gofrs/flock"
 )
 
 func agentConfig() desktop.LaunchAgentConfig {
@@ -1071,6 +1073,526 @@ func TestRunAttachReusesFirstHealthProbeAndThrottlesBackground(t *testing.T) {
 		}
 		if calls.Load() != 2 {
 			t.Fatalf("expected exactly 2 calls (1 deferred + 1 in-process retry), got %d", calls.Load())
+		}
+	})
+}
+
+func TestRunAttachBackgroundMacOSFastRelaunch(t *testing.T) {
+	setup := func(t *testing.T, goos string) (dir, kimiHome string, args []string, healthHits *atomic.Int64) {
+		t.Helper()
+		dir = t.TempDir()
+		kimiHome = t.TempDir()
+		token := strings.Repeat("m", 48)
+		healthHits = &atomic.Int64{}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/enhance/v1/health" && r.Header.Get("Authorization") == "Bearer "+token {
+				healthHits.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"status":"OK"}`))
+				return
+			}
+			w.WriteHeader(http.StatusUnauthorized)
+		}))
+		t.Cleanup(srv.Close)
+
+		rtRaw, err := json.Marshal(map[string]any{
+			"url": srv.URL, "pairingToken": token, "version": "0.2.34", "pid": os.Getpid(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "runtime.json"), rtRaw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(kimiHome, "server.token"), []byte("tok1"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		prevGOOS := bgAttachGOOS
+		prevProcID := bgProcessIdentity
+		prevFindPID := bgFindMainPID
+		prevNow := attachNow
+		prevAttach := attachOnce
+		prevStdout := attachStdout
+		bgAttachGOOS = goos
+		attachStdout = io.Discard
+		t.Cleanup(func() {
+			bgAttachGOOS = prevGOOS
+			bgProcessIdentity = prevProcID
+			bgFindMainPID = prevFindPID
+			attachNow = prevNow
+			attachOnce = prevAttach
+			attachStdout = prevStdout
+		})
+
+		args = []string{"--background", "--data-dir", dir, "--kimi-home", kimiHome, "--allow-daily-instance"}
+		return dir, kimiHome, args, healthHits
+	}
+
+	writeInstalledState := func(t *testing.T, dir string, pid int, started string, modTime time.Time) {
+		t.Helper()
+		raw, err := json.Marshal(map[string]any{
+			"status":      "installed",
+			"corePid":     os.Getpid(),
+			"hostPid":     pid,
+			"hostStarted": started,
+			"attachKey":   "stable-key",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "attach-state.json")
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if !modTime.IsZero() {
+			if err := os.Chtimes(path, modTime, modTime); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	t.Run("same host stays throttled with single-PID probe; new PID or reused PID with new start time retries immediately without force", func(t *testing.T) {
+		dir, _, args, healthHits := setup(t, "darwin")
+		t0 := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+		now := t0
+		attachNow = func() time.Time { return now }
+
+		curPID := 1001
+		curStarted := "Sat Dec 26 10:00:00 2026"
+		writeInstalledState(t, dir, curPID, curStarted, t0)
+
+		var pidProbeCalls, findPIDCalls atomic.Int64
+		bgProcessIdentity = func(_ context.Context, pid int) (desktop.ProcessInfo, error) {
+			pidProbeCalls.Add(1)
+			if pid != curPID {
+				return desktop.ProcessInfo{}, errors.New("宿主进程不存在")
+			}
+			return desktop.ProcessInfo{PID: curPID, Started: curStarted, Executable: desktop.KimiExecutable}, nil
+		}
+		bgFindMainPID = func(_ context.Context, _ string) (int, error) {
+			findPIDCalls.Add(1)
+			return curPID, nil
+		}
+
+		var gotOpts []desktop.AttachOptions
+		attachOnce = func(_ context.Context, opts desktop.AttachOptions) (*desktop.AttachResult, error) {
+			gotOpts = append(gotOpts, opts)
+			return nil, nil
+		}
+
+		// 1. Initial background run records healthy throttle window anchored to (1001, S1).
+		if err := runAttach(args); err != nil {
+			t.Fatalf("initial bg run: %v", err)
+		}
+		if len(gotOpts) != 1 || healthHits.Load() != 1 {
+			t.Fatalf("after initial run: calls=%d healthHits=%d", len(gotOpts), healthHits.Load())
+		}
+		if pidProbeCalls.Load() != 0 || findPIDCalls.Load() != 0 {
+			t.Fatalf("initial run with complete attach-state.json should do 0 host probes, got pid=%d find=%d", pidProbeCalls.Load(), findPIDCalls.Load())
+		}
+
+		// 2. 15s later with unchanged mtimes and unchanged host -> throttled via single-PID check (0 FindMainPID scans).
+		now = now.Add(15 * time.Second)
+		if err := runAttach(args); err != nil {
+			t.Fatalf("same-host throttled run: %v", err)
+		}
+		if len(gotOpts) != 1 || healthHits.Load() != 1 {
+			t.Fatalf("unchanged host was not throttled: calls=%d healthHits=%d", len(gotOpts), healthHits.Load())
+		}
+		if pidProbeCalls.Load() != 1 || findPIDCalls.Load() != 0 {
+			t.Fatalf("unchanged host should use single-PID fast path only: pid=%d find=%d", pidProbeCalls.Load(), findPIDCalls.Load())
+		}
+
+		// 3. 20s later (still inside 45s window): host relaunches with new PID, all 3 file mtimes unchanged -> retries immediately with SkipCurrent=true.
+		now = now.Add(5 * time.Second)
+		curPID = 2002
+		curStarted = "Sat Dec 26 10:00:20 2026"
+		if err := runAttach(args); err != nil {
+			t.Fatalf("fast relaunch new-PID run: %v", err)
+		}
+		if len(gotOpts) != 2 || !gotOpts[1].SkipCurrent {
+			t.Fatalf("fast relaunch new PID did not retry with SkipCurrent=true: %+v", gotOpts)
+		}
+
+		// 4. 5s later with new host 2002 still alive -> throttled again.
+		now = now.Add(5 * time.Second)
+		findBefore := findPIDCalls.Load()
+		if err := runAttach(args); err != nil {
+			t.Fatalf("post-relaunch same-host run: %v", err)
+		}
+		if len(gotOpts) != 2 || findPIDCalls.Load() != findBefore {
+			t.Fatalf("post-relaunch unchanged host was not throttled via fast path: calls=%d findDelta=%d", len(gotOpts), findPIDCalls.Load()-findBefore)
+		}
+
+		// 5. 5s later (still inside 45s window): same PID 2002 reused with new birth time, mtimes unchanged -> retries immediately.
+		now = now.Add(5 * time.Second)
+		curStarted = "Sat Dec 26 10:00:30 2026"
+		if err := runAttach(args); err != nil {
+			t.Fatalf("reused-PID new-start run: %v", err)
+		}
+		if len(gotOpts) != 3 || !gotOpts[2].SkipCurrent {
+			t.Fatalf("PID reuse with changed start time did not retry with SkipCurrent=true: %+v", gotOpts)
+		}
+	})
+
+	t.Run("same failure after fast relaunch keeps bounded backoff while another relaunch retries immediately", func(t *testing.T) {
+		dir, _, args, _ := setup(t, "darwin")
+		t0 := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+		now := t0
+		attachNow = func() time.Time { return now }
+
+		curPID := 1001
+		curStarted := "Sat Dec 26 10:00:00 2026"
+		writeInstalledState(t, dir, curPID, curStarted, t0)
+
+		bgProcessIdentity = func(_ context.Context, pid int) (desktop.ProcessInfo, error) {
+			if pid != curPID {
+				return desktop.ProcessInfo{}, errors.New("宿主进程不存在")
+			}
+			return desktop.ProcessInfo{PID: curPID, Started: curStarted, Executable: desktop.KimiExecutable}, nil
+		}
+		bgFindMainPID = func(_ context.Context, _ string) (int, error) { return curPID, nil }
+
+		var calls int
+		var nextErr error
+		attachOnce = func(_ context.Context, opts desktop.AttachOptions) (*desktop.AttachResult, error) {
+			calls++
+			if !opts.SkipCurrent {
+				t.Errorf("background attach must preserve SkipCurrent=true")
+			}
+			if nextErr != nil {
+				return nil, nextErr
+			}
+			return nil, nil
+		}
+
+		// Initial healthy attach on host 1001.
+		if err := runAttach(args); err != nil {
+			t.Fatalf("initial run: %v", err)
+		}
+		if calls != 1 {
+			t.Fatalf("expected 1 call, got %d", calls)
+		}
+
+		// Fast relaunch to host 2002 within 45s -> retries immediately, fails with transient error.
+		now = now.Add(10 * time.Second)
+		curPID = 2002
+		curStarted = "Sat Dec 26 10:00:10 2026"
+		nextErr = errors.New("transient host failure")
+		if err := runAttach(args); err == nil {
+			t.Fatal("expected error from failing fast-relaunch attach")
+		}
+		if calls != 2 {
+			t.Fatalf("fast relaunch did not retry immediately: calls=%d", calls)
+		}
+
+		// 10s later, still host 2002 (same failure) -> bounded 30s backoff skips.
+		now = now.Add(10 * time.Second)
+		if err := runAttach(args); err != nil {
+			t.Fatalf("backoff run should return nil silently, got %v", err)
+		}
+		if calls != 2 {
+			t.Fatalf("same failing host bypassed 30s backoff: calls=%d", calls)
+		}
+
+		// 25s later (35s after first failure) -> backoff expired, retries and fails again -> 60s backoff.
+		now = now.Add(25 * time.Second)
+		if err := runAttach(args); err == nil {
+			t.Fatal("expected second failure")
+		}
+		if calls != 3 {
+			t.Fatalf("expected retry after 30s backoff, got calls=%d", calls)
+		}
+
+		// 40s later (inside 60s second-stage backoff), still host 2002 -> skipped.
+		now = now.Add(40 * time.Second)
+		if err := runAttach(args); err != nil {
+			t.Fatalf("second-stage backoff run should return nil, got %v", err)
+		}
+		if calls != 3 {
+			t.Fatalf("same failing host bypassed 60s backoff: calls=%d", calls)
+		}
+
+		// 5s later (still inside 60s backoff), user relaunches again to host 3003 -> retries immediately and recovers.
+		now = now.Add(5 * time.Second)
+		curPID = 3003
+		curStarted = "Sat Dec 26 10:01:30 2026"
+		nextErr = nil
+		if err := runAttach(args); err != nil {
+			t.Fatalf("new host 3003 recovery run failed: %v", err)
+		}
+		if calls != 4 {
+			t.Fatalf("new host 3003 did not bypass stale backoff: calls=%d", calls)
+		}
+	})
+
+	t.Run("transient probe unreachable does not bypass throttle or trigger forced reinject", func(t *testing.T) {
+		dir, _, args, healthHits := setup(t, "darwin")
+		t0 := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+		now := t0
+		attachNow = func() time.Time { return now }
+		writeInstalledState(t, dir, 1001, "Sat Dec 26 10:00:00 2026", t0)
+
+		probeErr := errors.New("ps temporarily unavailable")
+		bgProcessIdentity = func(_ context.Context, _ int) (desktop.ProcessInfo, error) {
+			return desktop.ProcessInfo{}, probeErr
+		}
+		bgFindMainPID = func(_ context.Context, _ string) (int, error) {
+			return 0, probeErr
+		}
+
+		var calls int
+		attachOnce = func(_ context.Context, _ desktop.AttachOptions) (*desktop.AttachResult, error) {
+			calls++
+			return nil, nil
+		}
+
+		if err := runAttach(args); err != nil {
+			t.Fatalf("initial run: %v", err)
+		}
+		now = now.Add(15 * time.Second)
+		if err := runAttach(args); err != nil {
+			t.Fatalf("unreachable-probe run: %v", err)
+		}
+		if calls != 1 || healthHits.Load() != 1 {
+			t.Fatalf("transient probe failure wrongly bypassed healthy throttle: calls=%d healthHits=%d", calls, healthHits.Load())
+		}
+	})
+
+	t.Run("non-macOS preserves original throttle without host process probes", func(t *testing.T) {
+		dir, _, args, healthHits := setup(t, "linux")
+		t0 := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+		now := t0
+		attachNow = func() time.Time { return now }
+		writeInstalledState(t, dir, 1001, "Sat Dec 26 10:00:00 2026", t0)
+
+		var probeCalls atomic.Int64
+		bgProcessIdentity = func(_ context.Context, _ int) (desktop.ProcessInfo, error) {
+			probeCalls.Add(1)
+			return desktop.ProcessInfo{PID: 2002, Started: "Sat Dec 26 10:00:15 2026"}, nil
+		}
+		bgFindMainPID = func(_ context.Context, _ string) (int, error) {
+			probeCalls.Add(1)
+			return 2002, nil
+		}
+
+		var calls int
+		attachOnce = func(_ context.Context, _ desktop.AttachOptions) (*desktop.AttachResult, error) {
+			calls++
+			return nil, nil
+		}
+
+		if err := runAttach(args); err != nil {
+			t.Fatalf("initial non-mac run: %v", err)
+		}
+		now = now.Add(15 * time.Second)
+		if err := runAttach(args); err != nil {
+			t.Fatalf("throttled non-mac run: %v", err)
+		}
+		if calls != 1 || healthHits.Load() != 1 || probeCalls.Load() != 0 {
+			t.Fatalf("non-macOS did not preserve original throttle: calls=%d healthHits=%d probeCalls=%d", calls, healthHits.Load(), probeCalls.Load())
+		}
+	})
+
+	t.Run("legacy throttle file without host fields falls back to attach-state.json and deduplicates concurrent relaunch workers", func(t *testing.T) {
+		dir, kimiHome, args, _ := setup(t, "darwin")
+		t0 := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+		now := t0.Add(10 * time.Second)
+		attachNow = func() time.Time { return now }
+		writeInstalledState(t, dir, 1001, "Sat Dec 26 10:00:00 2026", t0)
+
+		// Seed a legacy attach-bg-state.json without hostPid/hostStarted.
+		legacyRaw, err := json.Marshal(bgAttachThrottleState{
+			CheckedAtUnixNano:    t0.UnixNano(),
+			RuntimeMtimeUnixNano: statMtimeUnixNano(filepath.Join(dir, "runtime.json")),
+			AttachStateMtimeNano: statMtimeUnixNano(filepath.Join(dir, "attach-state.json")),
+			ServerTokenMtimeNano: statMtimeUnixNano(filepath.Join(kimiHome, "server.token")),
+			AttachStatus:         "installed",
+			Outcome:              bgOutcomeOK,
+			NextAllowedUnixNano:  t0.Add(bgAttachHealthyWindow).UnixNano(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, bgAttachThrottleFile), legacyRaw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		bgProcessIdentity = func(_ context.Context, pid int) (desktop.ProcessInfo, error) {
+			if pid == 2002 {
+				return desktop.ProcessInfo{PID: 2002, Started: "Sat Dec 26 10:00:10 2026", Executable: desktop.KimiExecutable}, nil
+			}
+			return desktop.ProcessInfo{}, errors.New("宿主进程不存在")
+		}
+		bgFindMainPID = func(_ context.Context, _ string) (int, error) { return 2002, nil }
+
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var calls atomic.Int64
+		attachOnce = func(_ context.Context, _ desktop.AttachOptions) (*desktop.AttachResult, error) {
+			if calls.Add(1) == 1 {
+				close(entered)
+				<-release
+			}
+			return nil, nil
+		}
+
+		errCh := make(chan error, 1)
+		go func() { errCh <- runAttach(args) }()
+		<-entered
+
+		// Second concurrent worker arriving during in-flight relaunch must deduplicate.
+		if err := runAttach(args); err != nil {
+			t.Fatalf("second concurrent worker failed: %v", err)
+		}
+		close(release)
+		if err := <-errCh; err != nil {
+			t.Fatalf("first worker failed: %v", err)
+		}
+		if calls.Load() != 1 {
+			t.Fatalf("concurrent fast-relaunch workers did not deduplicate: calls=%d", calls.Load())
+		}
+	})
+
+	t.Run("first background attempt fails after mid-attempt host relaunch without inheriting backoff and probes run unlocked", func(t *testing.T) {
+		dir, _, args, _ := setup(t, "darwin")
+		t0 := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+		now := t0
+		attachNow = func() time.Time { return now }
+
+		curPID := 1001
+		curStarted := "Sat Dec 26 10:00:00 2026"
+		assertThrottleUnlocked := func() {
+			probeLock := flock.New(filepath.Join(dir, bgAttachThrottleLockFile))
+			locked, err := probeLock.TryLock()
+			if err != nil {
+				t.Errorf("probe TryLock error: %v", err)
+				_ = probeLock.Close()
+				return
+			}
+			if !locked {
+				t.Errorf("host process probe ran while holding %s", bgAttachThrottleLockFile)
+				_ = probeLock.Close()
+				return
+			}
+			_ = probeLock.Close()
+		}
+		bgProcessIdentity = func(_ context.Context, pid int) (desktop.ProcessInfo, error) {
+			assertThrottleUnlocked()
+			if pid != curPID {
+				return desktop.ProcessInfo{}, errors.New("宿主进程不存在")
+			}
+			return desktop.ProcessInfo{PID: curPID, Started: curStarted, Executable: desktop.KimiExecutable}, nil
+		}
+		bgFindMainPID = func(_ context.Context, _ string) (int, error) {
+			assertThrottleUnlocked()
+			return curPID, nil
+		}
+
+		var gotOpts []desktop.AttachOptions
+		attachOnce = func(_ context.Context, opts desktop.AttachOptions) (*desktop.AttachResult, error) {
+			gotOpts = append(gotOpts, opts)
+			if len(gotOpts) == 1 {
+				// Host restarts mid-attempt while the first background attempt for old PID 1001 fails.
+				// MarkAttachStateRecorded keeps all 3 tracked files' mtimes unchanged.
+				curPID = 2002
+				curStarted = "Sat Dec 26 10:00:05 2026"
+				return nil, desktop.MarkAttachStateRecorded(errors.New("old host 1001 exited mid-attach"))
+			}
+			// Second attempt targets new host 2002 and also fails transiently to verify same-host backoff.
+			return nil, desktop.MarkAttachStateRecorded(errors.New("new host 2002 transient failure"))
+		}
+
+		// 1. First background attempt (no prior attach-state.json / attach-bg-state.json) fails after relaunch.
+		if err := runAttach(args); err == nil {
+			t.Fatal("expected first attempt to fail")
+		}
+		if len(gotOpts) != 1 {
+			t.Fatalf("expected 1 attempt, got %d", len(gotOpts))
+		}
+		state, ok := readBGAttachThrottleState(dir)
+		if !ok {
+			t.Fatal("expected attach-bg-state.json to be written")
+		}
+		if state.HostPID != 1001 || state.HostStarted != "Sat Dec 26 10:00:00 2026" {
+			t.Fatalf("failed attempt recorded post-relaunch host instead of attempt-start host: %+v", state)
+		}
+
+		// 2. 5s later (inside 30s error backoff), all 3 file mtimes unchanged -> new host 2002 must retry immediately.
+		now = now.Add(5 * time.Second)
+		if err := runAttach(args); err == nil {
+			t.Fatal("expected second attempt to return its transient error")
+		}
+		if len(gotOpts) != 2 || !gotOpts[1].SkipCurrent {
+			t.Fatalf("new host 2002 inherited old host backoff or lost SkipCurrent=true: %+v", gotOpts)
+		}
+		state, ok = readBGAttachThrottleState(dir)
+		if !ok || state.HostPID != 2002 || state.HostStarted != "Sat Dec 26 10:00:05 2026" {
+			t.Fatalf("second failure did not anchor backoff to host 2002: %+v", state)
+		}
+
+		// 3. 10s later (inside backoff), still failing host 2002 with unchanged mtimes -> same-failure backoff skips.
+		now = now.Add(10 * time.Second)
+		if err := runAttach(args); err != nil {
+			t.Fatalf("same-host backoff run should return nil silently, got %v", err)
+		}
+		if len(gotOpts) != 2 {
+			t.Fatalf("same failing host 2002 bypassed backoff: calls=%d", len(gotOpts))
+		}
+	})
+
+	t.Run("first background attempt starting with no live host does not stamp late-starting host as failed", func(t *testing.T) {
+		dir, _, args, _ := setup(t, "darwin")
+		t0 := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+		now := t0
+		attachNow = func() time.Time { return now }
+
+		curPID := 0
+		curStarted := ""
+		bgProcessIdentity = func(_ context.Context, pid int) (desktop.ProcessInfo, error) {
+			if curPID == 0 || pid != curPID {
+				return desktop.ProcessInfo{}, errors.New("宿主进程不存在")
+			}
+			return desktop.ProcessInfo{PID: curPID, Started: curStarted, Executable: desktop.KimiExecutable}, nil
+		}
+		bgFindMainPID = func(_ context.Context, _ string) (int, error) {
+			if curPID == 0 {
+				return 0, errors.New("需要且只能找到一个 Kimi Code 主进程，实际找到 0 个")
+			}
+			return curPID, nil
+		}
+
+		var calls int
+		attachOnce = func(_ context.Context, opts desktop.AttachOptions) (*desktop.AttachResult, error) {
+			calls++
+			if !opts.SkipCurrent {
+				t.Errorf("background attach must preserve SkipCurrent=true")
+			}
+			if calls == 1 {
+				// Host launches mid-attempt while the initial no-host attempt fails.
+				curPID = 2002
+				curStarted = "Sat Dec 26 10:00:05 2026"
+				return nil, desktop.MarkAttachStateRecorded(errors.New("no host running"))
+			}
+			return nil, nil
+		}
+
+		if err := runAttach(args); err == nil {
+			t.Fatal("expected initial no-host attempt to fail")
+		}
+		state, ok := readBGAttachThrottleState(dir)
+		if !ok || state.HostPID != 0 || state.HostStarted != "" {
+			t.Fatalf("late-starting host was wrongly stamped onto initial failure: %+v", state)
+		}
+
+		// 5s later (inside 30s backoff), all 3 file mtimes unchanged -> newly launched host 2002 retries immediately.
+		now = now.Add(5 * time.Second)
+		if err := runAttach(args); err != nil {
+			t.Fatalf("retry for newly started host 2002 failed: %v", err)
+		}
+		if calls != 2 {
+			t.Fatalf("newly started host 2002 inherited no-host failure backoff: calls=%d", calls)
 		}
 	})
 }

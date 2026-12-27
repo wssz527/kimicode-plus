@@ -39,6 +39,8 @@ export function mountExportView(doc, body, store) {
   const paths = checkbox(doc, "遮盖文件路径和内网地址（收藏也使用此设置）", checked => {
     void store.mutatePrefs({ exportRedactPaths: checked });
   });
+  paths.input.className = "ekdp-p-switch";
+  paths.input.setAttribute("role", "switch");
   const sessionStatus = el(doc, "div", "ekdp-snip-card-meta");
   const selection = el(doc, "div", "ekdp-snip-stack");
   const selectionActions = el(doc, "div", "ekdp-snip-toolbar");

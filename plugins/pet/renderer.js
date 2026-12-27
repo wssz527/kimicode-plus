@@ -1,7 +1,7 @@
 /* 由 plugins/pet-src/build/bundle.mjs 生成 */
 
 // plugins/pet-src/src/styles/pet.css
-var pet_default = '.ekdp-pet-floating { pointer-events: none; font-family: var(--ekdp-font-ui); }\n:where(.ekdp-pet-floating) * { box-sizing: border-box; }\n:where(.ekdp-pet-floating) .pet-stage { position: fixed; left: 0; top: 0; pointer-events: auto; user-select: none; touch-action: none; display: inline-flex; flex-direction: column; align-items: center; z-index: 9300; will-change: transform; -webkit-app-region: no-drag; }\n:where(.ekdp-pet-floating) .pet-stage.is-hidden { display: none; }\n:where(.ekdp-pet-floating) .pet-stage.is-snapping { transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1); }\n:where(.ekdp-pet-floating) .pet-body-btn { position: relative; display: inline-flex; align-items: center; justify-content: center; padding: 0; margin: 0; border: none; background: transparent; border-radius: var(--ekdp-radius-lg); cursor: grab; outline: none; transition: transform 140ms ease; }\n:where(.ekdp-pet-floating) .pet-body-btn:hover { transform: translateY(-1px); }\n:where(.ekdp-pet-floating) .pet-body-btn.is-dragging { cursor: grabbing; transform: scale(1.04); }\n:where(.ekdp-pet-floating) .pet-body-btn:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 2px; }\n:where(.ekdp-pet-floating) .pet-canvas { display: block; image-rendering: pixelated; image-rendering: crisp-edges; pointer-events: none; }\n:where(.ekdp-pet-floating) .pet-status-dot { position: absolute; right: 2px; bottom: 2px; width: 9px; height: 9px; border-radius: 999px; border: 1.5px solid var(--ekdp-surface); background: transparent; opacity: 0; transition: opacity 150ms ease, background-color 150ms ease; pointer-events: none; }\n:where(.ekdp-pet-floating) .pet-status-dot.is-work { opacity: 1; background: var(--ekdp-accent); }\n:where(.ekdp-pet-floating) .pet-status-dot.is-approve { opacity: 1; background: var(--ekdp-warning); }\n:where(.ekdp-pet-floating) .pet-status-dot.is-error { opacity: 1; background: var(--ekdp-danger); }\n:where(.ekdp-pet-floating) .pet-bubble { position: absolute; bottom: calc(100% + 8px); display: none; align-items: center; gap: 6px; max-width: 248px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); color: var(--ekdp-text); box-shadow: var(--ekdp-shadow-md); font-size: 12px; line-height: 1.35; white-space: nowrap; pointer-events: auto; z-index: 2; }\n:where(.ekdp-pet-floating) .pet-bubble.is-visible { display: inline-flex; }\n:where(.ekdp-pet-floating) .pet-bubble.align-left { left: 0; }\n:where(.ekdp-pet-floating) .pet-bubble.align-right { right: 0; }\n:where(.ekdp-pet-floating) .pet-bubble.pos-below { bottom: auto; top: calc(100% + 8px); }\n:where(.ekdp-pet-floating) .pet-bubble.is-approve { border-color: color-mix(in srgb, var(--ekdp-warning) 46%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-warning) 14%, var(--ekdp-surface)); color: var(--ekdp-warning); font-weight: 600; }\n:where(.ekdp-pet-floating) .pet-bubble.is-error { border-color: color-mix(in srgb, var(--ekdp-danger) 46%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-danger) 14%, var(--ekdp-surface)); color: var(--ekdp-danger); font-weight: 500; }\n:where(.ekdp-pet-floating) .pet-bubble-main { display: inline-flex; align-items: center; gap: 6px; border: none; padding: 0; margin: 0; background: transparent; color: inherit; font: inherit; cursor: default; min-width: 0; text-align: left; }\n:where(.ekdp-pet-floating) .pet-bubble-main.is-clickable { cursor: pointer; }\n:where(.ekdp-pet-floating) .pet-bubble-main.is-clickable:hover { text-decoration: underline; }\n:where(.ekdp-pet-floating) .pet-bubble-main:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 2px; border-radius: var(--ekdp-radius-sm); }\n:where(.ekdp-pet-floating) .pet-bubble-text { overflow: hidden; text-overflow: ellipsis; max-width: 205px; }\n:where(.ekdp-pet-floating) .pet-bubble-pulse { width: 7px; height: 7px; border-radius: 999px; background: currentColor; flex-shrink: 0; }\n:where(.ekdp-pet-floating) .pet-bubble-close { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; padding: 0; border: none; border-radius: var(--ekdp-radius-sm); background: transparent; color: inherit; opacity: 0.72; cursor: pointer; flex-shrink: 0; }\n:where(.ekdp-pet-floating) .pet-bubble-close:hover { opacity: 1; background: rgba(127, 127, 127, 0.14); }\n:where(.ekdp-pet-floating) .pet-mini-bar { position: absolute; top: calc(100% + 4px); display: inline-flex; align-items: center; gap: 2px; padding: 3px; border-radius: 6px; border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); box-shadow: var(--ekdp-shadow-md); opacity: 0; pointer-events: none; transform: translateY(-2px); transition: opacity 140ms ease, transform 140ms ease; z-index: 3; }\n:where(.ekdp-pet-floating) .pet-mini-bar::before { content: ""; position: absolute; left: -6px; right: -6px; top: -10px; height: 12px; background: transparent; }\n:where(.ekdp-pet-floating) .pet-stage:hover .pet-mini-bar, :where(.ekdp-pet-floating) .pet-stage:focus-within .pet-mini-bar { opacity: 1; pointer-events: auto; transform: translateY(0); }\n:where(.ekdp-pet-floating) .pet-stage.is-dragging .pet-mini-bar { opacity: 0; pointer-events: none; }\n:where(.ekdp-pet-floating) .pet-mini-bar.pos-above { top: auto; bottom: calc(100% + 4px); }\n:where(.ekdp-pet-floating) .pet-mini-bar.pos-above::before { top: auto; bottom: -10px; height: 12px; }\n:where(.ekdp-pet-floating) .pet-mini-bar.pos-side-left { top: 50%; bottom: auto; left: auto; right: calc(100% + 4px); transform: translateY(-50%) translateX(2px); }\n:where(.ekdp-pet-floating) .pet-mini-bar.pos-side-left::before { top: -6px; bottom: -6px; left: auto; right: -10px; width: 12px; height: auto; }\n:where(.ekdp-pet-floating) .pet-stage:hover .pet-mini-bar.pos-side-left, :where(.ekdp-pet-floating) .pet-stage:focus-within .pet-mini-bar.pos-side-left { transform: translateY(-50%) translateX(0); }\n:where(.ekdp-pet-floating) .pet-mini-bar.pos-side-right { top: 50%; bottom: auto; left: calc(100% + 4px); right: auto; transform: translateY(-50%) translateX(-2px); }\n:where(.ekdp-pet-floating) .pet-mini-bar.pos-side-right::before { top: -6px; bottom: -6px; left: -10px; right: auto; width: 12px; height: auto; }\n:where(.ekdp-pet-floating) .pet-stage:hover .pet-mini-bar.pos-side-right, :where(.ekdp-pet-floating) .pet-stage:focus-within .pet-mini-bar.pos-side-right { transform: translateY(-50%) translateX(0); }\n:where(.ekdp-pet-floating) .pet-mini-btn { border: none; background: transparent; color: var(--ekdp-text-muted); font-family: var(--ekdp-font-ui); font-size: 11px; font-weight: 500; padding: 3px 6px; border-radius: var(--ekdp-radius-sm); cursor: pointer; white-space: nowrap; }\n:where(.ekdp-pet-floating) .pet-mini-btn:hover { background: var(--ekdp-bg-secondary); color: var(--ekdp-text); }\n:where(.ekdp-pet-floating) .pet-mini-btn:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }\n@media (prefers-reduced-motion: reduce) {\n  :where(.ekdp-pet-floating) .pet-stage.is-snapping, :where(.ekdp-pet-floating) .pet-body-btn, :where(.ekdp-pet-floating) .pet-mini-bar, :where(.ekdp-pet-floating) .pet-status-dot { transition: none; }\n}\n/* === PET_PANEL_CSS === */\n.ekdp-pet-panel { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; height: 100%; color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: 13px; line-height: 1.45; }\n:where(.ekdp-pet-panel) * { box-sizing: border-box; }\n:where(.ekdp-pet-panel) .pet-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--ekdp-bg); color: var(--ekdp-text); overflow: hidden; }\n:where(.ekdp-pet-panel) .pet-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 11px 12px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg); flex-shrink: 0; flex-wrap: wrap; }\n:where(.ekdp-pet-panel) .pet-head-left { display: flex; align-items: center; gap: 8px; min-width: 0; }\n:where(.ekdp-pet-panel) .pet-head-icon { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 6px; background: color-mix(in srgb, var(--ekdp-accent) 12%, transparent); color: var(--ekdp-accent); flex-shrink: 0; }\n:where(.ekdp-pet-panel) .pet-title { color: var(--ekdp-text); white-space: nowrap; }\n:where(.ekdp-pet-panel) .pet-head-actions { display: flex; align-items: center; gap: 6px; }\n:where(.ekdp-pet-panel) .pet-body { display: flex; flex-direction: column; gap: 12px; padding: 12px; overflow-y: auto; flex: 1 1 auto; min-height: 0; }\n:where(.ekdp-pet-panel) .pet-card { display: flex; flex-direction: column; gap: 10px; padding: 11px 12px; }\n:where(.ekdp-pet-panel) .pet-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n:where(.ekdp-pet-panel) .pet-card-title { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--ekdp-text); }\n:where(.ekdp-pet-panel) .pet-sub { font-size: 11.5px; color: var(--ekdp-text-muted); }\n:where(.ekdp-pet-panel) .pet-badge { gap: 4px; background: var(--ekdp-bg-secondary); color: var(--ekdp-text-muted); }\n:where(.ekdp-pet-panel) .pet-badge.is-accent { background: color-mix(in srgb, var(--ekdp-accent) 13%, transparent); color: var(--ekdp-accent); }\n:where(.ekdp-pet-panel) .pet-badge.is-warn { background: color-mix(in srgb, var(--ekdp-warning) 16%, transparent); color: var(--ekdp-warning); }\n:where(.ekdp-pet-panel) .pet-badge.is-danger { background: color-mix(in srgb, var(--ekdp-danger) 16%, transparent); color: var(--ekdp-danger); }\n:where(.ekdp-pet-panel) .pet-badge.is-success { background: color-mix(in srgb, var(--ekdp-success) 15%, transparent); color: var(--ekdp-success); }\n:where(.ekdp-pet-panel) .pet-btn:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }\n:where(.ekdp-pet-panel) .pet-btn.is-primary { border-color: var(--ekdp-accent); }\n:where(.ekdp-pet-panel) .pet-btn.is-primary:hover:not(:disabled) { filter: brightness(1.06); }\n:where(.ekdp-pet-panel) .pet-btn.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 40%, transparent); }\n:where(.ekdp-pet-panel) .pet-btn.is-ghost { border-color: transparent; }\n:where(.ekdp-pet-panel) .pet-guide { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--ekdp-accent) 32%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-accent) 7%, var(--ekdp-surface)); }\n:where(.ekdp-pet-panel) .pet-guide-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }\n:where(.ekdp-pet-panel) .pet-guide-title { font-size: 12.5px; font-weight: 600; color: var(--ekdp-text); }\n:where(.ekdp-pet-panel) .pet-guide-desc { font-size: 11.5px; color: var(--ekdp-text-secondary); }\n:where(.ekdp-pet-panel) .pet-guide-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n:where(.ekdp-pet-panel) .pet-hidden-banner { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); font-size: 11.5px; color: var(--ekdp-text-secondary); }\n:where(.ekdp-pet-panel) .pet-sync-banner { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; border-radius: 6px; border: 1px solid color-mix(in srgb, var(--ekdp-warning) 36%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-warning) 10%, var(--ekdp-surface)); font-size: 11.5px; color: var(--ekdp-warning); }\n:where(.ekdp-pet-panel) .pet-idle-hint { font-size: 11.5px; color: var(--ekdp-text-muted); }\n:where(.ekdp-pet-panel) .pet-preview-row { display: flex; align-items: center; gap: 12px; }\n:where(.ekdp-pet-panel) .pet-preview-box { width: 78px; height: 78px; border-radius: 8px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); display: flex; align-items: center; justify-content: center; flex-shrink: 0; }\n:where(.ekdp-pet-panel) .pet-preview-canvas { display: block; image-rendering: pixelated; image-rendering: crisp-edges; }\n:where(.ekdp-pet-panel) .pet-preview-meta { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1 1 auto; }\n:where(.ekdp-pet-panel) .pet-preview-name { font-size: 13px; font-weight: 600; color: var(--ekdp-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n:where(.ekdp-pet-panel) .pet-chip-row { display: flex; flex-wrap: wrap; gap: 5px; }\n:where(.ekdp-pet-panel) .pet-chip { padding: 3px 8px; border-radius: 6px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text-muted); font-family: var(--ekdp-font-ui); font-size: 11px; cursor: pointer; transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease; }\n:where(.ekdp-pet-panel) .pet-chip:hover { color: var(--ekdp-text); background: var(--ekdp-hover); }\n:where(.ekdp-pet-panel) .pet-chip.is-active { border-color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 12%, transparent); color: var(--ekdp-accent); font-weight: 600; }\n:where(.ekdp-pet-panel) .pet-chip:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }\n:where(.ekdp-pet-panel) .pet-motion-toggle { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-ui); font-size: 11px; font-weight: 500; cursor: pointer; transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease; }\n:where(.ekdp-pet-panel) .pet-motion-toggle:hover { border-color: var(--ekdp-accent); color: var(--ekdp-text); }\n:where(.ekdp-pet-panel) .pet-motion-toggle.is-smooth { border-color: color-mix(in srgb, var(--ekdp-success) 42%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-success) 12%, transparent); color: var(--ekdp-success); }\n:where(.ekdp-pet-panel) .pet-motion-toggle:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }\n:where(.ekdp-pet-panel) .pet-motion-dot { width: 6px; height: 6px; border-radius: 999px; background: currentColor; flex-shrink: 0; }\n:where(.ekdp-pet-panel) .pet-preview-hint { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--ekdp-text-muted); }\n:where(.ekdp-pet-panel) .pet-quick-prefs { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px solid var(--ekdp-line); }\n:where(.ekdp-pet-panel) .pet-pref-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--ekdp-text-secondary); }\n:where(.ekdp-pet-panel) .pet-seg { display: inline-flex; align-items: center; gap: 3px; padding: 2px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); }\n:where(.ekdp-pet-panel) .pet-seg-btn { border: none; background: transparent; color: var(--ekdp-text-muted); font-family: var(--ekdp-font-ui); font-size: 11px; padding: 3px 8px; border-radius: var(--ekdp-radius-sm); cursor: pointer; }\n:where(.ekdp-pet-panel) .pet-seg-btn:hover { color: var(--ekdp-text); }\n:where(.ekdp-pet-panel) .pet-seg-btn.is-active { background: var(--ekdp-surface); color: var(--ekdp-accent); font-weight: 600; box-shadow: var(--ekdp-shadow-sm); }\n:where(.ekdp-pet-panel) .pet-seg-btn:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }\n:where(.ekdp-pet-panel) .pet-switch { position: relative; display: inline-flex; align-items: center; width: 32px; height: 18px; padding: 2px; border-radius: 999px; border: 1px solid var(--ekdp-border); background: var(--ekdp-bg-secondary); cursor: pointer; flex-shrink: 0; transition: background-color 140ms ease, border-color 140ms ease; }\n:where(.ekdp-pet-panel) .pet-switch.is-on { border-color: transparent; background: var(--ekdp-accent); }\n:where(.ekdp-pet-panel) .pet-switch-thumb { width: 12px; height: 12px; border-radius: 999px; background: var(--ekdp-text-muted); transition: transform 140ms ease, background-color 140ms ease; }\n:where(.ekdp-pet-panel) .pet-switch.is-on .pet-switch-thumb { transform: translateX(14px); background: #ffffff; }\n:where(.ekdp-pet-panel) .pet-switch:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 2px; }\n:where(.ekdp-pet-panel) .pet-session-bar { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px; border-radius: 6px; background: var(--ekdp-bg-secondary); }\n:where(.ekdp-pet-panel) .pet-session-metrics { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; font-variant-numeric: tabular-nums; }\n:where(.ekdp-pet-panel) .pet-session-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n:where(.ekdp-pet-panel) .pet-session-list { display: flex; flex-direction: column; gap: 4px; margin-top: 2px; padding-top: 6px; border-top: 1px solid var(--ekdp-line); }\n:where(.ekdp-pet-panel) .pet-session-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 4px 6px; border-radius: 6px; border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); color: var(--ekdp-text); font-size: 11.5px; cursor: pointer; text-align: left; }\n:where(.ekdp-pet-panel) .pet-session-row:hover { border-color: var(--ekdp-accent); background: var(--ekdp-hover); }\n:where(.ekdp-pet-panel) .pet-session-row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; min-width: 0; }\n:where(.ekdp-pet-panel) .pet-notice { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border-radius: 6px; font-size: 12px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text); }\n:where(.ekdp-pet-panel) .pet-notice.is-error { border-color: color-mix(in srgb, var(--ekdp-danger) 42%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 10%, var(--ekdp-surface)); color: var(--ekdp-danger); }\n:where(.ekdp-pet-panel) .pet-notice.is-success { border-color: color-mix(in srgb, var(--ekdp-success) 40%, transparent); background: color-mix(in srgb, var(--ekdp-success) 10%, var(--ekdp-surface)); color: var(--ekdp-success); }\n:where(.ekdp-pet-panel) .pet-import-report { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); font-size: 11.5px; }\n:where(.ekdp-pet-panel) .pet-import-report-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; color: var(--ekdp-text); }\n:where(.ekdp-pet-panel) .pet-import-list { display: flex; flex-direction: column; gap: 4px; }\n:where(.ekdp-pet-panel) .pet-import-row { display: flex; flex-direction: column; gap: 2px; padding: 5px 7px; border-radius: 6px; border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); }\n:where(.ekdp-pet-panel) .pet-import-row.is-error { border-color: color-mix(in srgb, var(--ekdp-danger) 42%, var(--ekdp-line)); }\n:where(.ekdp-pet-panel) .pet-import-row.is-ok { border-color: color-mix(in srgb, var(--ekdp-success) 42%, var(--ekdp-line)); }\n:where(.ekdp-pet-panel) .pet-import-row-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }\n:where(.ekdp-pet-panel) .pet-import-row-name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 auto; }\n:where(.ekdp-pet-panel) .pet-import-row-reason { font-size: 11px; color: var(--ekdp-danger); }\n:where(.ekdp-pet-panel) .pet-import-row-detail { font-size: 11px; color: var(--ekdp-text-muted); }\n:where(.ekdp-pet-panel) .pet-quota { display: flex; flex-direction: column; gap: 5px; }\n:where(.ekdp-pet-panel) .pet-quota-top { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; }\n:where(.ekdp-pet-panel) .pet-quota-track { height: 6px; border-radius: 999px; background: var(--ekdp-bg-secondary); overflow: hidden; }\n:where(.ekdp-pet-panel) .pet-quota-fill { height: 100%; border-radius: 999px; background: var(--ekdp-accent); }\n:where(.ekdp-pet-panel) .pet-quota-fill.is-warn { background: var(--ekdp-warning); }\n:where(.ekdp-pet-panel) .pet-quota-fill.is-danger { background: var(--ekdp-danger); }\n:where(.ekdp-pet-panel) .pet-dropzone { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 12px 10px; border-radius: 8px; border: 1.5px dashed var(--ekdp-line); background: var(--ekdp-bg-secondary); text-align: center; cursor: pointer; transition: border-color 140ms ease, background-color 140ms ease; }\n:where(.ekdp-pet-panel) .pet-dropzone:hover, :where(.ekdp-pet-panel) .pet-dropzone.is-dragover { border-color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 7%, var(--ekdp-bg-secondary)); }\n:where(.ekdp-pet-panel) .pet-dropzone-title { font-size: 12.5px; font-weight: 600; color: var(--ekdp-text); }\n:where(.ekdp-pet-panel) .pet-dropzone-sub { font-size: 11px; color: var(--ekdp-text-muted); }\n:where(.ekdp-pet-panel) .pet-grid-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 9px; border-radius: 6px; background: var(--ekdp-bg-secondary); }\n:where(.ekdp-pet-panel) .pet-field { display: flex; flex-direction: column; gap: 3px; }\n:where(.ekdp-pet-panel) .pet-field label { font-size: 11px; color: var(--ekdp-text-muted); }\n:where(.ekdp-pet-panel) .pet-input, :where(.ekdp-pet-panel) .pet-select { width: 100%; padding: 4px 7px; }\n:where(.ekdp-pet-panel) .pet-input:focus-visible, :where(.ekdp-pet-panel) .pet-select:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }\n:where(.ekdp-pet-panel) .pet-lib-list { display: flex; flex-direction: column; gap: 6px; }\n:where(.ekdp-pet-panel) .pet-lib-item { display: flex; align-items: center; gap: 9px; padding: 7px 8px; border-radius: 8px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg); }\n:where(.ekdp-pet-panel) .pet-lib-item.is-active { border-color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 6%, var(--ekdp-surface)); }\n:where(.ekdp-pet-panel) .pet-thumb { width: 40px; height: 40px; border-radius: 6px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); display: flex; align-items: center; justify-content: center; flex-shrink: 0; overflow: hidden; }\n:where(.ekdp-pet-panel) .pet-thumb canvas { display: block; image-rendering: pixelated; image-rendering: crisp-edges; }\n:where(.ekdp-pet-panel) .pet-lib-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }\n:where(.ekdp-pet-panel) .pet-lib-name { font-size: 12.5px; font-weight: 600; color: var(--ekdp-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n:where(.ekdp-pet-panel) .pet-lib-meta { font-size: 11px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n:where(.ekdp-pet-panel) .pet-lib-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }\n:where(.ekdp-pet-panel) .pet-hidden-input { display: none; }\n@media (prefers-reduced-motion: reduce) {\n  :where(.ekdp-pet-panel) .pet-quota-fill, :where(.ekdp-pet-panel) .pet-dropzone { transition: none; }\n}\n';
+var pet_default = '.ekdp-pet-floating { pointer-events: none; font-family: var(--ekdp-font-ui); }\n:where(.ekdp-pet-floating) * { box-sizing: border-box; }\n:where(.ekdp-pet-floating) .pet-stage { position: fixed; left: 0; top: 0; pointer-events: auto; user-select: none; touch-action: none; display: inline-flex; flex-direction: column; align-items: center; z-index: 9300; will-change: transform; -webkit-app-region: no-drag; }\n/* 右栏展开时只调整显示位置，不保存偏移，也不阻挡拖动。 */\n@supports (left: anchor(--ekdp-open-panel left, 100vw)) {\n  :where(.ekdp-pet-floating) .pet-stage:not(.is-dragging) {\n    left: clamp(calc(8px - var(--pet-x)), calc(anchor(--ekdp-open-panel left, 100vw) - var(--pet-x) - var(--pet-size) - 8px), 0px);\n  }\n}\n:where(.ekdp-pet-floating) .pet-stage.is-hidden { display: none; }\n:where(.ekdp-pet-floating) .pet-stage.is-snapping { transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1); }\n:where(.ekdp-pet-floating) .pet-body-btn { position: relative; display: inline-flex; align-items: center; justify-content: center; padding: 0; margin: 0; border: none; background: transparent; border-radius: var(--ekdp-radius-lg); cursor: grab; outline: none; transition: transform 140ms ease; }\n:where(.ekdp-pet-floating) .pet-body-btn:hover { transform: translateY(-1px); }\n:where(.ekdp-pet-floating) .pet-body-btn.is-dragging { cursor: grabbing; transform: scale(1.04); }\n:where(.ekdp-pet-floating) .pet-body-btn:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 2px; }\n:where(.ekdp-pet-floating) .pet-canvas { display: block; image-rendering: pixelated; image-rendering: crisp-edges; pointer-events: none; }\n:where(.ekdp-pet-floating) .pet-status-dot { position: absolute; right: 2px; bottom: 2px; width: 9px; height: 9px; border-radius: 999px; border: 1.5px solid var(--ekdp-surface); background: transparent; opacity: 0; transition: opacity 150ms ease, background-color 150ms ease; pointer-events: none; }\n:where(.ekdp-pet-floating) .pet-status-dot.is-work { opacity: 1; background: var(--ekdp-accent); }\n:where(.ekdp-pet-floating) .pet-status-dot.is-approve { opacity: 1; background: var(--ekdp-warning); }\n:where(.ekdp-pet-floating) .pet-status-dot.is-error { opacity: 1; background: var(--ekdp-danger); }\n:where(.ekdp-pet-floating) .pet-bubble { position: absolute; bottom: calc(100% + 8px); display: none; align-items: center; gap: 6px; max-width: 248px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); color: var(--ekdp-text); box-shadow: var(--ekdp-shadow-md); font-size: 12px; line-height: 1.35; white-space: nowrap; pointer-events: auto; z-index: 2; }\n:where(.ekdp-pet-floating) .pet-bubble.is-visible { display: inline-flex; }\n:where(.ekdp-pet-floating) .pet-bubble.align-left { left: 0; }\n:where(.ekdp-pet-floating) .pet-bubble.align-right { right: 0; }\n:where(.ekdp-pet-floating) .pet-bubble.pos-below { bottom: auto; top: calc(100% + 8px); }\n:where(.ekdp-pet-floating) .pet-bubble.is-approve { border-color: color-mix(in srgb, var(--ekdp-warning) 46%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-warning) 14%, var(--ekdp-surface)); color: var(--ekdp-warning); font-weight: 600; }\n:where(.ekdp-pet-floating) .pet-bubble.is-error { border-color: color-mix(in srgb, var(--ekdp-danger) 46%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-danger) 14%, var(--ekdp-surface)); color: var(--ekdp-danger); font-weight: 500; }\n:where(.ekdp-pet-floating) .pet-bubble-main { display: inline-flex; align-items: center; gap: 6px; border: none; padding: 0; margin: 0; background: transparent; color: inherit; font: inherit; cursor: default; min-width: 0; text-align: left; }\n:where(.ekdp-pet-floating) .pet-bubble-main.is-clickable { cursor: pointer; }\n:where(.ekdp-pet-floating) .pet-bubble-main.is-clickable:hover { text-decoration: underline; }\n:where(.ekdp-pet-floating) .pet-bubble-main:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 2px; border-radius: var(--ekdp-radius-sm); }\n:where(.ekdp-pet-floating) .pet-bubble-text { overflow: hidden; text-overflow: ellipsis; max-width: 205px; }\n:where(.ekdp-pet-floating) .pet-bubble-pulse { width: 7px; height: 7px; border-radius: 999px; background: currentColor; flex-shrink: 0; }\n:where(.ekdp-pet-floating) .pet-bubble-close { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; padding: 0; border: none; border-radius: var(--ekdp-radius-sm); background: transparent; color: inherit; opacity: 0.72; cursor: pointer; flex-shrink: 0; }\n:where(.ekdp-pet-floating) .pet-bubble-close:hover { opacity: 1; background: rgba(127, 127, 127, 0.14); }\n:where(.ekdp-pet-floating) .pet-mini-bar { position: absolute; top: calc(100% + 4px); display: inline-flex; align-items: center; gap: 2px; padding: 3px; border-radius: 6px; border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); box-shadow: var(--ekdp-shadow-md); opacity: 0; pointer-events: none; transform: translateY(-2px); transition: opacity 140ms ease, transform 140ms ease; z-index: 3; }\n:where(.ekdp-pet-floating) .pet-mini-bar::before { content: ""; position: absolute; left: -6px; right: -6px; top: -10px; height: 12px; background: transparent; }\n:where(.ekdp-pet-floating) .pet-stage:hover .pet-mini-bar, :where(.ekdp-pet-floating) .pet-stage:focus-within .pet-mini-bar { opacity: 1; pointer-events: auto; transform: translateY(0); }\n:where(.ekdp-pet-floating) .pet-stage.is-dragging .pet-mini-bar { opacity: 0; pointer-events: none; }\n:where(.ekdp-pet-floating) .pet-mini-bar.pos-above { top: auto; bottom: calc(100% + 4px); }\n:where(.ekdp-pet-floating) .pet-mini-bar.pos-above::before { top: auto; bottom: -10px; height: 12px; }\n:where(.ekdp-pet-floating) .pet-mini-bar.pos-side-left { top: 50%; bottom: auto; left: auto; right: calc(100% + 4px); transform: translateY(-50%) translateX(2px); }\n:where(.ekdp-pet-floating) .pet-mini-bar.pos-side-left::before { top: -6px; bottom: -6px; left: auto; right: -10px; width: 12px; height: auto; }\n:where(.ekdp-pet-floating) .pet-stage:hover .pet-mini-bar.pos-side-left, :where(.ekdp-pet-floating) .pet-stage:focus-within .pet-mini-bar.pos-side-left { transform: translateY(-50%) translateX(0); }\n:where(.ekdp-pet-floating) .pet-mini-bar.pos-side-right { top: 50%; bottom: auto; left: calc(100% + 4px); right: auto; transform: translateY(-50%) translateX(-2px); }\n:where(.ekdp-pet-floating) .pet-mini-bar.pos-side-right::before { top: -6px; bottom: -6px; left: -10px; right: auto; width: 12px; height: auto; }\n:where(.ekdp-pet-floating) .pet-stage:hover .pet-mini-bar.pos-side-right, :where(.ekdp-pet-floating) .pet-stage:focus-within .pet-mini-bar.pos-side-right { transform: translateY(-50%) translateX(0); }\n:where(.ekdp-pet-floating) .pet-mini-btn { border: none; background: transparent; color: var(--ekdp-text-muted); font-family: var(--ekdp-font-ui); font-size: 11px; font-weight: 500; padding: 3px 6px; border-radius: var(--ekdp-radius-sm); cursor: pointer; white-space: nowrap; }\n:where(.ekdp-pet-floating) .pet-mini-btn:hover { background: var(--ekdp-bg-secondary); color: var(--ekdp-text); }\n:where(.ekdp-pet-floating) .pet-mini-btn:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }\n@media (prefers-reduced-motion: reduce) {\n  :where(.ekdp-pet-floating) .pet-stage.is-snapping, :where(.ekdp-pet-floating) .pet-body-btn, :where(.ekdp-pet-floating) .pet-mini-bar, :where(.ekdp-pet-floating) .pet-status-dot { transition: none; }\n}\n/* === PET_PANEL_CSS === */\n.ekdp-pet-panel { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; height: 100%; color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: 13px; line-height: 1.45; }\n:where(.ekdp-pet-panel) * { box-sizing: border-box; }\n:where(.ekdp-pet-panel) .pet-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--ekdp-bg); color: var(--ekdp-text); overflow: hidden; }\n:where(.ekdp-pet-panel) .pet-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 11px 12px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg); flex-shrink: 0; flex-wrap: wrap; }\n:where(.ekdp-pet-panel) .pet-head-left { display: flex; align-items: center; gap: 8px; min-width: 0; }\n:where(.ekdp-pet-panel) .pet-head-icon { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 6px; background: color-mix(in srgb, var(--ekdp-accent) 12%, transparent); color: var(--ekdp-accent); flex-shrink: 0; }\n:where(.ekdp-pet-panel) .pet-title { color: var(--ekdp-text); white-space: nowrap; }\n:where(.ekdp-pet-panel) .pet-head-actions { display: flex; align-items: center; gap: 6px; }\n:where(.ekdp-pet-panel) .pet-body { display: flex; flex-direction: column; gap: 12px; padding: 12px; overflow-y: auto; flex: 1 1 auto; min-height: 0; }\n:where(.ekdp-pet-panel) .pet-card { display: flex; flex-direction: column; gap: 10px; padding: 11px 12px; }\n:where(.ekdp-pet-panel) .pet-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n:where(.ekdp-pet-panel) .pet-card-title { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--ekdp-text); }\n:where(.ekdp-pet-panel) .pet-sub { font-size: 11.5px; color: var(--ekdp-text-muted); }\n:where(.ekdp-pet-panel) .pet-badge { gap: 4px; background: var(--ekdp-bg-secondary); color: var(--ekdp-text-muted); }\n:where(.ekdp-pet-panel) .pet-badge.is-accent { background: color-mix(in srgb, var(--ekdp-accent) 13%, transparent); color: var(--ekdp-accent); }\n:where(.ekdp-pet-panel) .pet-badge.is-warn { background: color-mix(in srgb, var(--ekdp-warning) 16%, transparent); color: var(--ekdp-warning); }\n:where(.ekdp-pet-panel) .pet-badge.is-danger { background: color-mix(in srgb, var(--ekdp-danger) 16%, transparent); color: var(--ekdp-danger); }\n:where(.ekdp-pet-panel) .pet-badge.is-success { background: color-mix(in srgb, var(--ekdp-success) 15%, transparent); color: var(--ekdp-success); }\n:where(.ekdp-pet-panel) .pet-btn:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }\n:where(.ekdp-pet-panel) .pet-btn.is-primary { border-color: var(--ekdp-accent); }\n:where(.ekdp-pet-panel) .pet-btn.is-primary:hover:not(:disabled) { filter: brightness(1.06); }\n:where(.ekdp-pet-panel) .pet-btn.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 40%, transparent); }\n:where(.ekdp-pet-panel) .pet-btn.is-ghost { border-color: transparent; }\n:where(.ekdp-pet-panel) .pet-guide { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--ekdp-accent) 32%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-accent) 7%, var(--ekdp-surface)); }\n:where(.ekdp-pet-panel) .pet-guide-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }\n:where(.ekdp-pet-panel) .pet-guide-title { font-size: 12.5px; font-weight: 600; color: var(--ekdp-text); }\n:where(.ekdp-pet-panel) .pet-guide-desc { font-size: 11.5px; color: var(--ekdp-text-secondary); }\n:where(.ekdp-pet-panel) .pet-guide-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n:where(.ekdp-pet-panel) .pet-hidden-banner { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); font-size: 11.5px; color: var(--ekdp-text-secondary); }\n:where(.ekdp-pet-panel) .pet-sync-banner { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; border-radius: 6px; border: 1px solid color-mix(in srgb, var(--ekdp-warning) 36%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-warning) 10%, var(--ekdp-surface)); font-size: 11.5px; color: var(--ekdp-warning); }\n:where(.ekdp-pet-panel) .pet-idle-hint { font-size: 11.5px; color: var(--ekdp-text-muted); }\n:where(.ekdp-pet-panel) .pet-preview-row { display: flex; align-items: center; gap: 12px; }\n:where(.ekdp-pet-panel) .pet-preview-box { width: 78px; height: 78px; border-radius: 8px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); display: flex; align-items: center; justify-content: center; flex-shrink: 0; }\n:where(.ekdp-pet-panel) .pet-preview-canvas { display: block; image-rendering: pixelated; image-rendering: crisp-edges; }\n:where(.ekdp-pet-panel) .pet-preview-meta { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1 1 auto; }\n:where(.ekdp-pet-panel) .pet-preview-name { font-size: 13px; font-weight: 600; color: var(--ekdp-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n:where(.ekdp-pet-panel) .pet-chip-row { display: flex; flex-wrap: wrap; gap: 5px; }\n:where(.ekdp-pet-panel) .pet-chip { padding: 3px 8px; border-radius: 6px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text-muted); font-family: var(--ekdp-font-ui); font-size: 11px; cursor: pointer; transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease; }\n:where(.ekdp-pet-panel) .pet-chip:hover { color: var(--ekdp-text); background: var(--ekdp-hover); }\n:where(.ekdp-pet-panel) .pet-chip.is-active { border-color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 12%, transparent); color: var(--ekdp-accent); font-weight: 600; }\n:where(.ekdp-pet-panel) .pet-chip:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }\n:where(.ekdp-pet-panel) .pet-motion-toggle { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-ui); font-size: 11px; font-weight: 500; cursor: pointer; transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease; }\n:where(.ekdp-pet-panel) .pet-motion-toggle:hover { border-color: var(--ekdp-accent); color: var(--ekdp-text); }\n:where(.ekdp-pet-panel) .pet-motion-toggle.is-smooth { border-color: color-mix(in srgb, var(--ekdp-success) 42%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-success) 12%, transparent); color: var(--ekdp-success); }\n:where(.ekdp-pet-panel) .pet-motion-toggle:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }\n:where(.ekdp-pet-panel) .pet-motion-dot { width: 6px; height: 6px; border-radius: 999px; background: currentColor; flex-shrink: 0; }\n:where(.ekdp-pet-panel) .pet-preview-hint { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--ekdp-text-muted); }\n:where(.ekdp-pet-panel) .pet-quick-prefs { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px solid var(--ekdp-line); }\n:where(.ekdp-pet-panel) .pet-pref-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--ekdp-text-secondary); }\n:where(.ekdp-pet-panel) .pet-seg { display: inline-flex; align-items: center; gap: 3px; padding: 2px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); }\n:where(.ekdp-pet-panel) .pet-seg-btn { border: none; background: transparent; color: var(--ekdp-text-muted); font-family: var(--ekdp-font-ui); font-size: 11px; padding: 3px 8px; border-radius: var(--ekdp-radius-sm); cursor: pointer; }\n:where(.ekdp-pet-panel) .pet-seg-btn:hover { color: var(--ekdp-text); }\n:where(.ekdp-pet-panel) .pet-seg-btn.is-active { background: var(--ekdp-surface); color: var(--ekdp-accent); font-weight: 600; box-shadow: var(--ekdp-shadow-sm); }\n:where(.ekdp-pet-panel) .pet-seg-btn:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }\n:where(.ekdp-pet-panel) .pet-switch { position: relative; display: inline-flex; align-items: center; width: 32px; height: 18px; padding: 2px; border-radius: 999px; border: 1px solid var(--ekdp-border); background: var(--ekdp-bg-secondary); cursor: pointer; flex-shrink: 0; transition: background-color 140ms ease, border-color 140ms ease; }\n:where(.ekdp-pet-panel) .pet-switch.is-on { border-color: transparent; background: var(--ekdp-accent); }\n:where(.ekdp-pet-panel) .pet-switch-thumb { width: 12px; height: 12px; border-radius: 999px; background: var(--ekdp-text-muted); transition: transform 140ms ease, background-color 140ms ease; }\n:where(.ekdp-pet-panel) .pet-switch.is-on .pet-switch-thumb { transform: translateX(14px); background: #ffffff; }\n:where(.ekdp-pet-panel) .pet-switch:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 2px; }\n:where(.ekdp-pet-panel) .pet-session-bar { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px; border-radius: 6px; background: var(--ekdp-bg-secondary); }\n:where(.ekdp-pet-panel) .pet-session-metrics { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; font-variant-numeric: tabular-nums; }\n:where(.ekdp-pet-panel) .pet-session-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n:where(.ekdp-pet-panel) .pet-session-list { display: flex; flex-direction: column; gap: 4px; margin-top: 2px; padding-top: 6px; border-top: 1px solid var(--ekdp-line); }\n:where(.ekdp-pet-panel) .pet-session-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 4px 6px; border-radius: 6px; border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); color: var(--ekdp-text); font-size: 11.5px; cursor: pointer; text-align: left; }\n:where(.ekdp-pet-panel) .pet-session-row:hover { border-color: var(--ekdp-accent); background: var(--ekdp-hover); }\n:where(.ekdp-pet-panel) .pet-session-row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; min-width: 0; }\n:where(.ekdp-pet-panel) .pet-notice { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border-radius: 6px; font-size: 12px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text); }\n:where(.ekdp-pet-panel) .pet-notice.is-error { border-color: color-mix(in srgb, var(--ekdp-danger) 42%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 10%, var(--ekdp-surface)); color: var(--ekdp-danger); }\n:where(.ekdp-pet-panel) .pet-notice.is-success { border-color: color-mix(in srgb, var(--ekdp-success) 40%, transparent); background: color-mix(in srgb, var(--ekdp-success) 10%, var(--ekdp-surface)); color: var(--ekdp-success); }\n:where(.ekdp-pet-panel) .pet-import-report { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); font-size: 11.5px; }\n:where(.ekdp-pet-panel) .pet-import-report-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; color: var(--ekdp-text); }\n:where(.ekdp-pet-panel) .pet-import-list { display: flex; flex-direction: column; gap: 4px; }\n:where(.ekdp-pet-panel) .pet-import-row { display: flex; flex-direction: column; gap: 2px; padding: 5px 7px; border-radius: 6px; border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); }\n:where(.ekdp-pet-panel) .pet-import-row.is-error { border-color: color-mix(in srgb, var(--ekdp-danger) 42%, var(--ekdp-line)); }\n:where(.ekdp-pet-panel) .pet-import-row.is-ok { border-color: color-mix(in srgb, var(--ekdp-success) 42%, var(--ekdp-line)); }\n:where(.ekdp-pet-panel) .pet-import-row-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }\n:where(.ekdp-pet-panel) .pet-import-row-name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 auto; }\n:where(.ekdp-pet-panel) .pet-import-row-reason { font-size: 11px; color: var(--ekdp-danger); }\n:where(.ekdp-pet-panel) .pet-import-row-detail { font-size: 11px; color: var(--ekdp-text-muted); }\n:where(.ekdp-pet-panel) .pet-quota { display: flex; flex-direction: column; gap: 5px; }\n:where(.ekdp-pet-panel) .pet-quota-top { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; }\n:where(.ekdp-pet-panel) .pet-quota-track { height: 6px; border-radius: 999px; background: var(--ekdp-bg-secondary); overflow: hidden; }\n:where(.ekdp-pet-panel) .pet-quota-fill { height: 100%; border-radius: 999px; background: var(--ekdp-accent); }\n:where(.ekdp-pet-panel) .pet-quota-fill.is-warn { background: var(--ekdp-warning); }\n:where(.ekdp-pet-panel) .pet-quota-fill.is-danger { background: var(--ekdp-danger); }\n:where(.ekdp-pet-panel) .pet-dropzone { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 12px 10px; border-radius: 8px; border: 1.5px dashed var(--ekdp-line); background: var(--ekdp-bg-secondary); text-align: center; cursor: pointer; transition: border-color 140ms ease, background-color 140ms ease; }\n:where(.ekdp-pet-panel) .pet-dropzone:hover, :where(.ekdp-pet-panel) .pet-dropzone.is-dragover { border-color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 7%, var(--ekdp-bg-secondary)); }\n:where(.ekdp-pet-panel) .pet-dropzone-title { font-size: 12.5px; font-weight: 600; color: var(--ekdp-text); }\n:where(.ekdp-pet-panel) .pet-dropzone-sub { font-size: 11px; color: var(--ekdp-text-muted); }\n:where(.ekdp-pet-panel) .pet-grid-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 9px; border-radius: 6px; background: var(--ekdp-bg-secondary); }\n:where(.ekdp-pet-panel) .pet-field { display: flex; flex-direction: column; gap: 3px; }\n:where(.ekdp-pet-panel) .pet-field label { font-size: 11px; color: var(--ekdp-text-muted); }\n:where(.ekdp-pet-panel) .pet-input, :where(.ekdp-pet-panel) .pet-select { width: 100%; padding: 4px 7px; }\n:where(.ekdp-pet-panel) .pet-input:focus-visible, :where(.ekdp-pet-panel) .pet-select:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }\n:where(.ekdp-pet-panel) .pet-lib-list { display: flex; flex-direction: column; gap: 6px; }\n:where(.ekdp-pet-panel) .pet-lib-item { display: flex; align-items: center; gap: 9px; padding: 7px 8px; border-radius: 8px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg); }\n:where(.ekdp-pet-panel) .pet-lib-item.is-active { border-color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 6%, var(--ekdp-surface)); }\n:where(.ekdp-pet-panel) .pet-thumb { width: 40px; height: 40px; border-radius: 6px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); display: flex; align-items: center; justify-content: center; flex-shrink: 0; overflow: hidden; }\n:where(.ekdp-pet-panel) .pet-thumb canvas { display: block; image-rendering: pixelated; image-rendering: crisp-edges; }\n:where(.ekdp-pet-panel) .pet-lib-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }\n:where(.ekdp-pet-panel) .pet-lib-name { font-size: 12.5px; font-weight: 600; color: var(--ekdp-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n:where(.ekdp-pet-panel) .pet-lib-meta { font-size: 11px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n:where(.ekdp-pet-panel) .pet-lib-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }\n:where(.ekdp-pet-panel) .pet-hidden-input { display: none; }\n@media (prefers-reduced-motion: reduce) {\n  :where(.ekdp-pet-panel) .pet-quota-fill, :where(.ekdp-pet-panel) .pet-dropzone { transition: none; }\n}\n';
 
 // plugins/build/shared/session.js
 function errorText(cause) {
@@ -3048,9 +3048,33 @@ function createPetRuntime(ctx) {
     }
     return "idle";
   }
+  function getApprovalBubbleKey() {
+    return `approval:${state.sessions.approvals.map((a) => a.key).join(",")}`;
+  }
+  function getErrorBubbleKey() {
+    return `error:${state.sessions.errors.map((e) => e.sessionId).join(",")}`;
+  }
   function getCurrentBubble() {
     if (state.dragging) return null;
     const now = Date.now();
+    if (state.tempBubble && now >= state.tempBubble.until) {
+      state.tempBubble = null;
+    }
+    if (state.settings.linkSessions && state.sessions.approvals.length > 0) {
+      const first = state.sessions.approvals[0];
+      const count = state.sessions.approvals.length;
+      const key = getApprovalBubbleKey();
+      if (state.dismissedBubbleKey !== key) {
+        return {
+          tone: "approve",
+          text: count === 1 ? "1 个待审批 · 点击前往" : `${count} 个待审批 · 点击前往`,
+          title: `${first.sessionTitle} · ${first.toolName}`,
+          sessionId: first.sessionId,
+          dismissible: true,
+          key
+        };
+      }
+    }
     if (state.tempBubble && now < state.tempBubble.until) {
       return {
         tone: state.tempBubble.tone || "neutral",
@@ -3060,28 +3084,11 @@ function createPetRuntime(ctx) {
         key: "temp"
       };
     }
-    if (state.tempBubble && now >= state.tempBubble.until) {
-      state.tempBubble = null;
-    }
     if (!state.settings.linkSessions) return null;
-    if (state.sessions.approvals.length > 0) {
-      const first = state.sessions.approvals[0];
-      const count = state.sessions.approvals.length;
-      const key = `approval:${state.sessions.approvals.map((a) => a.key).join(",")}`;
-      if (state.dismissedBubbleKey === key) return null;
-      return {
-        tone: "approve",
-        text: count === 1 ? "1 个待审批 · 点击前往" : `${count} 个待审批 · 点击前往`,
-        title: `${first.sessionTitle} · ${first.toolName}`,
-        sessionId: first.sessionId,
-        dismissible: true,
-        key
-      };
-    }
     if (state.sessions.errors.length > 0) {
       const first = state.sessions.errors[0];
       const count = state.sessions.errors.length;
-      const key = `error:${state.sessions.errors.map((e) => e.sessionId).join(",")}`;
+      const key = getErrorBubbleKey();
       if (state.dismissedBubbleKey === key) return null;
       return {
         tone: "error",
@@ -3307,9 +3314,52 @@ function createPetRuntime(ctx) {
         state.tempBubble = null;
       }
       notifyFloating();
+      renderAllCanvases();
       syncAnimationLoop();
     }, durationMs + 40);
     syncAnimationLoop();
+  }
+  function buildTaskStatusFeedback() {
+    if (!state.settings.linkSessions) {
+      return { kind: "disabled", action: "wave", text: "未开启任务联动", durationMs: 2e3 };
+    }
+    if (state.sessions.approvals.length > 0) {
+      return { kind: "approve", action: "approve", text: "", durationMs: 1800, restoreKey: getApprovalBubbleKey() };
+    }
+    if (state.sessions.errors.length > 0) {
+      return { kind: "error", action: "error", text: "", durationMs: 1800, restoreKey: getErrorBubbleKey() };
+    }
+    if (state.sessions.running.length > 0) {
+      const count = state.sessions.running.length;
+      return {
+        kind: "busy",
+        action: "review",
+        text: `上次查看时有 ${count} 个任务运行中`,
+        durationMs: 2200
+      };
+    }
+    if (!state.sessions.lastUpdatedMs) {
+      return { kind: "empty", action: "wave", text: "尚无任务数据", durationMs: 2e3 };
+    }
+    return { kind: "idle", action: "wave", text: "上次查看时没有运行中的任务", durationMs: 2e3 };
+  }
+  function inspectTaskStatus() {
+    if (disposed || state.dragging) return null;
+    const feedback = buildTaskStatusFeedback();
+    if (state.patrolMode === "walk") {
+      state.patrolMode = "idle";
+      state.patrolTargetX = null;
+    }
+    if (feedback.restoreKey) {
+      if (state.dismissedBubbleKey === feedback.restoreKey) {
+        state.dismissedBubbleKey = "";
+      }
+      state.tempBubble = null;
+      triggerTempAction(feedback.action, "", feedback.durationMs);
+      return feedback;
+    }
+    triggerTempAction(feedback.action, feedback.text, feedback.durationMs);
+    return feedback;
   }
   function triggerPlayfulInteraction(doubleClick = false) {
     const cycle = [
@@ -3645,7 +3695,9 @@ function createPetRuntime(ctx) {
     for (const id of desired) {
       let sub = sessionSubscriptions.get(id);
       if (!sub) {
-        sub = safeSubscribe(ctx, `session:${id}`, handleActivityEvent);
+        sub = safeSubscribe(ctx, `session:${id}`, (event) => {
+          if (firstNonEmptyString(event?.session?.id, event?.session_id, event?.sessionId) === id) handleActivityEvent(event);
+        });
         sessionSubscriptions.set(id, sub);
       }
       if (!sub.ok) {
@@ -3687,6 +3739,12 @@ function createPetRuntime(ctx) {
     } catch {
       return false;
     }
+    const updatedDuringRead = (id) => activityById.get(id)?.eventSeq === seq;
+    const newer = latestSessions.filter((row) => updatedDuringRead(normalizeSessionItem(row)?.id));
+    if (newer.length) {
+      const keep = new Set(newer.map((row) => normalizeSessionItem(row).id));
+      rawSessions = [...rawSessions.filter((row) => !keep.has(normalizeSessionItem(row)?.id)), ...newer];
+    }
     const nowMs = Date.now();
     latestSessions = rawSessions;
     const normalized = rawSessions.map(normalizeSessionItem).filter(Boolean);
@@ -3698,7 +3756,11 @@ function createPetRuntime(ctx) {
     for (const id of activityById.keys()) {
       if (!liveIds.has(id)) activityById.delete(id);
     }
-    const forced = forceViews ? normalized.filter((session) => {
+    for (const id of sessionSignatures.keys()) {
+      if (!updatedDuringRead(id)) sessionSignatures.delete(id);
+    }
+    const refreshable = normalized.filter((session) => !updatedDuringRead(session.id));
+    const forced = forceViews ? refreshable.filter((session) => {
       const view = viewCache.get(session.id)?.view;
       if (!view || session.archived) return false;
       const cachedSession = normalizeSessionItem({ ...view.session, id: session.id });
@@ -3706,7 +3768,7 @@ function createPetRuntime(ctx) {
       return Array.isArray(view.approvals) && view.approvals.some((approval) => approval?.id) || result.approvals?.length || result.phase === "running" || result.phase === "background";
     }) : [];
     const forcedIds = new Set(forced.map((session) => session.id));
-    for (const session of normalized) {
+    for (const session of refreshable) {
       if (!session.pendingCleared) continue;
       const hint = activityById.get(session.id);
       if (!hint?.pending?.size) continue;
@@ -3723,7 +3785,7 @@ function createPetRuntime(ctx) {
     }
     const candidates = [
       ...forced,
-      ...normalized.filter((session) => !forcedIds.has(session.id) && shouldFetchSessionView(session, nowMs)).sort((a, b) => b.updatedAtMs - a.updatedAtMs).slice(0, Math.max(0, MAX_VIEW_CANDIDATES - forced.length))
+      ...refreshable.filter((session) => !forcedIds.has(session.id) && shouldFetchSessionView(session, nowMs)).sort((a, b) => b.updatedAtMs - a.updatedAtMs).slice(0, Math.max(0, MAX_VIEW_CANDIDATES - forced.length))
     ];
     await Promise.all(
       candidates.map(async (session) => {
@@ -3733,10 +3795,10 @@ function createPetRuntime(ctx) {
         if (!forceViews && cached && !hasFreshEvent && cached.updatedAtMs === session.updatedAtMs && nowMs - cached.fetchedAt < VIEW_CACHE_TTL_MS) {
           return;
         }
-        const viewRevision = hint?.viewRevision || 0;
         try {
           const view = await ctx.core.request("sessions.view", { id: session.id });
-          if (disposed || seq !== refreshSeq || viewRevision !== (activityById.get(session.id)?.viewRevision || 0)) return;
+          if (disposed || seq !== refreshSeq || updatedDuringRead(session.id)) return;
+          if (view?.session?.id !== session.id) return;
           viewCache.set(session.id, {
             view,
             fetchedAt: Date.now(),
@@ -3751,12 +3813,12 @@ function createPetRuntime(ctx) {
     updateSummary();
     return true;
   }
-  function updateSummary() {
+  function updateSummary(endedSessionId = "") {
     const viewsById = /* @__PURE__ */ new Map();
     for (const [sid, item] of viewCache.entries()) {
       if (item?.view) viewsById.set(sid, item.view);
     }
-    const prevApprovals = state.sessions.approvals.length;
+    const prevApprovals = state.sessions.approvals;
     const next = classifySessionSummary({ rawSessions: latestSessions, viewsById, activityById });
     state.sessions = {
       ...next,
@@ -3768,8 +3830,8 @@ function createPetRuntime(ctx) {
       next.running.map((r) => r.sessionId)
     ]);
     if (next.approvals.length === 0 && next.errors.length === 0 && next.running.length === 0) {
-      if (prevApprovals > 0) {
-        state.dismissedBubbleKey = "";
+      if (prevApprovals.length) state.dismissedBubbleKey = "";
+      if (endedSessionId && prevApprovals.some((item) => item.sessionId === endedSessionId)) {
         triggerTempAction("celebrate", "待审批已处理！", 1800);
       }
     } else {
@@ -3788,17 +3850,13 @@ function createPetRuntime(ctx) {
         pending: /* @__PURE__ */ new Map(),
         endedInteractions: /* @__PURE__ */ new Map(),
         endedAllAtMs: 0,
-        lastEndedAtMs: 0,
-        viewRevision: 0
+        lastEndedAtMs: 0
       });
     }
     const hint = activityById.get(sessionId);
     hint.lastActivityMs = now;
+    hint.eventSeq = refreshSeq;
     return hint;
-  }
-  function invalidateSessionView(sessionId, hint) {
-    viewCache.delete(sessionId);
-    hint.viewRevision += 1;
   }
   function endSessionInteractions(sessionId, hint, interactionId, now = Date.now()) {
     hint.lastEndedAtMs = now;
@@ -3814,7 +3872,7 @@ function createPetRuntime(ctx) {
       for (const id of hint.pending.keys()) hint.endedInteractions.set(id, now);
       hint.pending.clear();
     }
-    invalidateSessionView(sessionId, hint);
+    viewCache.delete(sessionId);
   }
   function finishSessionTurn(sessionId, hint, now, reason) {
     endSessionInteractions(sessionId, hint, "", now);
@@ -3895,6 +3953,7 @@ function createPetRuntime(ctx) {
     const payload = event.payload && typeof event.payload === "object" ? event.payload : {};
     if (!sessionId || !["turn.started", "turn.ended", "turns.failed", "interaction.pending", "interaction.ended"].includes(type)) return;
     const hint = sessionActivityHint(sessionId, now);
+    sessionSignatures.delete(sessionId);
     if (type === "turn.started") {
       hint.turnStartedMs = now;
       hint.turnEndedMs = 0;
@@ -3932,7 +3991,7 @@ function createPetRuntime(ctx) {
         }
         return next;
       });
-      updateSummary();
+      updateSummary(sessionId);
     }
     scheduleSessionRefresh(type === "interaction.pending" || type === "interaction.ended");
   }
@@ -4228,6 +4287,7 @@ function createPetRuntime(ctx) {
     syncAnimationLoop,
     triggerTempAction,
     triggerPlayfulInteraction,
+    inspectTaskStatus,
     selectBuiltinPet,
     selectBlobPet,
     dismissOnboarding,
@@ -4453,6 +4513,17 @@ function createFloatingPetRenderer(runtime, floatingCss2) {
       el(doc, "button", {
         type: "button",
         class: "pet-mini-btn",
+        text: "看看任务",
+        title: "看看当前已读任务状态",
+        onClick: (e) => {
+          e.stopPropagation();
+          if (runtime.isDisposed()) return;
+          runtime.inspectTaskStatus();
+        }
+      }),
+      el(doc, "button", {
+        type: "button",
+        class: "pet-mini-btn",
         text: "图集",
         title: "打开桌面宠物图集与设置面板",
         onClick: (e) => {
@@ -4495,7 +4566,7 @@ function createFloatingPetRenderer(runtime, floatingCss2) {
       win,
       doc,
       isDisposed: () => runtime.isDisposed(),
-      getPosition: () => state.position,
+      getPosition: () => ({ ...state.position, x: state.position.x + (stage.offsetLeft || 0) }),
       getSize: () => runtime.getPetPixelSize(),
       getViewport: () => runtime.getViewportSize(),
       getDockToEdge: () => state.settings.dockToEdge,
@@ -4532,6 +4603,13 @@ function createFloatingPetRenderer(runtime, floatingCss2) {
         runtime.triggerPlayfulInteraction(true);
       }
     });
+    function onContextMenu(e) {
+      if (runtime.isDisposed()) return;
+      e.preventDefault();
+      e.stopPropagation();
+      runtime.inspectTaskStatus();
+    }
+    bodyBtn.addEventListener("contextmenu", onContextMenu);
     bodyBtn.addEventListener("keydown", (e) => {
       if (runtime.isDisposed()) return;
       if (e.key === "Enter" || e.key === " ") {
@@ -4548,7 +4626,7 @@ function createFloatingPetRenderer(runtime, floatingCss2) {
         const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
         const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
         state.position = runtime.clampPosition({
-          x: state.position.x + dx,
+          x: state.position.x + (stage.offsetLeft || 0) + dx,
           y: state.position.y + dy,
           dockSide: "free"
         });
@@ -4565,6 +4643,8 @@ function createFloatingPetRenderer(runtime, floatingCss2) {
       stage.classList.toggle("is-hidden", !state.settings.visible);
       stage.classList.toggle("is-dragging", state.dragging);
       stage.classList.toggle("is-snapping", state.snapping && !state.dragging && !runtime.isReducedMotion());
+      stage.style.setProperty?.("--pet-x", `${x}px`);
+      stage.style.setProperty?.("--pet-size", `${size}px`);
       stage.style.transform = `translate3d(${x}px, ${y}px, 0)`;
       bodyBtn.classList.toggle("is-dragging", state.dragging);
       bodyBtn.style.width = `${size}px`;
@@ -4575,9 +4655,9 @@ function createFloatingPetRenderer(runtime, floatingCss2) {
       const pollingSuffix = state.syncHealth.mode === "polling" ? " · 非实时定时同步中" : "";
       bodyBtn.setAttribute(
         "aria-label",
-        approvalCount > 0 ? `桌面宠物：${approvalCount} 个待审批，点击或按回车跳转对话，可拖拽移动` : `桌面宠物（${actionText}），单击互动，拖拽可移动位置`
+        approvalCount > 0 ? `桌面宠物：${approvalCount} 个待审批，点击或按回车跳转对话，可拖拽移动` : `桌面宠物（${actionText}），单击互动，右键看看任务，拖拽可移动位置`
       );
-      bodyBtn.title = approvalCount > 0 ? `${approvalCount} 个待审批 · 点击前往对话${pollingSuffix}` : `桌面宠物 · ${actionText}（单击互动 / 拖拽移动）${pollingSuffix}`;
+      bodyBtn.title = approvalCount > 0 ? `${approvalCount} 个待审批 · 点击前往对话${pollingSuffix}` : `桌面宠物 · ${actionText}（单击互动 / 右键看看任务 / 拖拽移动）${pollingSuffix}`;
       statusDot.className = "pet-status-dot";
       if (state.settings.linkSessions) {
         if (state.sessions.approvals.length > 0) statusDot.classList.add("is-approve");
@@ -4595,6 +4675,10 @@ function createFloatingPetRenderer(runtime, floatingCss2) {
       miniBar.classList.toggle("pos-above", !miniCollidesWithBubble && wantsMiniAbove);
       miniBar.classList.toggle("pos-side-right", miniCollidesWithBubble && onLeftHalf);
       miniBar.classList.toggle("pos-side-left", miniCollidesWithBubble && !onLeftHalf);
+      const availableMiniWidth = miniCollidesWithBubble ? onLeftHalf ? vp.width - (x + size) - 16 : x - 16 : vp.width - 16;
+      miniBar.style.flexWrap = "wrap";
+      miniBar.style.justifyContent = "center";
+      miniBar.style.maxWidth = `${Math.max(88, Math.min(vp.width - 16, availableMiniWidth))}px`;
       bubble.sync(activeBubble, { onLeftHalf, nearTop });
     }
     runtime.setFloatingBinding(canvas, syncFloating);
@@ -4603,6 +4687,7 @@ function createFloatingPetRenderer(runtime, floatingCss2) {
     runtime.syncSessionVisibility();
     runtime.syncAnimationLoop();
     return () => {
+      bodyBtn.removeEventListener("contextmenu", onContextMenu);
       dragController.destroy();
       stopTheme();
       runtime.clearFloatingBinding(canvas, syncFloating);

@@ -1,6 +1,6 @@
 # 多账号切换交接
 
-`kimicode-plus.accounts` 1.1.6 是官方按需安装的签名插件。使用第二版插件接口和默认内联执行模式。接力候选与切号确认沿用 1.1.3 引入的核心契约，最低核心版本为 0.2.25。主入口和独立设置共用 `renderer.js`，运行时包还包含 `plugin.json` 与 `LICENSE`。
+`kimicode-plus.accounts` 1.1.7 是官方按需安装的签名插件。使用第二版插件接口和默认内联执行模式。接力候选与切号确认沿用 1.1.3 引入的核心契约，最低核心版本为 0.2.25。主入口和独立设置共用 `renderer.js`，运行时包还包含 `plugin.json` 与 `LICENSE`。
 
 ## 修改和验证
 
@@ -35,6 +35,9 @@ node plugins/accounts-src/build/bundle.mjs --check
 
 ## 宿主与核心契约
 
+- 官方账户槽和插件设置按 `ctx.core` 共享读取、操作锁与刷新请求。仅在有可见订阅者时自动刷新额度，失败后同一批账号冷却 60 秒。最后一个入口释放时终止未完成的读取并清理监听。
+- 上次读数与当前可用额度分开显示。缺少时间、时间在未来、已过重置点或读数冲突时不能按本地估算批准接力。用户主动检查优先于合并的自动事件。
+- 切号前核对来源、目标、绑定版本和原会话回合。版本冲突要重新确认。已随切号提交 `continueTurnId` 时，不因回执缺失或冲突自动补发。`alreadyAdvanced` 只说明会话已推进或已离开等待。
 - 账号管理调用 `accounts.list`、`accounts.refreshQuotas`、`accounts.saveCurrent`、`accounts.beginAdd`、`accounts.completeAdd`、`accounts.cancelPending`、`accounts.rename`、`accounts.delete`、`accounts.switchPreflight` 与 `accounts.switch`。核心负责凭据、实际切号和忙碌检查。普通预检由核心查询活跃模型，接力用原会话公开模型字段作为提示。
 - 额度行、摘要、接力候选与等待提示共用 `model/quota.js`。同时识别 `windows` 的标准键、旧 OAuth 裸键和旧版顶层字段。单独的月总量显示为「月额度」，有 Code 子额度时分别显示「月总」「月Code」，两者不相加。同一窗口有多份读数时保留更低余量，并检查各份读数的有效性。
 - 旧数据缺少周窗或带有 `not_applicable` 占位时，省略周项，不影响接力与重置时间。只有已知余量的周窗才展示。核心明确标记 `unknown`、声明有周窗却缺读数、或窗口与适用性冲突时，暂停本地推荐和等待时间推算。钱包已开启或读数未知时保留提示和原授权检查。

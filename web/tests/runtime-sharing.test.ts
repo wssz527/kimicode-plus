@@ -374,3 +374,37 @@ test("unsubscribing from old sessions also frees their scope cleanups", () => {
   pump.stop();
   assert.equal(scope.size, 0);
 });
+
+test("unrelated plugin polls reserve browser connections and rotate across permission groups", async () => {
+  const pump = createEventPump(() => {}, () => {}, () => {});
+  const seen = new Set<number>();
+  let active = 0;
+  let peak = 0;
+  const pending: Array<() => void> = [];
+  try {
+    for (let i = 0; i < 9; ++i) {
+      const scope = `planner:${i}`;
+      const bridge = {
+        call: <T>() => new Promise<T>(resolve => {
+          seen.add(i);
+          peak = Math.max(peak, ++active);
+          pending.push(() => {
+            active--;
+            resolve({ events: [], next: 0 } as T);
+          });
+        }),
+        fetch: async () => { throw Error(); }, download: async () => { throw Error(); },
+      };
+      pump.subscribe(`p${i}`, `t${i}`, bridge, scope, () => {}, new Scope(), null, s => s === scope);
+    }
+    for (let turn = 0; seen.size < 9 && turn < 9; turn++) {
+      await until(() => pending.length > 0);
+      assert.ok(peak <= 3, `peak polls: ${peak}`);
+      pending.splice(0).forEach(finish => finish());
+    }
+    assert.equal(seen.size, 9);
+  } finally {
+    pump.stop();
+    pending.splice(0).forEach(finish => finish());
+  }
+});

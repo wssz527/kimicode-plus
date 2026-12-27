@@ -18,11 +18,11 @@ import (
 )
 
 const (
-	discoverHTTPTimeout    = 15 * time.Second
-	discoverMaxPageBytes   = 4 << 20
-	discoverMaxPages       = 10
-	discoverMaxModels      = 2000
-	previewMaxBatchModels  = 500
+	discoverHTTPTimeout   = 15 * time.Second
+	discoverMaxPageBytes  = 4 << 20
+	discoverMaxPages      = 10
+	discoverMaxModels     = 2000
+	previewMaxBatchModels = 500
 )
 
 type smartPublicModelCatalog interface {
@@ -257,7 +257,7 @@ func newDiscoveryHTTPClient(hasAuth bool) *http.Client {
 			if len(via) >= 5 {
 				return errors.New("重定向次数过多")
 			}
-			if hasAuth && len(via) > 0 && !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+			if hasAuth && len(via) > 0 && (!strings.EqualFold(req.URL.Host, via[0].URL.Host) || req.URL.Scheme != via[0].URL.Scheme) {
 				return errors.New("已阻止跨域名重定向以保护 API Key")
 			}
 			return nil
@@ -265,13 +265,124 @@ func newDiscoveryHTTPClient(hasAuth bool) *http.Client {
 	}
 }
 
+func canonicalDiscoveryProtocol(protocol string) string {
+	switch strings.ToLower(strings.TrimSpace(protocol)) {
+	case "openai", "openai_legacy", "openai_responses", "responses":
+		return "openai"
+	case "anthropic", "anthropic_messages":
+		return "anthropic"
+	case "gemini", "google", "google_genai":
+		return "gemini"
+	case "kimi", "moonshot", "moonshotai":
+		return "kimi"
+	case "deepseek":
+		return "deepseek"
+	default:
+		return strings.ToLower(strings.TrimSpace(protocol))
+	}
+}
+
+type discoveryConnectionKey struct {
+	scheme   string
+	host     string
+	port     string
+	path     string
+	rawQuery string
+	fragment string
+	forceQ   bool
+}
+
+func discoveryURLKey(raw string) (discoveryConnectionKey, bool) {
+	u, err := validateDiscoveryBaseURL(raw)
+	if err != nil || u.Opaque != "" {
+		return discoveryConnectionKey{}, false
+	}
+	port := u.Port()
+	if port == "" {
+		if u.Scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	return discoveryConnectionKey{
+		scheme:   strings.ToLower(u.Scheme),
+		host:     strings.ToLower(u.Hostname()),
+		port:     port,
+		path:     strings.TrimRight(u.EscapedPath(), "/"),
+		rawQuery: u.RawQuery,
+		fragment: u.Fragment,
+		forceQ:   u.ForceQuery,
+	}, true
+}
+
+func effectiveDiscoveryBaseURL(protocol, baseURL string) string {
+	if trimmed := strings.TrimSpace(baseURL); trimmed != "" {
+		return trimmed
+	}
+	return defaultBaseURLForProtocol(protocol)
+}
+
+func sameDiscoveryBaseURL(left, right string) bool {
+	lk, lok := discoveryURLKey(left)
+	rk, rok := discoveryURLKey(right)
+	return lok && rok && lk == rk
+}
+
+func isSameDiscoveryConnection(savedProtocol, savedBaseURL, reqProtocol, reqBaseURL string) bool {
+	if canonicalDiscoveryProtocol(savedProtocol) != canonicalDiscoveryProtocol(reqProtocol) {
+		return false
+	}
+	return sameDiscoveryBaseURL(
+		effectiveDiscoveryBaseURL(savedProtocol, savedBaseURL),
+		effectiveDiscoveryBaseURL(reqProtocol, reqBaseURL),
+	)
+}
+
+func redactDiscoverySecret(msg, secret string) string {
+	trimmed := strings.TrimSpace(secret)
+	if trimmed == "" {
+		return msg
+	}
+	msg = strings.ReplaceAll(msg, secret, "[REDACTED]")
+	if trimmed != secret {
+		msg = strings.ReplaceAll(msg, trimmed, "[REDACTED]")
+	}
+	if escaped := url.QueryEscape(trimmed); escaped != "" && escaped != trimmed {
+		msg = strings.ReplaceAll(msg, escaped, "[REDACTED]")
+	}
+	if escaped := url.PathEscape(trimmed); escaped != "" && escaped != trimmed {
+		msg = strings.ReplaceAll(msg, escaped, "[REDACTED]")
+	}
+	if len(trimmed) > 7 && strings.EqualFold(trimmed[:7], "Bearer ") {
+		if token := strings.TrimSpace(trimmed[7:]); len(token) >= 4 {
+			msg = strings.ReplaceAll(msg, token, "[REDACTED]")
+			if escaped := url.QueryEscape(token); escaped != "" && escaped != token {
+				msg = strings.ReplaceAll(msg, escaped, "[REDACTED]")
+			}
+		}
+	}
+	return msg
+}
+
 func sanitizeDiscoveryError(err error, apiKey string) string {
+	return sanitizeDiscoveryErrorWithSecrets(err, []string{apiKey})
+}
+
+func sanitizeDiscoveryErrorWithSecrets(err error, secrets []string, headers ...map[string]string) string {
 	if err == nil {
 		return ""
 	}
 	msg := err.Error()
-	if apiKey != "" {
-		msg = strings.ReplaceAll(msg, apiKey, "[REDACTED]")
+	for _, secret := range secrets {
+		msg = redactDiscoverySecret(msg, secret)
+	}
+	for _, h := range headers {
+		for _, v := range h {
+			if len(strings.TrimSpace(v)) >= 4 {
+				msg = redactDiscoverySecret(msg, v)
+			}
+		}
 	}
 	return redact.Text(msg)
 }
@@ -285,11 +396,11 @@ func (s *NativeService) providerDiscoverModels(ctx context.Context, input map[st
 		return nil, errors.New("Kimi 订阅内置供应商不支持拉取自定义模型")
 	}
 
-	protocol := strings.TrimSpace(stringInput(input, "type"))
-	if protocol == "" {
-		protocol = strings.TrimSpace(stringInput(input, "protocol"))
+	reqProtocol := strings.TrimSpace(stringInput(input, "type"))
+	if reqProtocol == "" {
+		reqProtocol = strings.TrimSpace(stringInput(input, "protocol"))
 	}
-	baseURL := strings.TrimSpace(stringInput(input, "baseUrl"))
+	reqBaseURL := strings.TrimSpace(stringInput(input, "baseUrl"))
 	apiKey := strings.TrimSpace(stringInput(input, "apiKey"))
 	customHeaders := map[string]string{}
 	if rawHeaders, ok := input["customHeaders"].(map[string]any); ok {
@@ -300,30 +411,40 @@ func (s *NativeService) providerDiscoverModels(ctx context.Context, input map[st
 		}
 	}
 
+	protocol := reqProtocol
+	baseURL := reqBaseURL
+	savedAPIKey := ""
+	var savedCustomHeaders map[string]string
+
 	existingSet := map[string]bool{}
 	if providerID != "" {
-		detail, err := s.readSavedProviderConnection(ctx, providerID)
-		if err == nil {
-			if protocol == "" {
-				protocol = strings.TrimSpace(detail.Type)
-			}
-			if baseURL == "" {
-				baseURL = strings.TrimSpace(detail.BaseURL)
-			}
-			if apiKey == "" {
-				apiKey = strings.TrimSpace(detail.APIKey)
-			}
-			if len(customHeaders) == 0 && len(detail.CustomHeaders) > 0 {
-				customHeaders = cloneStringMap(detail.CustomHeaders)
+		var savedDetail kapProviderDetailPayload
+		hasSavedDetail := false
+		if detail, err := s.readSavedProviderConnection(ctx, providerID); err == nil {
+			savedDetail = detail
+			hasSavedDetail = true
+			savedAPIKey = strings.TrimSpace(detail.APIKey)
+			if len(detail.CustomHeaders) > 0 {
+				savedCustomHeaders = detail.CustomHeaders
 			}
 		}
+
+		savedProtocol := strings.TrimSpace(savedDetail.Type)
+		savedBaseURL := strings.TrimSpace(savedDetail.BaseURL)
+		cfgHasMismatch := false
 		if cfg, cfgErr := s.readConfig(ctx); cfgErr == nil {
 			if prov, ok := cfg.Providers[providerID]; ok {
-				if protocol == "" {
-					protocol = strings.TrimSpace(prov.Type)
+				cfgProtocol := strings.TrimSpace(prov.Type)
+				cfgBaseURL := strings.TrimSpace(prov.BaseURL)
+				if savedProtocol == "" {
+					savedProtocol = cfgProtocol
+				} else if cfgProtocol != "" && canonicalDiscoveryProtocol(savedProtocol) != canonicalDiscoveryProtocol(cfgProtocol) {
+					cfgHasMismatch = true
 				}
-				if baseURL == "" {
-					baseURL = strings.TrimSpace(prov.BaseURL)
+				if savedBaseURL == "" {
+					savedBaseURL = cfgBaseURL
+				} else if cfgBaseURL != "" && !sameDiscoveryBaseURL(savedBaseURL, cfgBaseURL) {
+					cfgHasMismatch = true
 				}
 			}
 			for key, model := range cfg.Models {
@@ -331,6 +452,22 @@ func (s *NativeService) providerDiscoverModels(ctx context.Context, input map[st
 				if owner == providerID && modelID != "" {
 					existingSet[modelID] = true
 				}
+			}
+		}
+
+		if protocol == "" {
+			protocol = savedProtocol
+		}
+		if baseURL == "" && (reqProtocol == "" || canonicalDiscoveryProtocol(reqProtocol) == canonicalDiscoveryProtocol(savedProtocol)) {
+			baseURL = savedBaseURL
+		}
+
+		if hasSavedDetail && !cfgHasMismatch && isSameDiscoveryConnection(savedProtocol, savedBaseURL, protocol, baseURL) {
+			if apiKey == "" {
+				apiKey = savedAPIKey
+			}
+			if len(customHeaders) == 0 && len(savedCustomHeaders) > 0 {
+				customHeaders = cloneStringMap(savedCustomHeaders)
 			}
 		}
 	}
@@ -348,7 +485,7 @@ func (s *NativeService) providerDiscoverModels(ctx context.Context, input map[st
 
 	upstreamModels, truncated, err := fetchUpstreamModels(ctx, client, protocol, parsedBase, apiKey, customHeaders)
 	if err != nil {
-		return nil, errors.New(sanitizeDiscoveryError(err, apiKey))
+		return nil, errors.New(sanitizeDiscoveryErrorWithSecrets(err, []string{apiKey, savedAPIKey}, customHeaders, savedCustomHeaders))
 	}
 
 	smart := s.smartCatalog()
@@ -782,9 +919,6 @@ func parseGenericUpstreamModel(item map[string]any) (registry.UpstreamModelMeta,
 		} else {
 			meta.Thinking = "none"
 		}
-	}
-	if v, ok := item["adaptive_thinking"].(bool); ok {
-		meta.AdaptiveThinking = boolPtr(v)
 	}
 	if efforts := uniqueWireEfforts(cleanWireStringList(item["support_efforts"])); len(efforts) > 0 {
 		meta.SupportEfforts = slices.Clone(efforts)

@@ -78,12 +78,12 @@ button,input,select,textarea,.sched-tab{-webkit-app-region:no-drag; position:rel
 .sched-meta strong{color:var(--ekdp-text); font-weight:500;}
 .sched-actions{display:flex; align-items:center; gap:6px; flex-wrap:wrap; padding-top:2px;}
 .sched-btn{
-  display:inline-flex; align-items:center; justify-content:center; gap:5px; height:30px; padding:0 11px;
-  border:1px solid var(--ekdp-line); border-radius:7px; background:transparent; color:var(--ekdp-text);
+  display:inline-flex; align-items:center; justify-content:center; gap:5px; height:32px; padding:0 10px;
+  border:1px solid transparent; border-radius:var(--radius-button,10px); background:var(--ekdp-hover); color:var(--ekdp-text);
   font:inherit; font-size:12.5px; font-weight:500; white-space:nowrap; flex-shrink:0; cursor:pointer;
 }
 .sched-shell.compact .sched-btn{height:27px; padding:0 9px; font-size:12px;}
-.sched-btn:hover:not([disabled]){background:var(--ekdp-hover);}
+.sched-btn:not(.primary):hover:not([disabled]){background:var(--ekdp-active);}
 .sched-btn[disabled]{opacity:.48; cursor:not-allowed;}
 .sched-btn.primary{
   border-color:transparent; background:var(--ekdp-accent); color:var(--color-text-on-accent, #fff);
@@ -94,7 +94,7 @@ button,input,select,textarea,.sched-tab{-webkit-app-region:no-drag; position:rel
 .sched-btn.quiet{border-color:transparent; background:var(--ekdp-bg-secondary); color:var(--ekdp-text-muted);}
 .sched-btn.quiet:hover:not([disabled]){background:var(--ekdp-hover); color:var(--ekdp-text);}
 .sched-select,.sched-input{
-  height:30px; padding:0 9px; border:1px solid var(--ekdp-line); border-radius:7px; background:var(--ekdp-bg);
+  height:32px; padding:0 10px; border:1px solid var(--color-line-strong,var(--ekdp-border)); border-radius:var(--ekdp-radius-md); background:transparent;
   color:var(--ekdp-text); font:inherit; font-size:12.5px;
 }
 .sched-empty{
@@ -104,6 +104,27 @@ button,input,select,textarea,.sched-tab{-webkit-app-region:no-drag; position:rel
 .sched-empty p{margin:0; font-size:12.5px; max-width:360px; line-height:1.55;}
 .sched-tpl-row{display:flex; flex-wrap:wrap; gap:6px; justify-content:center;}
 .sched-unread-dot{width:7px; height:7px; border-radius:50%; background:var(--ekdp-accent); flex:none;}
+input.ekdp-p-switch[type="checkbox"] {
+  appearance:none; position:relative; flex:none; box-sizing:border-box; width:32px; height:18px;
+  min-width:32px; min-height:18px; margin:0; padding:0; border:0; border-radius:var(--radius-full,999px);
+  background:color-mix(in srgb,var(--ekdp-text) 17%,transparent); cursor:pointer; vertical-align:middle;
+}
+input.ekdp-p-switch::after {
+  content:""; position:absolute; top:2px; left:2px; width:14px; height:14px; border-radius:50%;
+  background:#fff; box-shadow:var(--ekdp-shadow-sm);
+}
+input.ekdp-p-switch:checked { background:var(--ekdp-accent) }
+input.ekdp-p-switch:checked::after { transform:translateX(14px) }
+input.ekdp-p-switch:focus-visible { outline:2px solid var(--ekdp-accent); outline-offset:2px }
+input.ekdp-p-switch:disabled { opacity:.5; cursor:not-allowed }
+@media (prefers-reduced-motion:no-preference) {
+  input.ekdp-p-switch::after { transition:transform .14s ease }
+}
+@media (forced-colors:active) {
+  input.ekdp-p-switch[type="checkbox"] { appearance:auto }
+  input.ekdp-p-switch::after { content:none }
+}
+.sched-check > .ekdp-p-switch{order:1;}
 .sched-check{display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--ekdp-text-muted); cursor:pointer;}
 .sched-switch{
   margin-left:auto; display:inline-flex; align-items:center; gap:5px; padding:3px 9px; border-radius:999px;

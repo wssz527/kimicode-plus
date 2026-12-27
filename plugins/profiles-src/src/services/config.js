@@ -1,5 +1,5 @@
 import { PLUGIN_ID, OFFICIAL_CONFIG_EVENT, SYNC_EVENT } from "../model/identity.js";
-import { normalizePoolEntries } from "../model/profile-diff.js";
+import { isPoolV2, normalizePoolEntries, normalizePoolProviders } from "../model/profile-diff.js";
 import { normalizeRuleItem } from "../model/rules.js";
 import { readTimeoutMs as resolvePoolTimeoutMs } from "../model/timeout.js";
 
@@ -34,7 +34,14 @@ export function normalizeLiveConfigSnapshot(configRaw, poolRaw, rulesRaw) {
     : (typeof cfg.defaultModel === "string" ? cfg.defaultModel.trim() : "");
 
   const pool = poolRaw && typeof poolRaw === "object" ? poolRaw : {};
-  const poolEntries = normalizePoolEntries(pool.entries);
+  const poolV2 = isPoolV2(pool);
+  const poolEntries = poolV2
+    ? normalizePoolEntries(pool.entries)
+    : normalizePoolEntries(pool.entries).map(({ key, desc }) => ({ key, desc }));
+  const hasProviders = poolV2 && Array.isArray(pool.providers);
+  const hasFollowMain = poolV2 && (typeof pool.followMain === "boolean" || typeof pool.follow_main === "boolean");
+  const followMain = typeof pool.followMain === "boolean" ? pool.followMain : pool.follow_main;
+  const hasRule = poolV2 && typeof pool.rule === "string";
   const timeoutMs = resolvePoolTimeoutMs(pool);
   const maxStepsPerTurn = Number.isFinite(Number(pool.maxStepsPerTurn)) && Number(pool.maxStepsPerTurn) > 0
     ? Math.round(Number(pool.maxStepsPerTurn))
@@ -49,9 +56,17 @@ export function normalizeLiveConfigSnapshot(configRaw, poolRaw, rulesRaw) {
     loadedAt: Date.now(),
     defaultModel,
     pool: {
+      poolVersion: poolV2 ? 2 : 1,
       revision: typeof pool.revision === "string" ? pool.revision : "",
       entries: poolEntries,
-      defaultModel: typeof pool.defaultModel === "string" ? pool.defaultModel.trim() : "",
+      ...(poolV2
+        ? {
+          ...(hasProviders ? { providers: normalizePoolProviders(pool.providers) } : {}),
+          ...(hasFollowMain ? { followMain } : {}),
+          ...(hasRule ? { rule: pool.rule.trim() } : {}),
+        }
+        : {}),
+      defaultModel: poolV2 ? "" : (typeof pool.defaultModel === "string" ? pool.defaultModel.trim() : ""),
       timeoutMs,
       maxStepsPerTurn,
     },

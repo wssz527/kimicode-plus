@@ -156,7 +156,7 @@ test("mounted radar reads file status on expansion, keeps its list scroll, coale
   try {
     await tick();
     assert.match(text(root), /看看哪两个对话正在改同一份文件/);
-    assert.match(text(root), /覆盖受限（无法解析符号链接）/);
+    assert.doesNotMatch(text(root), /无法解析符号链接|部分目录未提供实际位置/);
     assert.equal(calls.filter(call => call.includeStatus === true).length, 0);
     button(root, "展开改动列表 (2)").click();
     await tick();
@@ -400,4 +400,15 @@ test("case-insensitive cache aliases, repository planning, fileConflicts, and si
   assert.equal(watched.repos.length, 1);
   assert.equal(watched.repos[0].source, "both");
   assert.deepEqual(watched.watchedStatuses, [{ path: "/Users/alice/REPO", status: "ok", detail: "已关联仓库「Repo」" }]);
+});
+
+
+test("path identity notice requires separate directories with active sessions", async () => {
+  const { hasPathIdentityNotice } = await import(pathToFileURL(resolve("../plugins/worktree-src/src/model/coverage.js")).href);
+  const stats = { gitSessionCount: 2, worktreeCount: 2, pathIdentityLimited: true };
+  const repos = [{ worktrees: [{ sessions: ["a"] }, { sessions: ["b"] }] }];
+  assert.equal(hasPathIdentityNotice({ stats, repos }), true);
+  assert.equal(hasPathIdentityNotice({ stats: { ...stats, pathIdentityLimited: false }, repos }), false);
+  assert.equal(hasPathIdentityNotice({ stats: { ...stats, worktreeCount: 1 }, repos }), false);
+  assert.equal(hasPathIdentityNotice({ stats, repos: [{ worktrees: [{ sessions: ["a", "b"] }, { sessions: [] }] }] }), false);
 });

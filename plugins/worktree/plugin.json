@@ -1,11 +1,11 @@
 {
   "id": "kimicode-plus.worktree",
   "name": "分支冲突提醒",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "minCoreVersion": "0.2.15",
   "apiVersion": 2,
   "executionMode": "sandbox",
-  "description": "多开对话改代码时，自动检查哪些分支改了同一个文件，提前提醒避免覆盖。",
+  "description": "多开对话改代码时，查看分支和文件改动，发现可能相互覆盖的内容。",
   "author": "KimiCode+",
   "license": "MIT",
   "hostVersions": [

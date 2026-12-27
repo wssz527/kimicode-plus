@@ -112,7 +112,7 @@ export function mountOverview(ctx, container, store) {
       if (!dirty.has(view)) pendingList.append(view.pending);
       dirty.add(view);
       const changes = describeChanges(draft.model, draft.patch.edit);
-      if (draft.patch.hasError) changes.push(draft.patch.errors.context || draft.patch.errors.output);
+      if (draft.patch.hasError) changes.push(draft.patch.errors.context || draft.patch.errors.output || draft.patch.errors.offEffort);
       setTextIfChanged(view.pending, `${view.key}：${changes.join("；")}`);
     } else if (dirty.delete(view)) view.pending.remove();
     view.node.classList.toggle("is-dirty", dirty.has(view));
@@ -120,9 +120,13 @@ export function mountOverview(ctx, container, store) {
     const current = view.model;
     const preview = draft ? {
       ...current, knownCaps: [...draft.draft.caps], thinking: draft.draft.thinking,
+      supportEfforts: draft.draft.thinking === "none" ? [] : [...draft.draft.efforts],
       maxContextSize: draft.patch.effectiveContext, maxOutputSize: draft.patch.effectiveOutput,
     } : current;
-    setTextIfChanged(view.summary, summarizeModelCapabilities(preview, current.managed));
+    const summaryText = summarizeModelCapabilities(preview, current.managed || current.readonly);
+    setTextIfChanged(view.summary, current.readonly ? `只读 · ${summaryText}` : summaryText);
+    if (current.readonly && current.readonlyReason) view.trigger.title = current.readonlyReason;
+    else view.trigger.removeAttribute("title");
     if (!applyingSnapshot) updateActions();
   }
 
@@ -180,12 +184,15 @@ export function mountOverview(ctx, container, store) {
     }
     activeKey = view.key;
     if (!view.editor) {
-      if (view.model.readonly) view.holder.append(createNode(doc, "p", "ekdp-mc-d-meta", view.model.readonlyReason));
       const valid = () => !disposed && rows.get(view.key) === view && store.snapshot.byKey.has(view.key);
       view.editor = createEditorForm({ doc, core: ctx.core, store, model: view.model, keys: [view.key], valid,
         onChange: () => projectRow(view),
-        onSave: async edit => {
-          const receipts = await store.save(view.model.provider, [{ model: view.key, edit }]);
+        onSave: async (edit, expectedRevision) => {
+          const entry = expectedRevision !== undefined
+            ? { model: view.key, edit, expectedRevision }
+            : { model: view.key, edit };
+          const provider = view.editor.capture().model.provider || view.model.provider;
+          const receipts = await store.save(provider, [entry]);
           const refreshed = await sync.saved();
           return { model: receipts.get(view.key) ?? (refreshed ? store.snapshot.byKey.get(view.key) : null) };
         },
@@ -252,7 +259,7 @@ export function mountOverview(ctx, container, store) {
     if (invalid) {
       const { view, saved } = invalid;
       if (activeKey !== view.key) toggle(view);
-      view.editor.report(saved.patch.errors.context || saved.patch.errors.output || "请确认模型仍存在并完成当前输入后重试。", "error");
+      view.editor.report(saved.patch.errors.context || saved.patch.errors.output || saved.patch.errors.offEffort || "请确认模型仍存在并完成当前输入后重试。", "error");
       return;
     }
     const release = store.lock(views.map(view => view.key));
@@ -272,7 +279,12 @@ export function mountOverview(ctx, container, store) {
       for (const [provider, items] of byProvider) {
         if (disposed) break;
         try {
-          const receipts = await store.save(provider, items.map(({ view, saved }) => ({ model: view.key, edit: saved.patch.edit })), true);
+          const entries = items.map(({ view, saved }) => (
+            saved.expectedRevision !== undefined
+              ? { model: view.key, edit: saved.patch.edit, expectedRevision: saved.expectedRevision }
+              : { model: view.key, edit: saved.patch.edit }
+          ));
+          const receipts = await store.save(provider, entries, true);
           for (const item of items) succeeded.push({ ...item, receipt: receipts.get(item.view.key) });
         } catch (error) {
           failed.push(provider);

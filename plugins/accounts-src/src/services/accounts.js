@@ -18,6 +18,25 @@ export function buildSwitchBindingParams(preflight, state, { includeWhenMissing 
   return out;
 }
 
+// Only an explicit, impact-free preflight from the core can skip confirmation.
+export function evaluateDirectSwitch(result, origin, latest, id) {
+  if (result?.canSwitchDirectly !== true || result.canSwitch !== true || result.vaultUnlocked !== true
+      || result.requiresLogin || result.modelMayDiffer || result.cliRunning || result.target?.id !== id
+      || !Array.isArray(result.busySessions) || result.busySessions.length
+      || !Array.isArray(result.impactItems) || result.impactItems.length) return null;
+  const epoch = result.bindingEpoch;
+  const source = result.sourcePrincipal;
+  if (!Number.isSafeInteger(epoch) || epoch <= 0 || !source?.userId || !result.target.userId) return null;
+  for (const snapshot of [origin, latest]) {
+    const target = snapshot?.accounts?.find(item => item.id === id);
+    if (!target || target.current || target.status === "relogin_required" || snapshot.pendingSwitch
+        || snapshot.addFlow?.active || !snapshot.vaultUnlocked || snapshot.bindingEpoch !== epoch
+        || snapshot.sourcePrincipal?.userId !== source.userId || snapshot.sourcePrincipal.workspaceId !== source.workspaceId
+        || target.userId !== result.target.userId || target.workspaceId !== result.target.workspaceId) return null;
+  }
+  return buildSwitchBindingParams(result, latest);
+}
+
 export function formatError(cause) {
   if (!cause) return "操作失败，请稍后重试。";
   if (typeof cause === "string") return cause.trim() || "操作失败，请稍后重试。";

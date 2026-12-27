@@ -177,6 +177,85 @@ function writeOfficialCapabilities(dialog, targets) {
   }
 }
 
+function readModelRevision(model) {
+  return typeof model?.revision === "string" && model.revision.trim() ? model.revision : undefined;
+}
+
+function hasInvalidExplicitRevision(model) {
+  if (!model) return false;
+  return model.revision === null || (typeof model.revision === "string" && !model.revision.trim());
+}
+
+function readModelRevisionPair(model) {
+  const expectedRevision = readModelRevision(model);
+  const originalModelId = typeof model?.modelId === "string" && model.modelId.trim()
+    ? model.modelId.trim()
+    : undefined;
+  return expectedRevision !== undefined && originalModelId
+    ? { expectedRevision, originalModelId }
+    : null;
+}
+
+function readPendingRevisionPair(pending) {
+  if (!pending || typeof pending !== "object") return null;
+  const expectedRevision = typeof pending.expectedRevision === "string" && pending.expectedRevision.trim()
+    ? pending.expectedRevision
+    : undefined;
+  const originalModelId = typeof pending.originalModelId === "string" && pending.originalModelId.trim()
+    ? pending.originalModelId.trim()
+    : undefined;
+  return expectedRevision !== undefined && originalModelId
+    ? { expectedRevision, originalModelId }
+    : null;
+}
+
+function readPendingOutputSize(pending) {
+  if (!pending || typeof pending !== "object" || !Object.hasOwn(pending, "max_output_size")) return undefined;
+  const val = pending.max_output_size;
+  if (val === null) return null;
+  if (typeof val === "number" && Number.isSafeInteger(val) && val > 0) return val;
+  return undefined;
+}
+
+function isOfficialCancelButton(node) {
+  if (!node || inOwnPanel(node)) return false;
+  if (node.classList?.contains?.("ui-dialog__close")) return true;
+  if (node.classList?.contains?.("ui-button--primary")) return false;
+  return Boolean(node.closest?.(".ui-dialog__foot"))
+    && /^(取消|关闭|Cancel|Close)$/i.test(String(node.textContent || "").trim());
+}
+
+function isOfficialCancelTarget(dialogEl, target) {
+  if (!target || inOwnPanel(target)) return false;
+  const closeBtn = dialogEl.querySelector?.(".ui-dialog__close");
+  if (closeBtn && (target === closeBtn || target.closest?.(".ui-dialog__close") === closeBtn)) return true;
+  const btn = target.closest?.("button") || (target.tagName === "BUTTON" ? target : null);
+  return Boolean(btn && isOfficialCancelButton(btn));
+}
+
+function findOfficialCancelButtons(dialogEl) {
+  const buttons = [];
+  const closeBtn = dialogEl.querySelector?.(".ui-dialog__close");
+  if (closeBtn && !inOwnPanel(closeBtn)) buttons.push(closeBtn);
+  const foot = dialogEl.querySelector?.(".ui-dialog__foot");
+  for (const btn of (foot?.querySelectorAll?.("button") ?? [])) {
+    if (isOfficialCancelButton(btn) && !buttons.includes(btn)) buttons.push(btn);
+  }
+  return buttons;
+}
+
+function nativeFieldsSignature(vals) {
+  return JSON.stringify({
+    model: vals.model,
+    contextText: vals.contextText,
+    outputText: vals.outputText,
+    efforts: vals.efforts,
+    image_in: vals.capStates.image_in,
+    video_in: vals.capStates.video_in,
+    dynamically_loaded_tools: vals.capStates.dynamically_loaded_tools,
+  });
+}
+
 export function mountOfficialDialogPanel(ctx, dialogEl, options = {}) {
   const doc = dialogEl?.ownerDocument || globalThis.document;
   const store = options.store;
@@ -187,20 +266,69 @@ export function mountOfficialDialogPanel(ctx, dialogEl, options = {}) {
   const managed = Boolean(options.managed) || options.readonlyReason === "managed";
   if (!managed && options.providerId && String(options.providerId).startsWith("managed:")) return null;
   const providerId = managed ? "" : String(options.providerId || "").trim();
-  const scopeKey = managed ? "" : (options.newForm ? pendingScopeFor("") : pendingScopeFor(providerId));
+  const optionsReadonly = managed
+    || Boolean(options.readonly)
+    || options.readonlyReason === "registry"
+    || Boolean(options.readonlyReason);
+  const scopeKey = optionsReadonly ? "" : (options.newForm ? pendingScopeFor("") : pendingScopeFor(providerId));
   const disposers = [];
   const releaseStyles = acquireStyles(dialogEl, "dialog");
   disposers.push(releaseStyles);
   let disposed = false;
   let saving = false;
+  let recovering = false;
+  let refreshingBaseline = false;
+  let autoRetriedBaseline = false;
+  let baselineLoadFailed = false;
+  let needsBaselineRecovery = false;
+  let hadInitialPending = false;
+  let hasSavedBaseline = false;
+  let refreshEpoch = 0;
   let replayingOfficialConfirm = false;
   let effortWrite = Promise.resolve();
   let effortError = null;
+  let lateReadonly = false;
+  let lateReadonlyReason = "";
+  let nativeTouched = false;
+  let outputTouched = false;
+  let pendingRevisionPair = null;
+  let basePendingMaxOutput;
+  let boundConfirm = null;
+  let boundCancelButtons = [];
+  const handledClickEvents = new WeakSet();
+  const initialNativeSig = nativeFieldsSignature(initial);
   const sync = connectSync(doc.defaultView, store);
   disposers.push(sync.release);
 
   const root = createNode(doc, "section", "ekdp-mc-dialog-enhance");
-  const live = () => !disposed && root.isConnected && isVisible(dialogEl);
+  const live = () => !disposed
+    && root.isConnected
+    && dialogEl.isConnected !== false
+    && dialogEl.querySelector?.(`[${PANEL_ATTR}]`) === root
+    && isVisible(dialogEl);
+  const rowValid = modelId => {
+    if (options.rowContextInput && options.rowContextInput.isConnected === false) return false;
+    if (typeof options.validateRow === "function" && !options.validateRow(modelId)) return false;
+    return true;
+  };
+  let openingModel = null;
+  let openingRevision;
+  let openingHasInvalidRevision = false;
+  let openingBaselineLimits = null;
+  const currentReadonly = () => optionsReadonly || lateReadonly || Boolean(openingModel?.managed || openingModel?.readonly);
+  const currentReadonlyText = () => {
+    if (managed || openingModel?.managed || options.readonlyReason === "managed") {
+      return "内置订阅供应商由官方托管，能力只读";
+    }
+    if (options.readonlyReason === "registry") {
+      return "注册表（api.json）模型为只读，无法直接修改";
+    }
+    if (options.readonlyReason) return String(options.readonlyReason);
+    if (lateReadonlyReason) return lateReadonlyReason;
+    if (openingModel?.readonlyReason) return openingModel.readonlyReason;
+    if (openingModel?.readonly || options.readonly) return "该模型为只读，无法直接修改";
+    return "";
+  };
   root.setAttribute(PANEL_ATTR, "1");
   root.setAttribute("aria-label", "扩展模型能力");
   const theme = ctx.ui?.theme?.()?.scheme === "dark" ? "dark" : "light";
@@ -215,12 +343,13 @@ export function mountOfficialDialogPanel(ctx, dialogEl, options = {}) {
   const thinkingRow = createNode(doc, "div", "ekdp-mc-de-row");
   thinkingRow.append(createNode(doc, "span", "ekdp-mc-de-label", "思考模式"));
   const thinkingPills = createNode(doc, "div", "ekdp-mc-de-pills");
+  thinkingPills.classList.add("ekdp-mc-de-modes");
   thinkingPills.setAttribute("role", "group");
   thinkingPills.setAttribute("aria-label", "思考模式");
   const thinkingButtons = {};
   for (const [mode, label] of [["none", "关闭思考"], ["toggle", "可切换"], ["always", "始终思考"]]) {
     const btn = button(doc, "ekdp-mc-de-pill", label, `thinking-${mode}`, () => {
-      if (managed) return;
+      if (currentReadonly() || saving || recovering) return;
       state.thinking = mode;
       state.dirty = true;
       if (mode !== "none" && state.currentEfforts().length === 0) {
@@ -234,58 +363,52 @@ export function mountOfficialDialogPanel(ctx, dialogEl, options = {}) {
   }
   thinkingRow.append(thinkingPills);
 
-  const adaptiveRow = createNode(doc, "div", "ekdp-mc-de-row");
-  adaptiveRow.append(createNode(doc, "span", "ekdp-mc-de-label", "自适应思考"));
-  const adaptiveBtn = button(doc, "ekdp-mc-de-switch", "", "adaptive-toggle", () => {
-    if (managed) return;
-    state.adaptiveThinking = !state.adaptiveThinking;
-    state.dirty = true;
-    renderState();
-  });
-  adaptiveBtn.setAttribute("role", "switch");
-  adaptiveBtn.setAttribute("data-ekdp-mc-adaptive", "1");
-  adaptiveRow.append(adaptiveBtn);
-
   const effortRow = createNode(doc, "div", "ekdp-mc-de-row");
   effortRow.append(createNode(doc, "span", "ekdp-mc-de-label", "思考等级快捷预设"));
   const presetRow = createNode(doc, "div", "ekdp-mc-de-pills");
   for (const preset of EFFORT_PRESETS) {
     presetRow.append(button(doc, "ekdp-mc-de-chip", preset.label, `effort-preset-${preset.label}`, () => {
-      if (!managed) void applyEfforts(preset.values);
+      if (!currentReadonly()) void applyEfforts(preset.values);
     }));
   }
+  const tokenRow = createNode(doc, "div", "ekdp-mc-de-pills ekdp-mc-de-tokens");
+  tokenRow.setAttribute("role", "group");
+  tokenRow.setAttribute("aria-label", "逐项增减思考档位");
+  presetRow.append(tokenRow);
   for (const token of STANDARD_EFFORTS) {
     const chip = button(doc, "ekdp-mc-de-chip ekdp-mc-de-chip--token", token, `effort-token-${token}`, () => {
-      if (managed) return;
+      if (currentReadonly()) return;
       const cur = state.currentEfforts();
       const next = cur.includes(token) ? cur.filter(v => v !== token) : [...cur, token];
       void applyEfforts(next);
     });
     chip.setAttribute("data-ekdp-mc-effort-token", token);
-    presetRow.append(chip);
+    tokenRow.append(chip);
   }
   effortRow.append(presetRow);
 
   const effortInputsGrid = createNode(doc, "div", "ekdp-mc-de-grid2");
   const defaultWrap = createNode(doc, "div", "ekdp-mc-de-field");
-  const defaultLabel = createNode(doc, "label", "ekdp-mc-de-label", "默认思考强度");
+  const defaultLabel = createNode(doc, "label", "ekdp-mc-de-label", "默认思考强度（只读）");
   const defaultInput = createNode(doc, "input", "ui-input ekdp-mc-de-input");
   defaultInput.type = "text";
-  defaultInput.placeholder = "可选，例如 high";
+  defaultInput.readOnly = true;
+  defaultInput.disabled = true;
+  defaultInput.setAttribute("aria-readonly", "true");
+  defaultInput.placeholder = "未设置";
+  defaultInput.setAttribute("aria-label", defaultLabel.textContent);
   defaultInput.setAttribute("data-ekdp-mc-default-effort", "1");
-  defaultInput.addEventListener("input", () => {
-    state.defaultEffort = defaultInput.value;
-    state.dirty = true;
-  });
   defaultWrap.append(defaultLabel, defaultInput);
 
   const offWrap = createNode(doc, "div", "ekdp-mc-de-field");
   const offLabel = createNode(doc, "label", "ekdp-mc-de-label", "关闭思考强度值");
   const offInput = createNode(doc, "input", "ui-input ekdp-mc-de-input");
   offInput.type = "text";
+  offInput.setAttribute("aria-label", offLabel.textContent);
   offInput.placeholder = "可选，例如 none / minimal";
   offInput.setAttribute("data-ekdp-mc-off-effort", "1");
   offInput.addEventListener("input", () => {
+    if (currentReadonly() || saving || recovering) return;
     state.offEffort = offInput.value;
     state.dirty = true;
   });
@@ -293,14 +416,15 @@ export function mountOfficialDialogPanel(ctx, dialogEl, options = {}) {
   effortInputsGrid.append(defaultWrap, offWrap);
 
   const toolRow = createNode(doc, "div", "ekdp-mc-de-row");
-  toolRow.append(createNode(doc, "span", "ekdp-mc-de-label", "工具调用 tool_use"));
+  toolRow.append(createNode(doc, "span", "ekdp-mc-de-label", "工具调用"));
   const toolBtn = button(doc, "ekdp-mc-de-switch", "", "tool-use-toggle", () => {
-    if (managed) return;
+    if (currentReadonly() || saving || recovering) return;
     state.toolUse = !state.toolUse;
     state.dirty = true;
     renderState();
   });
   toolBtn.setAttribute("role", "switch");
+  toolBtn.setAttribute("aria-label", "工具调用");
   toolBtn.setAttribute("data-ekdp-mc-tool-use", "1");
   toolRow.append(toolBtn);
 
@@ -309,16 +433,18 @@ export function mountOfficialDialogPanel(ctx, dialogEl, options = {}) {
   statusEl.setAttribute("data-ekdp-mc-dialog-status", "1");
   const actions = createNode(doc, "div", "ekdp-mc-de-actions");
   const saveBtn = button(doc, "ekdp-mc-d-primary", "保存能力并关闭弹窗", "save-dialog", () => void save({ closeAfter: true }));
+  const recoverBtn = button(doc, "ekdp-mc-de-chip", "重新读取配置", "recover-baseline", () => void recoverBaseline());
+  recoverBtn.hidden = true;
+  recoverBtn.setAttribute("data-ekdp-mc-recover-baseline", "1");
   const hintEl = createNode(doc, "span", "ekdp-mc-de-hint", "点下方「保存」或官方「确定」会一并写入扩展字段");
-  actions.append(saveBtn, hintEl);
+  actions.append(saveBtn, recoverBtn, hintEl);
 
-  root.append(titleRow, thinkingRow, adaptiveRow, effortRow, effortInputsGrid, toolRow, statusEl, actions);
+  root.append(titleRow, thinkingRow, effortRow, effortInputsGrid, toolRow, statusEl, actions);
   const body = dialogEl.querySelector?.(".ui-dialog__body") || initial.pmadRoot;
   body.append(root);
 
   const state = {
     thinking: "toggle",
-    adaptiveThinking: false,
     defaultEffort: "",
     offEffort: "",
     toolUse: true,
@@ -342,41 +468,121 @@ export function mountOfficialDialogPanel(ctx, dialogEl, options = {}) {
     return store.receipts?.get?.(key) || store.snapshot?.byKey?.get?.(key) || null;
   }
 
-  let openingModel;
-  function seedFromRecord(model) {
+  function snapshotHasRevisions() {
+    const byKey = store.snapshot?.byKey;
+    if (byKey && typeof byKey.values === "function") {
+      for (const item of byKey.values()) {
+        if (readModelRevision(item) !== undefined || hasInvalidExplicitRevision(item)) return true;
+      }
+    }
+    if (store.receipts && typeof store.receipts.values === "function") {
+      for (const item of store.receipts.values()) {
+        if (readModelRevision(item) !== undefined || hasInvalidExplicitRevision(item)) return true;
+      }
+    }
+    return false;
+  }
+
+  function isMissingRevision(model) {
+    if (!model) return false;
+    return readModelRevision(model) === undefined
+      && (hasInvalidExplicitRevision(model) || snapshotHasRevisions());
+  }
+
+  function hasWriteBaseline() {
+    if (hasSavedBaseline || hadInitialPending) return true;
+    if (openingRevision !== undefined || pendingRevisionPair !== null) return true;
+    if (openingModel && !openingHasInvalidRevision && !snapshotHasRevisions()) return true;
+    return false;
+  }
+
+  function hasStartedEditing() {
+    if (state.dirty || nativeTouched || outputTouched || state.effortsOverride !== null) return true;
+    if (String(offInput.value ?? "") !== state.offEffort) return true;
+    const vals = readOfficialDialogValues(dialogEl);
+    if (vals.model !== initial.model) return true;
+    if (nativeFieldsSignature(vals) !== initialNativeSig) return true;
+    return false;
+  }
+
+  function canAutoRetryBaseline() {
+    return !autoRetriedBaseline
+      && !optionsReadonly
+      && !options.newForm
+      && Boolean(providerId)
+      && typeof store.refresh === "function"
+      && live()
+      && !saving
+      && !recovering
+      && !currentReadonly()
+      && !hasWriteBaseline()
+      && !hasStartedEditing()
+      && rowValid(initial.model);
+  }
+
+  function canOfferRecovery() {
+    return needsBaselineRecovery
+      && !optionsReadonly
+      && !options.newForm
+      && Boolean(providerId)
+      && typeof store.refresh === "function"
+      && !currentReadonly()
+      && !hasWriteBaseline()
+      && readOfficialDialogValues(dialogEl).model === initial.model;
+  }
+
+  function seedFromRecord(model, { isLate = false } = {}) {
     openingModel = model;
     const pending = scopeKey ? getPendingModel(scopeKey, currentModelId()) : null;
+    const pendingPair = readPendingRevisionPair(pending);
+    const sameOriginalPendingPair = pendingPair && pendingPair.originalModelId === initial.model ? pendingPair : null;
+    const modelRevision = readModelRevision(model);
+    openingRevision = sameOriginalPendingPair ? sameOriginalPendingPair.expectedRevision : modelRevision;
+    openingHasInvalidRevision = sameOriginalPendingPair ? false : hasInvalidExplicitRevision(model);
+    openingBaselineLimits = model
+      ? {
+          max_context_size: model.maxContextSize || undefined,
+          max_output_size: model.maxOutputSize ?? null,
+        }
+      : null;
+    pendingRevisionPair = pendingPair || readModelRevisionPair(model);
+    basePendingMaxOutput = readPendingOutputSize(pending);
     const base = model || {};
+    const nativeEffortsNow = readOfficialDialogValues(dialogEl).efforts;
     state.thinking = base.thinking || "toggle";
-    state.adaptiveThinking = Boolean(base.adaptiveThinking);
+    if (isLate && nativeEffortsNow.length > 0 && state.thinking === "none") {
+      state.thinking = "toggle";
+    }
     state.defaultEffort = typeof base.defaultEffort === "string" ? base.defaultEffort : "";
-    state.offEffort = typeof base.offEffort === "string" ? base.offEffort : "";
+    const baseOff = typeof base.offEffort === "string" ? base.offEffort.trim() : "";
+    state.offEffort = baseOff;
     state.toolUse = base.knownCaps ? base.knownCaps.includes("tool_use") : true;
     if (pending) {
       if (pending.thinking) state.thinking = pending.thinking;
-      if (typeof pending.adaptive_thinking === "boolean") state.adaptiveThinking = pending.adaptive_thinking;
-      if (typeof pending.default_effort === "string") state.defaultEffort = pending.default_effort;
-      if (typeof pending.off_effort === "string") state.offEffort = pending.off_effort;
+      if (typeof pending.off_effort === "string" && pending.off_effort.trim()) state.offEffort = pending.off_effort.trim();
       if (Array.isArray(pending.capabilities)) state.toolUse = pending.capabilities.includes("tool_use");
     }
     defaultInput.value = state.defaultEffort;
     offInput.value = state.offEffort;
+    offInput.title = baseOff ? "已有关闭思考强度值不支持清空，仅可修改为非空值" : "";
   }
 
+  hadInitialPending = Boolean(scopeKey ? getPendingModel(scopeKey, initial.model) : null);
   seedFromRecord(findModel());
 
   function applyEfforts(values) {
-    if (disposed || saving || managed) return;
+    if (disposed || saving || recovering || currentReadonly()) return;
     const clean = [...new Set(values.map(v => String(v).trim().toLowerCase()).filter(v => v && v !== "no"))];
     if (clean.length && state.thinking === "none") state.thinking = "toggle";
     state.effortsOverride = clean;
     state.dirty = true;
     renderState();
+    const isActiveWrite = () => live() && !currentReadonly();
     effortWrite = effortWrite.then(async () => {
-      if (!live() || state.effortsOverride !== clean) return;
+      if (!isActiveWrite() || state.effortsOverride !== clean) return;
       effortError = null;
       try {
-        await writeOfficialEfforts(dialogEl, clean, live);
+        await writeOfficialEfforts(dialogEl, clean, isActiveWrite);
       } catch (error) {
         effortError = error;
         if (live()) {
@@ -394,37 +600,67 @@ export function mountOfficialDialogPanel(ctx, dialogEl, options = {}) {
   const onEffortInput = event => {
     if (!state.effortsOverride && !saving && event.target?.closest?.(".pmad-efforts")) effortError = null;
   };
+  const onNativeFieldChange = event => {
+    if (inOwnPanel(event?.target) || saving || recovering || state.effortsOverride) return;
+    if (event?.target?.closest?.("input.ui-input, .pmad-efforts")) {
+      nativeTouched = true;
+      const currentInputs = officialInputList(dialogEl.querySelector?.(".pmad") || dialogEl);
+      if (currentInputs[2] && event.target === currentInputs[2]) outputTouched = true;
+      if (needsBaselineRecovery) renderState();
+    }
+  };
+  const onNativeControlClick = event => {
+    if (inOwnPanel(event?.target) || saving || recovering || state.effortsOverride) return;
+    if (event?.target?.closest?.(".pmad-cap, [role=switch], .pmad-effort-remove, .pmad-efforts button")) {
+      nativeTouched = true;
+    }
+  };
   initial.pmadRoot.addEventListener("input", onEffortInput);
-  disposers.push(() => initial.pmadRoot.removeEventListener("input", onEffortInput));
+  initial.pmadRoot.addEventListener("input", onNativeFieldChange, true);
+  initial.pmadRoot.addEventListener("change", onNativeFieldChange, true);
+  initial.pmadRoot.addEventListener("click", onNativeControlClick, true);
+  disposers.push(() => {
+    initial.pmadRoot.removeEventListener("input", onEffortInput);
+    initial.pmadRoot.removeEventListener("input", onNativeFieldChange, true);
+    initial.pmadRoot.removeEventListener("change", onNativeFieldChange, true);
+    initial.pmadRoot.removeEventListener("click", onNativeControlClick, true);
+  });
 
   function renderState() {
+    const readOnly = currentReadonly();
+    const busy = saving || recovering;
     for (const [mode, btn] of Object.entries(thinkingButtons)) {
       const selected = state.thinking === mode;
       btn.classList.toggle("is-selected", selected);
       btn.setAttribute("aria-pressed", String(selected));
-      btn.disabled = managed || saving;
+      btn.disabled = readOnly || busy;
     }
-    adaptiveBtn.setAttribute("aria-checked", String(Boolean(state.adaptiveThinking)));
-    adaptiveBtn.classList.toggle("is-on", Boolean(state.adaptiveThinking));
-    adaptiveBtn.textContent = state.adaptiveThinking ? "开启" : "关闭";
-    const adaptiveEnabled = !managed && state.thinking === "toggle";
-    adaptiveBtn.disabled = !adaptiveEnabled || saving;
-    adaptiveBtn.classList.toggle("is-disabled", !adaptiveEnabled);
-    defaultInput.disabled = managed || saving;
-    offInput.disabled = managed || saving;
+    defaultInput.readOnly = true;
+    defaultInput.disabled = true;
+    offInput.disabled = readOnly || busy;
     toolBtn.setAttribute("aria-checked", String(Boolean(state.toolUse)));
     toolBtn.classList.toggle("is-on", Boolean(state.toolUse));
     toolBtn.textContent = state.toolUse ? "开启" : "关闭";
-    toolBtn.disabled = managed || saving;
-    presetBtn.disabled = managed || saving;
-    for (const chip of presetRow.querySelectorAll("button")) chip.disabled = managed || saving;
-    saveBtn.disabled = saving;
+    toolBtn.disabled = readOnly || busy;
+    presetBtn.disabled = readOnly || busy;
+    for (const chip of presetRow.querySelectorAll("button")) chip.disabled = readOnly || busy;
+    const isKnownSaved = !options.pendingOnly && !options.newForm && currentModelId() === initial.model && Boolean(openingModel || findModel());
+    const showRecover = canOfferRecovery();
+    recoverBtn.hidden = !showRecover;
+    recoverBtn.disabled = !showRecover || busy || refreshingBaseline;
+    recoverBtn.textContent = recovering ? "读取中…" : "重新读取配置";
+    saveBtn.disabled = busy || readOnly;
     saveBtn.textContent = saving
       ? "保存中…"
-      : (managed ? "官方托管模型仅作预览" : (findModel() ? "保存能力并关闭弹窗" : "暂存能力并关闭弹窗（随表单保存）"));
-    saveBtn.hidden = managed;
-    if (managed) {
-      hintEl.textContent = "内置订阅供应商由官方托管，能力只读";
+      : (readOnly ? "只读模型仅作预览" : (isKnownSaved ? "保存能力并关闭弹窗" : "暂存并关闭"));
+    saveBtn.hidden = readOnly;
+    if (!readOnly) setTextIfChanged(hintEl, showRecover
+      ? "先点重新读取配置，再保存当前修改"
+      : (isKnownSaved
+          ? "确认后保存模型能力。"
+          : "点「暂存并关闭」或「确定」后，还需在供应商表单中点「保存」。"));
+    if (readOnly) {
+      hintEl.textContent = currentReadonlyText() || "该模型为只读，能力只读";
       setTextIfChanged(statusEl, hintEl.textContent);
     }
   }
@@ -433,7 +669,7 @@ export function mountOfficialDialogPanel(ctx, dialogEl, options = {}) {
     const vals = readOfficialDialogValues(dialogEl);
     const modelId = vals.model;
     if (!modelId) return { error: "模型 ID 不能为空。" };
-    if ((options.validateRow && !options.validateRow(modelId)) || (modelId !== initial.model && findModel(modelId))) {
+    if (!rowValid(modelId) || (modelId !== initial.model && findModel(modelId))) {
       return { error: "模型 ID 重复或原表格行已变化，请重新核对。" };
     }
     const ctxParsed = parseTokenSize(vals.contextText);
@@ -441,15 +677,31 @@ export function mountOfficialDialogPanel(ctx, dialogEl, options = {}) {
       return { error: ctxParsed.error || "上下文长度需要为正整数。" };
     }
     const context = ctxParsed.value;
-    let output = null;
-    if (vals.outputText) {
-      const outParsed = parseTokenSize(vals.outputText);
+    const outputTrimmed = vals.outputText;
+    const outputEdited = outputTouched || outputTrimmed !== initial.outputText;
+    let output;
+    if (outputEdited) {
+      if (!outputTrimmed) {
+        output = null;
+      } else {
+        const outParsed = parseTokenSize(outputTrimmed);
+        if (outParsed.error || outParsed.value === null || !Number.isSafeInteger(outParsed.value) || outParsed.value <= 0) {
+          return { error: outParsed.error || "最大输出长度需要为正整数，或留空。" };
+        }
+        output = outParsed.value;
+      }
+    } else if (outputTrimmed) {
+      const outParsed = parseTokenSize(outputTrimmed);
       if (outParsed.error || outParsed.value === null || !Number.isSafeInteger(outParsed.value) || outParsed.value <= 0) {
         return { error: outParsed.error || "最大输出长度需要为正整数，或留空。" };
       }
       output = outParsed.value;
+    } else if (basePendingMaxOutput !== undefined) {
+      output = basePendingMaxOutput;
+    } else if (openingModel?.maxOutputSize !== undefined) {
+      output = openingModel.maxOutputSize;
     }
-    if (output !== null && output > context) {
+    if (typeof output === "number" && output > context) {
       return { error: "最大输出长度不能超过上下文长度。" };
     }
     const efforts = state.thinking === "none"
@@ -467,20 +719,20 @@ export function mountOfficialDialogPanel(ctx, dialogEl, options = {}) {
     if (state.toolUse) caps.push("tool_use");
     if (state.thinking === "toggle") caps.push("thinking");
     if (state.thinking === "always") caps.push("always_thinking");
-    const defaultEffort = state.thinking === "none" ? "" : state.defaultEffort.trim().toLowerCase();
-    if (defaultEffort && !efforts.includes(defaultEffort)) {
-      efforts.push(defaultEffort);
+    const sameModelRecord = modelId === initial.model ? openingModel : null;
+    const baseOffEffort = typeof sameModelRecord?.offEffort === "string" ? sameModelRecord.offEffort.trim() : "";
+    const offEffort = state.offEffort.trim();
+    if (baseOffEffort && !offEffort) {
+      return { error: "已有的关闭思考强度值不支持清空，请保留或填写新的非空值。" };
     }
     const edit = {
       capabilities: [...new Set([...caps, ...customCaps])],
       thinking: state.thinking,
       support_efforts: efforts,
       max_context_size: context,
-      max_output_size: output,
-      default_effort: defaultEffort,
-      off_effort: state.offEffort.trim(),
     };
-    if (state.thinking === "toggle") edit.adaptive_thinking = Boolean(state.adaptiveThinking);
+    if (output !== undefined) edit.max_output_size = output;
+    if (offEffort) edit.off_effort = offEffort;
     return { modelId, edit };
   }
 
@@ -490,7 +742,10 @@ export function mountOfficialDialogPanel(ctx, dialogEl, options = {}) {
     const buttons = [...(foot.querySelectorAll?.("button") ?? [])];
     return buttons.find(btn => btn.classList?.contains?.("ui-button--primary"))
       || buttons.find(btn => /^(确定|确认|保存|Confirm|OK)$/i.test(String(btn.textContent || "").trim()))
-      || buttons[buttons.length - 1]
+      || (() => {
+        const last = buttons[buttons.length - 1];
+        return last && !/^(取消|关闭|Cancel|Close)$/i.test(String(last.textContent || "").trim()) ? last : null;
+      })()
       || null;
   }
 
@@ -519,7 +774,7 @@ export function mountOfficialDialogPanel(ctx, dialogEl, options = {}) {
   }
 
   async function save({ closeAfter = false } = {}) {
-    if (saving || !live() || managed) return false;
+    if (saving || recovering || !live() || currentReadonly()) return false;
     saving = true;
     renderState();
     setTextIfChanged(statusEl, "");
@@ -527,47 +782,147 @@ export function mountOfficialDialogPanel(ctx, dialogEl, options = {}) {
     let release;
     try {
       await effortWrite;
-      if (!live()) return false;
+      if (!live() || currentReadonly()) return false;
       if (effortError && state.thinking !== "none") throw effortError;
       const built = buildEditFromDialog();
       if (built.error) throw new Error(built.error);
       const { modelId, edit } = built;
-      const known = modelId === initial.model && openingModel;
-      const direct = !options.pendingOnly && !options.newForm && known && !known.readonly;
+      const sameModel = modelId === initial.model;
+      const known = sameModel ? openingModel : null;
+      const latest = findModel(modelId);
+      if (sameModel && (known?.readonly || known?.managed || latest?.readonly || latest?.managed)) {
+        if (latest?.readonly || latest?.managed) {
+          lateReadonly = true;
+          lateReadonlyReason = latest.readonlyReason || (latest.managed ? "内置订阅供应商由官方托管，能力只读" : "该模型为只读，无法直接修改");
+        }
+        throw new Error(currentReadonlyText() || "该模型为只读，无法直接修改。");
+      }
+      const allowDirectFlow = !options.pendingOnly && !options.newForm && Boolean(providerId) && sameModel;
+      const directMissingLateRevision = allowDirectFlow && !known && latest
+        && (readModelRevision(latest) !== undefined || hasInvalidExplicitRevision(latest) || snapshotHasRevisions());
+      const directMissingInitialLoad = allowDirectFlow && !known && !latest
+        && (baselineLoadFailed || (refreshingBaseline && !store.snapshot?.loaded));
+      const direct = allowDirectFlow && Boolean(known) && !known.readonly && !known.managed;
+      const requiresRevision = direct && (openingHasInvalidRevision
+        || readModelRevision(latest) !== undefined
+        || hasInvalidExplicitRevision(latest)
+        || snapshotHasRevisions());
+      const directMissingOpeningRevision = direct && requiresRevision && openingRevision === undefined;
+      if (directMissingLateRevision || directMissingInitialLoad || directMissingOpeningRevision) {
+        if (!hasWriteBaseline()) {
+          needsBaselineRecovery = true;
+          setTextIfChanged(
+            statusEl,
+            typeof store.refresh === "function"
+              ? "暂未读到当前配置，内容已保留，请先点重新读取配置再保存"
+              : "暂未读到当前配置，内容已保留，请刷新后再试",
+          );
+        } else {
+          setTextIfChanged(
+            statusEl,
+            hadInitialPending
+              ? "已有旧修改记录，不能直接覆盖，请核对后再保存"
+              : "当前配置状态不完整，内容已保留，请刷新后再试",
+          );
+        }
+        statusEl.dataset.tone = "error";
+        return false;
+      }
       const key = `${providerId}/${modelId}`;
       if (direct && store.lock) {
         release = store.lock([key]);
         if (!release) throw new Error("该模型正在保存，请稍后重试。");
       }
 
-      // Default effort can extend the list, and disabling thinking clears it.
+      // Disabling thinking clears the effort list.
       // Keep the native row in sync even when no preset was clicked.
       const vals = readOfficialDialogValues(dialogEl);
+      const outputEdited = outputTouched || vals.outputText !== initial.outputText;
       setNativeInputValue(vals.inputs[1], edit.max_context_size);
-      setNativeInputValue(vals.inputs[2], edit.max_output_size ?? "");
-      await writeOfficialEfforts(dialogEl, edit.support_efforts, live);
-      if (!live()) return false;
+      if (edit.max_output_size !== undefined && (outputEdited || initial.outputText)) {
+        setNativeInputValue(vals.inputs[2], edit.max_output_size ?? "");
+      }
+      await writeOfficialEfforts(dialogEl, edit.support_efforts, () => live() && !currentReadonly());
+      if (!live() || currentReadonly()) return false;
+      if (!rowValid(modelId)) throw new Error("原表格行已变化，请重新核对。");
       const unchanged = () => {
         const current = buildEditFromDialog();
-        return current.modelId === modelId && JSON.stringify(current.edit) === JSON.stringify(edit);
+        return !current.error && current.modelId === modelId && JSON.stringify(current.edit) === JSON.stringify(edit);
       };
       if (!unchanged()) throw new Error("模型信息已变化，请重新确认。");
       if (direct) {
+        const latestAfterWrite = findModel(modelId);
+        if (latestAfterWrite?.readonly || latestAfterWrite?.managed) {
+          lateReadonly = true;
+          lateReadonlyReason = latestAfterWrite.readonlyReason || "该模型为只读，无法直接修改";
+          throw new Error(currentReadonlyText());
+        }
         const directEdit = { ...edit, dynamic_tools: edit.capabilities.includes("dynamically_loaded_tools") };
-        const expectedLimits = {
+        const expectedLimits = openingBaselineLimits || {
           max_context_size: openingModel?.maxContextSize || undefined,
           max_output_size: openingModel?.maxOutputSize ?? null,
         };
-        const saved = await store.save(providerId, [{ model: key, edit: directEdit, expectedLimits }], false);
-        openingModel = saved?.get(key) ?? openingModel;
+        const entry = { model: key, edit: directEdit, expectedLimits };
+        if (openingRevision !== undefined) entry.expectedRevision = openingRevision;
+        const saved = await store.save(providerId, [entry], false);
+        const savedRecord = saved?.get?.(key);
+        if (!savedRecord) {
+          throw new Error("未读回已保存的模型记录，请刷新核对后重试。");
+        }
+        if (!live()) {
+          if (store.refresh) void sync.saved();
+          return false;
+        }
+        openingModel = savedRecord;
+        const nextRevision = readModelRevision(savedRecord);
+        if (nextRevision !== undefined) {
+          openingRevision = nextRevision;
+          openingHasInvalidRevision = false;
+        } else if (openingRevision !== undefined || hasInvalidExplicitRevision(savedRecord)) {
+          openingRevision = undefined;
+          openingHasInvalidRevision = true;
+        }
+        openingBaselineLimits = {
+          max_context_size: savedRecord.maxContextSize || undefined,
+          max_output_size: savedRecord.maxOutputSize ?? null,
+        };
+        pendingRevisionPair = readModelRevisionPair(savedRecord);
+        basePendingMaxOutput = undefined;
+        hasSavedBaseline = true;
+        baselineLoadFailed = false;
+        needsBaselineRecovery = false;
         deletePendingModel(scopeKey, modelId);
         if (store.refresh) void sync.saved();
-        if (!live()) return false;
-        if (!unchanged()) throw new Error("保存时表单已变化，请重新确认。");
+        if (!rowValid(modelId) || !unchanged()) throw new Error("保存时表单已变化，请重新确认。");
         setTextIfChanged(statusEl, "已保存并读回核对，下次使用此模型对话时生效。");
       } else {
         if (modelId !== initial.model) deletePendingModel(scopeKey, initial.model);
-        setPendingModel(scopeKey, modelId, edit);
+        // Positive limits are already committed by Vue's confirm handler.
+        // Never replay their old values over a later edit in the outer form.
+        const pending = { ...edit };
+        delete pending.max_context_size;
+        if (outputEdited) {
+          if (vals.outputText) delete pending.max_output_size;
+          else pending.max_output_size = null;
+        } else if (initial.outputText) {
+          delete pending.max_output_size;
+        } else if (basePendingMaxOutput !== undefined) {
+          pending.max_output_size = basePendingMaxOutput;
+        } else {
+          delete pending.max_output_size;
+        }
+        if (pendingRevisionPair) {
+          pending.expectedRevision = pendingRevisionPair.expectedRevision;
+          pending.originalModelId = pendingRevisionPair.originalModelId;
+        } else {
+          delete pending.expectedRevision;
+          delete pending.originalModelId;
+        }
+        if (!initial.efforts.length && !edit.support_efforts.length && !state.dirty && !openingModel?.supportEfforts?.length) delete pending.support_efforts;
+        setPendingModel(scopeKey, modelId, pending);
+        hasSavedBaseline = true;
+        baselineLoadFailed = false;
+        needsBaselineRecovery = false;
         options.onPendingApplied?.(edit, modelId);
         setTextIfChanged(statusEl, "已备好该模型能力，将随供应商表单「保存」一并生效。");
       }
@@ -590,7 +945,7 @@ export function mountOfficialDialogPanel(ctx, dialogEl, options = {}) {
   }
 
   async function fillSuggestion() {
-    if (saving || disposed || managed) return;
+    if (saving || recovering || disposed || currentReadonly()) return;
     const modelId = currentModelId();
     if (!modelId) return;
     presetBtn.disabled = true;
@@ -602,20 +957,20 @@ export function mountOfficialDialogPanel(ctx, dialogEl, options = {}) {
         modelId,
         qualifiedKey: providerId ? `${providerId}/${modelId}` : modelId,
       });
-      if (!live() || saving || modelId !== currentModelId()) return;
+      if (!live() || saving || recovering || currentReadonly() || modelId !== currentModelId() || !rowValid(modelId)) return;
       if (!suggestion || Object.keys(suggestion).length === 0) {
         setTextIfChanged(statusEl, "模型库暂未收录该模型，可手动选择下方思考等级或能力。");
         return;
       }
       const patch = suggestionToPendingEdit(suggestion);
-      if (patch.max_context_size && initial.inputs[1]) setNativeInputValue(initial.inputs[1], patch.max_context_size);
-      if (patch.max_output_size !== undefined && initial.inputs[2]) setNativeInputValue(initial.inputs[2], patch.max_output_size || "");
-      if (patch.thinking) state.thinking = patch.thinking;
-      if (patch.adaptive_thinking !== undefined) state.adaptiveThinking = Boolean(patch.adaptive_thinking);
-      if (typeof patch.default_effort === "string") {
-        state.defaultEffort = patch.default_effort;
-        defaultInput.value = patch.default_effort;
+      const currentVals = readOfficialDialogValues(dialogEl);
+      if (patch.max_context_size && currentVals.inputs[1]) setNativeInputValue(currentVals.inputs[1], patch.max_context_size);
+      if (patch.max_output_size !== undefined && currentVals.inputs[2]) {
+        const nextOutput = patch.max_output_size || "";
+        if (String(currentVals.inputs[2].value ?? "") !== String(nextOutput)) outputTouched = true;
+        setNativeInputValue(currentVals.inputs[2], nextOutput);
       }
+      if (patch.thinking) state.thinking = patch.thinking;
       if (typeof suggestion.image_in === "boolean" || typeof suggestion.video_in === "boolean" || typeof suggestion.dynamically_loaded_tools === "boolean") {
         const currentCaps = readOfficialCapabilities(dialogEl);
         writeOfficialCapabilities(dialogEl, {
@@ -632,10 +987,10 @@ export function mountOfficialDialogPanel(ctx, dialogEl, options = {}) {
       } else if (state.thinking === "none") {
         await applyEfforts([]);
       }
-      if (!live() || effortError || saving) return;
+      if (!live() || currentReadonly() || effortError || saving || recovering || modelId !== currentModelId() || !rowValid(modelId)) return;
       state.dirty = true;
       renderState();
-      setTextIfChanged(statusEl, `已按推荐填入（${suggestion._sourceLabel || "模型库"}），点「保存」或官方「确定」即可生效。`);
+      setTextIfChanged(statusEl, `已填入${suggestion._sourceLabel || "模型库"}的建议，请核对后确认。`);
       statusEl.dataset.tone = "ok";
     } catch (cause) {
       if (!disposed) {
@@ -643,47 +998,306 @@ export function mountOfficialDialogPanel(ctx, dialogEl, options = {}) {
         statusEl.dataset.tone = "error";
       }
     } finally {
-      if (!disposed) presetBtn.disabled = false;
+      if (!disposed) presetBtn.disabled = currentReadonly() || saving || recovering;
     }
   }
 
-  const officialConfirm = findOfficialConfirm();
-  const onOfficialConfirm = event => {
-    if (replayingOfficialConfirm || !live() || managed) return;
-    if (!saving && !state.dirty && state.effortsOverride === null) return;
+  async function runInitialBaselineLoad({ isRetry = false } = {}) {
+    if (refreshingBaseline || recovering || !live() || saving || currentReadonly()) return;
+    const epoch = ++refreshEpoch;
+    refreshingBaseline = true;
+    renderState();
+    let failed = false;
+    try {
+      failed = await store.refresh() === false || Boolean(store.snapshot?.error);
+    } catch {
+      failed = true;
+    } finally {
+      if (epoch === refreshEpoch) refreshingBaseline = false;
+    }
+    if (disposed || epoch !== refreshEpoch || !live() || saving || currentReadonly()) return;
+    if (readOfficialDialogValues(dialogEl).model !== initial.model || !rowValid(initial.model)) {
+      renderState();
+      return;
+    }
+
+    const refreshed = findModel(initial.model);
+    if (refreshed?.readonly || refreshed?.managed) {
+      lateReadonly = true;
+      lateReadonlyReason = refreshed.readonlyReason || (refreshed.managed ? "内置订阅供应商由官方托管，能力只读" : "该模型为只读，无法直接修改");
+      baselineLoadFailed = false;
+      needsBaselineRecovery = false;
+      renderState();
+      return;
+    }
+
+    const missingRev = isMissingRevision(refreshed);
+    const unresolvedSnapshot = failed || !store.snapshot?.loaded;
+    const missingDirectModel = !refreshed && !options.pendingOnly;
+    const incomplete = unresolvedSnapshot || missingRev || missingDirectModel;
+
+    if (!incomplete && refreshed) {
+      baselineLoadFailed = false;
+      if (!hasWriteBaseline() && !hasStartedEditing()) {
+        seedFromRecord(refreshed, { isLate: true });
+        needsBaselineRecovery = false;
+        renderState();
+        return;
+      }
+      if (!hasWriteBaseline() && (readModelRevision(refreshed) !== undefined || hasInvalidExplicitRevision(refreshed) || snapshotHasRevisions())) {
+        needsBaselineRecovery = true;
+      }
+      renderState();
+      return;
+    }
+
+    if (!incomplete && !refreshed) {
+      baselineLoadFailed = false;
+      needsBaselineRecovery = false;
+      renderState();
+      return;
+    }
+
+    if (!isRetry && canAutoRetryBaseline()) {
+      autoRetriedBaseline = true;
+      void runInitialBaselineLoad({ isRetry: true });
+      return;
+    }
+
+    if (unresolvedSnapshot) {
+      baselineLoadFailed = true;
+      if (!hasWriteBaseline()) needsBaselineRecovery = true;
+    } else if (missingRev) {
+      if (!hasWriteBaseline()) needsBaselineRecovery = true;
+    } else {
+      baselineLoadFailed = false;
+      needsBaselineRecovery = false;
+    }
+    if (canOfferRecovery() && !statusEl.textContent) {
+      setTextIfChanged(statusEl, "暂未读到当前配置，内容已保留，点重新读取配置后再保存");
+      statusEl.dataset.tone = "error";
+    }
+    renderState();
+  }
+
+  async function recoverBaseline() {
+    if (recovering || refreshingBaseline || saving || !live() || currentReadonly()) return false;
+    if (!canOfferRecovery()) return false;
+    const epoch = ++refreshEpoch;
+    recovering = true;
+    renderState();
+    setTextIfChanged(statusEl, "正在重新读取配置…");
+    statusEl.dataset.tone = "neutral";
+    let failed = false;
+    try {
+      failed = await store.refresh() === false || Boolean(store.snapshot?.error);
+    } catch {
+      failed = true;
+    } finally {
+      if (epoch === refreshEpoch) recovering = false;
+    }
+    if (disposed || epoch !== refreshEpoch || !live() || saving || currentReadonly()) return false;
+    if (readOfficialDialogValues(dialogEl).model !== initial.model || !rowValid(initial.model)) {
+      renderState();
+      return false;
+    }
+    if (hasWriteBaseline()) {
+      needsBaselineRecovery = false;
+      renderState();
+      return false;
+    }
+    if (failed) {
+      baselineLoadFailed = true;
+      needsBaselineRecovery = true;
+      setTextIfChanged(statusEl, "重新读取失败，编辑内容已保留，请稍后再试");
+      statusEl.dataset.tone = "error";
+      renderState();
+      return false;
+    }
+    const refreshed = findModel(initial.model);
+    if (!refreshed) {
+      if (!store.snapshot?.loaded) {
+        baselineLoadFailed = true;
+        needsBaselineRecovery = true;
+        setTextIfChanged(statusEl, "仍未读到当前配置，编辑内容已保留，请稍后再试");
+        statusEl.dataset.tone = "error";
+      } else {
+        baselineLoadFailed = false;
+        needsBaselineRecovery = false;
+        setTextIfChanged(statusEl, "当前模型尚未保存，编辑内容已保留，可继续暂存");
+        statusEl.dataset.tone = "neutral";
+      }
+      renderState();
+      return false;
+    }
+    if (refreshed.readonly || refreshed.managed) {
+      lateReadonly = true;
+      lateReadonlyReason = refreshed.readonlyReason || (refreshed.managed ? "内置订阅供应商由官方托管，能力只读" : "该模型为只读，无法直接修改");
+      baselineLoadFailed = false;
+      needsBaselineRecovery = false;
+      renderState();
+      return false;
+    }
+    const nextRevision = readModelRevision(refreshed);
+    if (nextRevision === undefined && (hasInvalidExplicitRevision(refreshed) || snapshotHasRevisions())) {
+      needsBaselineRecovery = true;
+      setTextIfChanged(statusEl, "仍未读到最新配置，编辑内容已保留，请稍后再试");
+      statusEl.dataset.tone = "error";
+      renderState();
+      return false;
+    }
+    const edited = hasStartedEditing();
+    if (!edited) {
+      seedFromRecord(refreshed, { isLate: true });
+    } else {
+      openingModel = refreshed;
+      openingRevision = nextRevision;
+      openingHasInvalidRevision = hasInvalidExplicitRevision(refreshed);
+      openingBaselineLimits = {
+        max_context_size: refreshed.maxContextSize || undefined,
+        max_output_size: refreshed.maxOutputSize ?? null,
+      };
+      if (!pendingRevisionPair && !hadInitialPending) {
+        pendingRevisionPair = readModelRevisionPair(refreshed);
+      }
+      state.defaultEffort = typeof refreshed.defaultEffort === "string" ? refreshed.defaultEffort : "";
+      defaultInput.value = state.defaultEffort;
+      const baseOff = typeof refreshed.offEffort === "string" ? refreshed.offEffort.trim() : "";
+      offInput.title = baseOff ? "已有关闭思考强度值不支持清空，仅可修改为非空值" : "";
+    }
+    baselineLoadFailed = false;
+    needsBaselineRecovery = false;
+    setTextIfChanged(
+      statusEl,
+      edited ? "已读回当前配置，编辑内容已保留，核对后再点保存" : "已读回当前配置，可继续编辑并保存",
+    );
+    statusEl.dataset.tone = "ok";
+    renderState();
+    return true;
+  }
+
+  function markEventHandled(event) {
+    if (!event || typeof event !== "object") return false;
+    if (handledClickEvents.has(event)) return true;
+    handledClickEvents.add(event);
+    return false;
+  }
+
+  function disposePanel() {
+    if (disposed) return;
+    disposed = true;
+    refreshEpoch += 1;
+    recovering = false;
+    refreshingBaseline = false;
+    autoRetriedBaseline = false;
+    baselineLoadFailed = false;
+    needsBaselineRecovery = false;
+    hadInitialPending = false;
+    hasSavedBaseline = false;
+    state.dirty = false;
+    state.effortsOverride = null;
+    effortError = null;
+    openingModel = null;
+    openingRevision = undefined;
+    openingHasInvalidRevision = false;
+    openingBaselineLimits = null;
+    pendingRevisionPair = null;
+    basePendingMaxOutput = undefined;
+    outputTouched = false;
+    nativeTouched = false;
+    lateReadonly = false;
+    lateReadonlyReason = "";
+    if (boundConfirm) {
+      boundConfirm.removeEventListener?.("click", onOfficialConfirm, true);
+      boundConfirm = null;
+    }
+    for (const btn of boundCancelButtons.splice(0)) {
+      btn.removeEventListener?.("click", onOfficialCancel, true);
+    }
+    for (const dispose of disposers.splice(0)) {
+      try { dispose?.(); } catch { /* ignore */ }
+    }
+    root.remove();
+  }
+
+  function onOfficialCancel() {
+    if (replayingOfficialConfirm || disposed) return;
+    disposePanel();
+  }
+
+  function onOfficialConfirm(event) {
+    if (replayingOfficialConfirm || !live() || currentReadonly()) return;
+    if (markEventHandled(event)) return;
+    const currentVals = readOfficialDialogValues(dialogEl);
+    const renamed = currentVals.model !== initial.model;
+    const changedNative = options.pendingOnly && nativeFieldsSignature(currentVals) !== initialNativeSig;
+    if (!saving && !recovering && !state.dirty && state.effortsOverride === null && !changedNative && !renamed) return;
     event.preventDefault?.();
     event.stopImmediatePropagation?.();
     void save({ closeAfter: true });
-  };
-  if (officialConfirm) {
-    officialConfirm.addEventListener("click", onOfficialConfirm, true);
-    disposers.push(() => officialConfirm.removeEventListener("click", onOfficialConfirm, true));
   }
 
+  function syncFooterBindings() {
+    const nextConfirm = findOfficialConfirm();
+    if (nextConfirm !== boundConfirm) {
+      boundConfirm?.removeEventListener?.("click", onOfficialConfirm, true);
+      boundConfirm = nextConfirm;
+      boundConfirm?.addEventListener?.("click", onOfficialConfirm, true);
+    }
+    const nextCancelButtons = findOfficialCancelButtons(dialogEl);
+    for (const btn of boundCancelButtons) {
+      if (!nextCancelButtons.includes(btn)) btn.removeEventListener?.("click", onOfficialCancel, true);
+    }
+    for (const btn of nextCancelButtons) {
+      if (!boundCancelButtons.includes(btn)) btn.addEventListener?.("click", onOfficialCancel, true);
+    }
+    boundCancelButtons = nextCancelButtons;
+  }
+
+  const onDialogClickCapture = event => {
+    if (replayingOfficialConfirm || disposed || inOwnPanel(event?.target)) return;
+    if (isOfficialCancelTarget(dialogEl, event?.target)) {
+      onOfficialCancel();
+      return;
+    }
+    const confirmBtn = findOfficialConfirm();
+    if (confirmBtn && (event?.target === confirmBtn || event?.target?.closest?.("button") === confirmBtn)) {
+      onOfficialConfirm(event);
+    }
+  };
+  dialogEl.addEventListener?.("click", onDialogClickCapture, true);
+  disposers.push(() => dialogEl.removeEventListener?.("click", onDialogClickCapture, true));
+  syncFooterBindings();
+
   renderState();
-  if (!managed && !store.snapshot?.loaded && typeof store.refresh === "function") {
-    void store.refresh().then(() => {
-      if (!disposed && !state.dirty) {
-        seedFromRecord(findModel());
-        renderState();
-      }
-    }).catch(() => {});
+  const canBaselineRefresh = !optionsReadonly && !options.newForm && Boolean(providerId) && typeof store.refresh === "function";
+  if (canBaselineRefresh) {
+    if (!store.snapshot?.loaded) {
+      void runInitialBaselineLoad({ isRetry: false });
+    } else if (isMissingRevision(openingModel) && canAutoRetryBaseline()) {
+      autoRetriedBaseline = true;
+      void runInitialBaselineLoad({ isRetry: true });
+    }
   }
 
   return {
     node: root,
+    providerId,
+    managed,
+    readonly: optionsReadonly,
+    readonlyReason: String(options.readonlyReason || ""),
+    newForm: Boolean(options.newForm),
+    rowContextInput: options.rowContextInput || null,
+    get disposed() { return disposed; },
+    get isRenamed() { return readOfficialDialogValues(dialogEl).model !== initial.model; },
     get dirty() { return state.dirty; },
     get isSaving() { return saving; },
+    get isRecovering() { return recovering; },
+    syncFooterBindings,
     buildEdit: buildEditFromDialog,
+    recoverBaseline,
     save,
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      for (const dispose of disposers.splice(0)) {
-        try { dispose?.(); } catch { /* ignore */ }
-      }
-      root.remove();
-    },
+    dispose: disposePanel,
   };
 }
 
@@ -711,9 +1325,36 @@ export function mountModelDialogWatcher(ctx, store, resolveProviderIdForDialog) 
       panels.add(dialogEl);
     }
     for (const [el, handle] of [...active.entries()]) {
-      if (!panels.has(el) || !handle.node.isConnected) {
+      const baseStale = !panels.has(el)
+        || handle.disposed
+        || !handle.node.isConnected
+        || Boolean(handle.rowContextInput && handle.rowContextInput.isConnected === false);
+      if (baseStale) {
         handle.dispose();
         active.delete(el);
+        continue;
+      }
+      if (handle.isRenamed) {
+        handle.syncFooterBindings?.();
+        continue;
+      }
+      const info = resolveProviderIdForDialog?.(el);
+      const infoManaged = info ? (Boolean(info.managed) || info.readonlyReason === "managed") : false;
+      const infoProviderId = infoManaged ? "" : String(info?.providerId || "").trim();
+      const infoReadonly = info ? (infoManaged || Boolean(info.readonly) || info.readonlyReason === "registry" || Boolean(info.readonlyReason)) : false;
+      const stale = !info
+        || info.skip
+        || infoProviderId !== handle.providerId
+        || infoManaged !== handle.managed
+        || infoReadonly !== handle.readonly
+        || String(info.readonlyReason || "") !== handle.readonlyReason
+        || Boolean(info.newForm) !== handle.newForm
+        || (info.rowContextInput && handle.rowContextInput && info.rowContextInput !== handle.rowContextInput);
+      if (stale) {
+        handle.dispose();
+        active.delete(el);
+      } else {
+        handle.syncFooterBindings?.();
       }
     }
     for (const el of panels) {

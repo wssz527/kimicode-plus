@@ -12,12 +12,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
 	"enhancedkimi/internal/desktop"
 	"enhancedkimi/internal/platform"
-	"enhancedkimi/internal/server"
 
 	"github.com/gofrs/flock"
 )
@@ -118,11 +118,12 @@ func runAttach(args []string) error {
 	bgKimiHome := effectiveCommandKimiHome(options.kimiHome, options.profile, options.allowDailyInstance)
 	var bgSnap bgAttachFileSnapshot
 	var bgGen string
+	var bgAttemptHost bgAttachHostIdentity
 	bgSlotFinished := false
 	if bgThrottleActive {
 		bgSnap = snapshotBGAttachFiles(options.dataDir, bgKimiHome)
 		var skip bool
-		bgGen, skip = claimBackgroundAttachSlot(options.dataDir, bgSnap, attachNow())
+		bgGen, skip, bgAttemptHost = claimBackgroundAttachSlot(options.dataDir, options.profile, bgSnap, attachNow())
 		if skip {
 			return nil
 		}
@@ -137,12 +138,21 @@ func runAttach(args []string) error {
 			return
 		}
 		bgSlotFinished = true
-		finishBackgroundAttachSlot(options.dataDir, bgGen, bgSnap, snapshotBGAttachFiles(options.dataDir, bgKimiHome), outcome, attachNow())
+		postSnap := snapshotBGAttachFiles(options.dataDir, bgKimiHome)
+		recordedHost := resolveBGAttachRecordedHost(options.dataDir, bgSnap, postSnap, bgAttemptHost, outcome)
+		finishBackgroundAttachSlot(options.dataDir, bgGen, bgSnap, postSnap, recordedHost, outcome, attachNow())
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	if err := validateAttachCredentials(options.coreURL, options.pairingToken); err != nil {
 		return err
+	}
+	if bgThrottleActive && bgAttachGOOS == "darwin" && !bgAttemptHost.complete() {
+		if installed := readInstalledHostIdentity(options.dataDir); installed.complete() {
+			bgAttemptHost = installed
+		} else if cur, ok := probeBGAttachCurrentHost(options.profile); ok {
+			bgAttemptHost = cur
+		}
 	}
 	resolveCurrent := func(probeCtx context.Context) (string, string, string, int, string, time.Time) {
 		return resolveAttachRuntimeWithIdentity(probeCtx, options.dataDir, options.coreURL, options.pairingToken)
@@ -164,9 +174,6 @@ func runAttach(args []string) error {
 			finishBG(bgOutcomeError)
 			return errors.New("增强核心尚未就绪，待核心启动后重试接入")
 		}
-	}
-	if coreVersion == "" {
-		coreVersion = server.Version
 	}
 	invokeAttach := func(cURL, pToken, cVer string, vPID int, vID string, vAt time.Time) (*desktop.AttachResult, error) {
 		return attachOnce(ctx, desktop.AttachOptions{
@@ -194,8 +201,14 @@ func runAttach(args []string) error {
 			case <-timer.C:
 				rURL, rTok, rVer, rPID, rID, rAt := resolveCurrent(ctx)
 				if rURL != "" {
-					if rVer == "" {
-						rVer = server.Version
+					if bgThrottleActive && bgAttachGOOS == "darwin" {
+						if cur, ok := probeBGAttachCurrentHost(options.profile); ok {
+							bgAttemptHost = cur
+						} else if installed := readInstalledHostIdentity(options.dataDir); installed.complete() {
+							bgAttemptHost = installed
+						} else {
+							bgAttemptHost = bgAttachHostIdentity{}
+						}
 					}
 					result, attachErr = invokeAttach(rURL, rTok, rVer, rPID, rID, rAt)
 				}
@@ -271,11 +284,7 @@ func resolveAttachRuntimeWithIdentity(ctx context.Context, dataDir, fallbackURL,
 	if !desktop.CheckCoreRuntimeHealth(ctx, runtimeInfo) {
 		return fallbackURL, fallbackToken, "", 0, "", time.Time{}
 	}
-	effectiveVer := runtimeInfo.Version
-	if effectiveVer == "" {
-		effectiveVer = server.Version
-	}
-	identity := desktop.CoreRuntimeIdentity(runtimeInfo.PID, runtimeInfo.URL, runtimeInfo.PairingToken, effectiveVer)
+	identity := desktop.CoreRuntimeIdentity(runtimeInfo.PID, runtimeInfo.URL, runtimeInfo.PairingToken, runtimeInfo.Version)
 	return runtimeInfo.URL, runtimeInfo.PairingToken, runtimeInfo.Version, runtimeInfo.PID, identity, attachNow()
 }
 
@@ -290,6 +299,7 @@ const (
 	bgAttachInFlightTTL       = 60 * time.Second
 	bgAttachMaxFailureCount   = 8
 	bgAttachLockTimeout       = 500 * time.Millisecond
+	bgAttachHostProbeTimeout  = 2 * time.Second
 
 	bgOutcomeOK       = "ok"
 	bgOutcomeDeferred = "deferred"
@@ -333,17 +343,163 @@ type bgAttachFileSnapshot struct {
 	serverTokenMtime int64
 }
 
+type bgAttachHostIdentity struct {
+	PID     int
+	Started string
+}
+
+func (h bgAttachHostIdentity) complete() bool {
+	return h.PID > 0 && h.Started != ""
+}
+
 type bgAttachThrottleState struct {
 	CheckedAtUnixNano     int64  `json:"checkedAtUnixNano"`
 	RuntimeMtimeUnixNano  int64  `json:"runtimeMtimeUnixNano"`
 	AttachStateMtimeNano  int64  `json:"attachStateMtimeNano"`
 	ServerTokenMtimeNano  int64  `json:"serverTokenMtimeNano"`
 	AttachStatus          string `json:"attachStatus,omitempty"`
+	HostPID               int    `json:"hostPid,omitempty"`
+	HostStarted           string `json:"hostStarted,omitempty"`
 	Outcome               string `json:"outcome"`
 	ConsecutiveFailures   int    `json:"consecutiveFailures,omitempty"`
 	NextAllowedUnixNano   int64  `json:"nextAllowedUnixNano,omitempty"`
 	Generation            string `json:"generation,omitempty"`
 	InFlightUntilUnixNano int64  `json:"inFlightUntilUnixNano,omitempty"`
+}
+
+func parseAttachStatePID(raw any) (int, bool) {
+	switch value := raw.(type) {
+	case int:
+		return value, value > 0
+	case int64:
+		return int(value), value > 0
+	case float64:
+		pid := int(value)
+		return pid, value > 0 && float64(pid) == value
+	case json.Number:
+		pid, err := value.Int64()
+		return int(pid), err == nil && pid > 0
+	default:
+		return 0, false
+	}
+}
+
+func readInstalledHostIdentity(dataDir string) bgAttachHostIdentity {
+	st := desktop.ReadAttachState(dataDir)
+	if st == nil || st["status"] != "installed" {
+		return bgAttachHostIdentity{}
+	}
+	pid, ok := parseAttachStatePID(st["hostPid"])
+	if !ok {
+		return bgAttachHostIdentity{}
+	}
+	started, _ := st["hostStarted"].(string)
+	return bgAttachHostIdentity{PID: pid, Started: strings.TrimSpace(started)}
+}
+
+func expectedBGAttachHost(dataDir string, prev bgAttachThrottleState) bgAttachHostIdentity {
+	if prev.HostPID > 0 {
+		host := bgAttachHostIdentity{
+			PID:     prev.HostPID,
+			Started: strings.TrimSpace(prev.HostStarted),
+		}
+		if host.Started == "" {
+			if installed := readInstalledHostIdentity(dataDir); installed.PID == host.PID && installed.Started != "" {
+				host.Started = installed.Started
+			}
+		}
+		return host
+	}
+	if prev.Outcome == bgOutcomeOK && prev.AttachStatus == "installed" {
+		return readInstalledHostIdentity(dataDir)
+	}
+	return bgAttachHostIdentity{}
+}
+
+func probeBGAttachProcessIdentity(ctx context.Context, pid int) (bgAttachHostIdentity, bool) {
+	if pid <= 0 || bgProcessIdentity == nil {
+		return bgAttachHostIdentity{}, false
+	}
+	info, err := bgProcessIdentity(ctx, pid)
+	if err != nil || info.PID != pid {
+		return bgAttachHostIdentity{}, false
+	}
+	started := strings.TrimSpace(info.Started)
+	if started == "" {
+		return bgAttachHostIdentity{}, false
+	}
+	return bgAttachHostIdentity{PID: info.PID, Started: started}, true
+}
+
+func probeBGAttachCurrentHost(profile string) (bgAttachHostIdentity, bool) {
+	if bgAttachGOOS != "darwin" || bgFindMainPID == nil || bgProcessIdentity == nil {
+		return bgAttachHostIdentity{}, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), bgAttachHostProbeTimeout)
+	defer cancel()
+	pid, err := bgFindMainPID(ctx, profile)
+	if err != nil || pid <= 0 {
+		return bgAttachHostIdentity{}, false
+	}
+	return probeBGAttachProcessIdentity(ctx, pid)
+}
+
+func detectBGAttachHostChange(profile string, expected bgAttachHostIdentity) (bgAttachHostIdentity, bool) {
+	if bgAttachGOOS != "darwin" || bgProcessIdentity == nil || bgFindMainPID == nil {
+		return bgAttachHostIdentity{}, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), bgAttachHostProbeTimeout)
+	defer cancel()
+	if expected.complete() {
+		if info, ok := probeBGAttachProcessIdentity(ctx, expected.PID); ok && info.Started == expected.Started {
+			return info, false
+		}
+	}
+	pid, err := bgFindMainPID(ctx, profile)
+	if err != nil || pid <= 0 {
+		return bgAttachHostIdentity{}, false
+	}
+	cur, ok := probeBGAttachProcessIdentity(ctx, pid)
+	if !ok {
+		return bgAttachHostIdentity{}, false
+	}
+	if expected.PID > 0 && cur.PID == expected.PID && (expected.Started == "" || cur.Started == expected.Started) {
+		return cur, false
+	}
+	return cur, true
+}
+
+func resolveBGAttachRecordedHost(dataDir string, preSnap, postSnap bgAttachFileSnapshot, attemptHost bgAttachHostIdentity, outcome string) bgAttachHostIdentity {
+	if bgAttachGOOS != "darwin" {
+		return bgAttachHostIdentity{}
+	}
+	if outcome == bgOutcomeOK {
+		installed := readInstalledHostIdentity(dataDir)
+		if postSnap.attachStateMtime != preSnap.attachStateMtime && installed.complete() {
+			return installed
+		}
+		if attemptHost.complete() {
+			return attemptHost
+		}
+		return installed
+	}
+	return attemptHost
+}
+
+func isBGAttachThrottled(prev bgAttachThrottleState, snap bgAttachFileSnapshot, now time.Time) bool {
+	nowNano := now.UnixNano()
+	sameFiles := prev.RuntimeMtimeUnixNano == snap.runtimeMtime &&
+		prev.AttachStateMtimeNano == snap.attachStateMtime &&
+		prev.ServerTokenMtimeNano == snap.serverTokenMtime
+	if !sameFiles || nowNano < prev.CheckedAtUnixNano ||
+		prev.NextAllowedUnixNano > now.Add(bgAttachMaxAllowedHorizon).UnixNano() {
+		return false
+	}
+	if prev.NextAllowedUnixNano > 0 && nowNano < prev.NextAllowedUnixNano {
+		return true
+	}
+	return prev.Outcome == bgOutcomeOK && prev.AttachStatus == "installed" &&
+		nowNano-prev.CheckedAtUnixNano < bgAttachHealthyWindow.Nanoseconds()
 }
 
 func statMtimeUnixNano(path string) int64 {
@@ -389,10 +545,31 @@ func readBGAttachThrottleState(dataDir string) (bgAttachThrottleState, bool) {
 // claimBackgroundAttachSlot atomically reads, checks throttle/in-flight state,
 // and reserves a unique generation lease under flock. If the lock times out or
 // another background worker holds an unexpired in-flight lease, it skips
-// silently instead of letting duplicate probes run concurrently.
-func claimBackgroundAttachSlot(dataDir string, snap bgAttachFileSnapshot, now time.Time) (string, bool) {
+// silently instead of letting duplicate probes run concurrently. On macOS, when
+// file mtimes are unchanged inside a throttle window, it verifies the running
+// host identity outside the lock so a fast relaunch retries immediately while
+// an unchanged or unreachable host stays throttled.
+func claimBackgroundAttachSlot(dataDir, profile string, snap bgAttachFileSnapshot, now time.Time) (string, bool, bgAttachHostIdentity) {
 	skip := true
 	gen := ""
+	needHostCheck := false
+	var expectedHost bgAttachHostIdentity
+
+	reserveLocked := func(prev bgAttachThrottleState, stamp time.Time) string {
+		nowNano := stamp.UnixNano()
+		g := randomBGGeneration()
+		reserved := prev
+		if reserved.CheckedAtUnixNano <= 0 {
+			reserved.CheckedAtUnixNano = nowNano
+		}
+		reserved.Generation = g
+		reserved.InFlightUntilUnixNano = stamp.Add(bgAttachInFlightTTL).UnixNano()
+		if raw, err := json.Marshal(reserved); err == nil {
+			_ = platform.AtomicPrivateFile(filepath.Join(dataDir, bgAttachThrottleFile), raw)
+		}
+		return g
+	}
+
 	locked := withBGAttachThrottleLock(dataDir, func() {
 		nowNano := now.UnixNano()
 		prev, ok := readBGAttachThrottleState(dataDir)
@@ -405,41 +582,58 @@ func claimBackgroundAttachSlot(dataDir string, snap bgAttachFileSnapshot, now ti
 			}
 			// Any mtime change on runtime.json, attach-state.json, or server.token
 			// bypasses healthy/backoff throttle windows (but still respects active in-flight).
-			sameFiles := prev.RuntimeMtimeUnixNano == snap.runtimeMtime &&
-				prev.AttachStateMtimeNano == snap.attachStateMtime &&
-				prev.ServerTokenMtimeNano == snap.serverTokenMtime
-			if sameFiles && nowNano >= prev.CheckedAtUnixNano &&
-				prev.NextAllowedUnixNano <= now.Add(bgAttachMaxAllowedHorizon).UnixNano() {
-				if prev.NextAllowedUnixNano > 0 && nowNano < prev.NextAllowedUnixNano {
-					skip = true
-					return
+			if isBGAttachThrottled(prev, snap, now) {
+				if bgAttachGOOS == "darwin" {
+					needHostCheck = true
+					expectedHost = expectedBGAttachHost(dataDir, prev)
 				}
-				if prev.Outcome == bgOutcomeOK && prev.AttachStatus == "installed" &&
-					nowNano-prev.CheckedAtUnixNano < bgAttachHealthyWindow.Nanoseconds() {
+				skip = true
+				return
+			}
+		}
+		gen = reserveLocked(prev, now)
+		skip = false
+	})
+	if !locked {
+		return "", true, bgAttachHostIdentity{}
+	}
+	if !skip || !needHostCheck {
+		return gen, skip, bgAttachHostIdentity{}
+	}
+
+	currentHost, changed := detectBGAttachHostChange(profile, expectedHost)
+	if !changed {
+		return "", true, bgAttachHostIdentity{}
+	}
+
+	skip = true
+	gen = ""
+	locked = withBGAttachThrottleLock(dataDir, func() {
+		now2 := attachNow()
+		nowNano := now2.UnixNano()
+		prev, ok := readBGAttachThrottleState(dataDir)
+		if ok {
+			if prev.InFlightUntilUnixNano > nowNano &&
+				prev.InFlightUntilUnixNano <= now2.Add(bgAttachMaxAllowedHorizon).UnixNano() {
+				skip = true
+				return
+			}
+			if isBGAttachThrottled(prev, snap, now2) {
+				latestExpected := expectedBGAttachHost(dataDir, prev)
+				if latestExpected.PID > 0 && latestExpected.PID == currentHost.PID &&
+					(latestExpected.Started == "" || latestExpected.Started == currentHost.Started) {
 					skip = true
 					return
 				}
 			}
 		}
-		gen = randomBGGeneration()
-		reserved := prev
-		if reserved.CheckedAtUnixNano <= 0 {
-			reserved.CheckedAtUnixNano = nowNano
-		}
-		reserved.Generation = gen
-		reserved.InFlightUntilUnixNano = now.Add(bgAttachInFlightTTL).UnixNano()
-		raw, err := json.Marshal(reserved)
-		if err != nil {
-			skip = false
-			return
-		}
-		_ = platform.AtomicPrivateFile(filepath.Join(dataDir, bgAttachThrottleFile), raw)
+		gen = reserveLocked(prev, now2)
 		skip = false
 	})
-	if !locked {
-		return "", true
+	if !locked || skip {
+		return "", true, bgAttachHostIdentity{}
 	}
-	return gen, skip
+	return gen, false, currentHost
 }
 
 func clearBackgroundAttachInFlight(dataDir, generation string) {
@@ -458,7 +652,7 @@ func clearBackgroundAttachInFlight(dataDir, generation string) {
 	})
 }
 
-func finishBackgroundAttachSlot(dataDir, generation string, preSnap, postSnap bgAttachFileSnapshot, outcome string, now time.Time) {
+func finishBackgroundAttachSlot(dataDir, generation string, preSnap, postSnap bgAttachFileSnapshot, recordedHost bgAttachHostIdentity, outcome string, now time.Time) {
 	if dataDir == "" {
 		return
 	}
@@ -489,6 +683,8 @@ func finishBackgroundAttachSlot(dataDir, generation string, preSnap, postSnap bg
 			AttachStateMtimeNano:  postSnap.attachStateMtime,
 			ServerTokenMtimeNano:  postSnap.serverTokenMtime,
 			AttachStatus:          attachStatus,
+			HostPID:               recordedHost.PID,
+			HostStarted:           recordedHost.Started,
 			Outcome:               outcome,
 			Generation:            generation,
 			InFlightUntilUnixNano: 0,
@@ -543,6 +739,9 @@ var (
 	attachOnce                   = desktop.AttachOnce
 	attachStdout       io.Writer = os.Stdout
 	attachNow                    = time.Now
+	bgAttachGOOS                 = runtime.GOOS
+	bgProcessIdentity            = desktop.ProcessIdentity
+	bgFindMainPID                = desktop.FindMainPID
 )
 
 // validateAgentArguments parses the agent's argument list with the same flag set

@@ -13,6 +13,10 @@ import { LruMap } from "./lru.js";
 import { updateStoredValue } from "../../../build/shared/storage.js";
 
 const SEEN_EVENT_LIMIT = 1000;
+const CONFIG_RETRY_DELAYS_MS = [150, 300, 600, 1200];
+const CONFIG_LOAD_ERROR_TEXT = "读取已有设置失败，稍后会自动重试，恢复前不会覆盖旧规则。";
+const CONFIG_UNLOADED_WRITE_ERROR = "还没读到原有设置，暂不能覆盖保存";
+const FILTER_DRAFT_KEYS = ["minTurnDurationSec", "cooldownSec", "dndEnabled", "dndStart", "dndEnd", "dndAllowUrgent"];
 function safeSubscribe(ctx, scope, handler) {
   if (!ctx?.events?.on) return { dispose() {} };
   try {
@@ -44,6 +48,19 @@ function resolvePayloadDurationSec(payload) {
   return null;
 }
 
+function resolveInteractionKind(rawKind) {
+  if (rawKind === undefined || rawKind === null) return "";
+  if (typeof rawKind !== "string") return null;
+  const kind = rawKind.trim().toLowerCase();
+  if (!kind) return "";
+  if (kind === "approval" || kind === "question") return kind;
+  return null;
+}
+
+function isEndedInteraction(record) {
+  return String(record?.status ?? "").trim().toLowerCase() === "ended";
+}
+
 function getActiveSessionId(ctx) {
   try {
     const id = typeof ctx?.activeSessionId === "function"
@@ -72,8 +89,16 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
   const quotaBlockedSessions = new LruMap(SEEN_EVENT_LIMIT);
   const recentFallbackRecoveries = new LruMap(SEEN_EVENT_LIMIT);
   let vaultRefresh;
+  let vaultChannelSummaries = null;
   let configWrites = Promise.resolve();
-  let committedConfig = createDefaultConfig();
+  let committedConfig = ctx?.storage?.get ? null : createDefaultConfig();
+  let configLoaded = !ctx?.storage?.get;
+  let configLoadNotified = false;
+  let configRetryIndex = 0;
+  let configRetryTimer = null;
+  let configLoadPromise = null;
+  let configLoadSeq = 0;
+  let configSavedVersion = 0;
   const pendingConfigChanges = [];
   const activatedAtMs = Date.now();
   const redact = str => ctx?.redact?.text ? ctx.redact.text(str) : str;
@@ -116,6 +141,7 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
       logs: 0,
     },
   };
+  let filterDraftBase = { ...state.config.filters };
 
   function bump(...keys) {
     for (const k of keys) {
@@ -168,6 +194,7 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
         state.vaultUnlocked = status?.unlocked === true;
         state.vaultLoaded = typeof status?.unlocked === "boolean";
         state.vaultError = !state.vaultLoaded;
+        vaultChannelSummaries = state.vaultUnlocked ? (status.channels || null) : null;
         if (state.vaultUnlocked) {
           for (const channel of state.config.channels) {
             applyChannelSummary(channel, status.channels?.[channel.id]);
@@ -180,6 +207,7 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
         state.vaultLoaded = false;
         state.vaultError = true;
         state.vaultUnlocked = false;
+        vaultChannelSummaries = null;
         ctx.log?.("warn", `读取凭据库渠道状态失败：${errorText(err)}`);
       } finally {
         vaultRefresh = undefined;
@@ -189,19 +217,109 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
     return vaultRefresh;
   }
 
-  async function loadConfig() {
-    if (!ctx?.storage?.get) return;
-    let rawConfig;
-    try {
-      rawConfig = await ctx.storage.get(STORAGE_CONFIG_KEY);
-    } catch (err) {
-      ctx.log?.("warn", `读取通知配置失败：${errorText(err)}`);
+  function refreshVaultIfNeeded() {
+    if (!state.channelDraft && state.config.channels.length === 0) return Promise.resolve();
+    return refreshVaultStatus();
+  }
+
+  function applyVaultSummaries(config) {
+    if (!state.vaultUnlocked || !vaultChannelSummaries) return;
+    for (const channel of config.channels) {
+      applyChannelSummary(channel, vaultChannelSummaries[channel.id]);
     }
-    if (disposed) return;
-    state.config = normalizeConfig(rawConfig);
-    committedConfig = state.config;
-    state.filterDraft = { ...state.config.filters };
-    bump("header", "tabs", "channels", "rules", "sounds");
+  }
+
+  function clearConfigRetry() {
+    if (configRetryTimer) {
+      clearTimeout(configRetryTimer);
+      configRetryTimer = null;
+    }
+  }
+
+  function clearConfigLoadFailure() {
+    clearConfigRetry();
+    configRetryIndex = 0;
+    configLoadNotified = false;
+    if (state.notice?.text === CONFIG_LOAD_ERROR_TEXT) {
+      setNotice("", "");
+    }
+  }
+
+  function scheduleConfigRetry() {
+    if (disposed || configLoaded || configRetryTimer) return;
+    if (configRetryIndex >= CONFIG_RETRY_DELAYS_MS.length) return;
+    const delayMs = CONFIG_RETRY_DELAYS_MS[configRetryIndex];
+    configRetryIndex += 1;
+    configRetryTimer = setTimeout(() => {
+      configRetryTimer = null;
+      if (!disposed && !configLoaded) {
+        void loadConfig();
+      }
+    }, delayMs);
+  }
+
+  function syncFilterDraftFromConfig(filters) {
+    if (!state.filterDraft) {
+      state.filterDraft = { ...filters };
+    } else {
+      const nextDraft = { ...state.filterDraft };
+      for (const key of FILTER_DRAFT_KEYS) {
+        if (nextDraft[key] === filterDraftBase[key]) {
+          nextDraft[key] = filters[key];
+        }
+      }
+      state.filterDraft = nextDraft;
+    }
+    filterDraftBase = { ...filters };
+  }
+
+  async function loadConfig() {
+    if (disposed || !ctx?.storage?.get || configLoaded) return configLoaded;
+    if (configLoadPromise) return configLoadPromise;
+    clearConfigRetry();
+    const reqSeq = ++configLoadSeq;
+    const startSavedVersion = configSavedVersion;
+    const task = (async () => {
+      let rawConfig;
+      try {
+        rawConfig = await ctx.storage.get(STORAGE_CONFIG_KEY);
+      } catch (err) {
+        if (disposed) return false;
+        ctx.log?.("warn", `读取通知配置失败：${errorText(err)}`);
+        if (!configLoaded) {
+          if (!configLoadNotified) {
+            configLoadNotified = true;
+            setNotice("error", CONFIG_LOAD_ERROR_TEXT, 0);
+          }
+          scheduleConfigRetry();
+        }
+        return false;
+      }
+      if (disposed || reqSeq !== configLoadSeq) return configLoaded;
+      if (configSavedVersion !== startSavedVersion) {
+        if (configLoaded) clearConfigLoadFailure();
+        return configLoaded;
+      }
+      committedConfig = normalizeConfig(rawConfig);
+      configLoaded = true;
+      clearConfigLoadFailure();
+      let view = committedConfig;
+      for (const pending of pendingConfigChanges) {
+        try { view = normalizeConfig(pending(view)); } catch { /* skip preview */ }
+      }
+      applyVaultSummaries(view);
+      state.config = view;
+      syncFilterDraftFromConfig(state.config.filters);
+      bump("header", "tabs", "channels", "rules", "sounds");
+      if (surfaces.size > 0 && state.config.channels.length > 0 && !state.vaultLoaded) {
+        void refreshVaultStatus();
+      }
+      return true;
+    })().finally(() => {
+      if (configLoadPromise === task) configLoadPromise = null;
+    });
+    configLoadPromise = task;
+    return task;
   }
 
   // A caller may delete credentials after its own write succeeds. Never
@@ -209,21 +327,32 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
   async function commitNextConfig() {
     const change = pendingConfigChanges[0];
     try {
+      if (!configLoaded && ctx?.storage?.get) {
+        const loaded = await loadConfig();
+        if (disposed) return;
+        if (!loaded || !committedConfig) {
+          throw new Error(CONFIG_UNLOADED_WRITE_ERROR);
+        }
+      }
       const saved = await updateStoredValue(
         ctx.storage,
         STORAGE_CONFIG_KEY,
-        current => configSnapshot(normalizeConfig(change(normalizeConfig(current)))),
-        { fallback: committedConfig },
+        current => configSnapshot(normalizeConfig(change(normalizeConfig(current ?? committedConfig)))),
+        committedConfig ? { fallback: committedConfig } : undefined,
       );
       committedConfig = normalizeConfig(saved);
+      configLoaded = true;
+      configSavedVersion += 1;
+      clearConfigLoadFailure();
     } finally {
       pendingConfigChanges.shift();
-      let view = committedConfig;
+      let view = committedConfig || createDefaultConfig();
       for (const pending of pendingConfigChanges) {
         // A concurrent change can invalidate an optimistic edit (e.g. the
         // channel limit). Its own commit will report that error to its caller.
         try { view = normalizeConfig(pending(view)); } catch { /* skip preview */ }
       }
+      applyVaultSummaries(view);
       state.config = view;
     }
   }
@@ -576,9 +705,14 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
       turnStartedAt.set(sessionId, { startedAt: timestamp || nowMs, turnId });
       return;
     }
-    if (type === "interaction.pending" && String(payload.status || "").toLowerCase() !== "ended") {
-      const id = String(payload.interactionId || payload.interaction_id || "").trim();
-      notifyApproval(sessionId, id, streamIdentity || timestamp, 1, payload.kind, timestamp, nowMs);
+    if (type === "interaction.pending") {
+      if (!isEndedInteraction(payload)) {
+        const kind = resolveInteractionKind(payload.kind);
+        if (kind === "approval" || kind === "") {
+          const id = String(payload.interactionId || payload.interaction_id || "").trim();
+          notifyApproval(sessionId, id, streamIdentity || timestamp, 1, kind, timestamp, nowMs);
+        }
+      }
       return;
     }
     if (type !== "turn.ended" && type !== "turns.failed") return;
@@ -660,10 +794,15 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
     const timestamp = stableEventTimestampMs(raw) || Date.parse(session?.updated_at || session?.updatedAt || "") || 0;
     if (!sessionId || isHistorical(timestamp)) return;
     if (Array.isArray(raw.approvals)) {
-      for (const approval of raw.approvals) {
-        const id = String(approval?.id || "").trim();
+      const pendingApprovals = raw.approvals.filter(approval => {
+        if (!approval || typeof approval !== "object" || isEndedInteraction(approval)) return false;
+        const kind = resolveInteractionKind(approval.kind);
+        return Boolean(String(approval.id || "").trim()) && (kind === "approval" || kind === "");
+      });
+      for (const approval of pendingApprovals) {
+        const id = String(approval.id).trim();
         const approvalAt = stableEventTimestampMs(approval);
-        if (id && !isHistorical(approvalAt)) notifyApproval(sessionId, id, "", raw.approvals.length, "", approvalAt);
+        if (!isHistorical(approvalAt)) notifyApproval(sessionId, id, "", pendingApprovals.length, "", approvalAt);
       }
     }
     let turn = null;
@@ -726,6 +865,7 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
       await write;
     } catch (err) {
       setNotice("error", `保存事件规则失败：${errorText(err)}`);
+      bump("rules");
     }
   }
 
@@ -752,10 +892,24 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
       dndEnd: normalizeHHMM(state.filterDraft.dndEnd, "08:00"),
       dndAllowUrgent: Boolean(state.filterDraft.dndAllowUrgent),
     };
+    const hadLoaded = configLoaded;
+    const draftPatch = {};
+    if (!hadLoaded) {
+      for (const key of FILTER_DRAFT_KEYS) {
+        if (state.filterDraft[key] !== filterDraftBase[key]) {
+          draftPatch[key] = nextFilters[key];
+        }
+      }
+    }
     try {
-      const write = persistConfig(config => ({ ...config, filters: { ...nextFilters } }));
-      state.filterDraft = { ...nextFilters };
+      const write = persistConfig(config => ({
+        ...config,
+        filters: hadLoaded ? { ...nextFilters } : { ...config.filters, ...draftPatch },
+      }));
       await write;
+      if (disposed) return;
+      state.filterDraft = { ...state.config.filters };
+      filterDraftBase = { ...state.config.filters };
       setNotice("ok", "过滤与静默时段规则已保存并生效。");
     } catch (err) {
       setNotice("error", `保存规则失败：${errorText(err)}`);
@@ -781,13 +935,14 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
     }
   }
   function openPanel(tab = null, reveal = true) {
+    if (!disposed && !configLoaded && !configLoadPromise) void loadConfig();
     if (tab && ["channels", "rules", "sounds", "logs"].includes(tab)) {
       state.activeTab = tab;
       bump("tabs");
     }
     if (reveal) {
       activePanelHandle?.open?.();
-      if (typeof IntersectionObserver !== "function") void refreshVaultStatus();
+      if (typeof IntersectionObserver !== "function") void refreshVaultIfNeeded();
     }
   }
 
@@ -860,6 +1015,8 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
     disposed = true;
     onDispose?.(controller);
     clearTimeout(noticeTimer);
+    clearConfigRetry();
+    vaultChannelSummaries = null;
     wipeChannelDraft(state.channelDraft);
     state.channelDraft = null;
     state.filterDraft = null;
@@ -890,11 +1047,15 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
   const isDisposed = () => disposed;
   const { loadAuditLog, appendAudit, clearAuditLog } = createAuditStore({ ctx, state, isDisposed, bump, errorText, setNotice });
   const channelActions = createChannelActions({ state, isDisposed, bump, refreshVaultStatus, coreRequest, persistConfig, setNotice, errorText });
-  const renderSurface = createPanel(ctx, {
+  const mountSurface = createPanel(ctx, {
     state, bump, surfaces, channelActions, testSingleChannel, testAllEnabledChannels, clearAuditLog,
-    refreshVaultStatus, setNotice, setMasterVolume, previewSound, uploadAudioFile, deleteBlobAudio, stopSound: audioPlayer.stop,
+    refreshVaultStatus: refreshVaultIfNeeded, setNotice, setMasterVolume, previewSound, uploadAudioFile, deleteBlobAudio, stopSound: audioPlayer.stop,
     updateEventRule, saveFilterDraft, openPanel,
   });
+  function renderSurface(container, options) {
+    if (!disposed && !configLoaded && !configLoadPromise) void loadConfig();
+    return mountSurface(container, options);
+  }
 
   const controller = {
     init,

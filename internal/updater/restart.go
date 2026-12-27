@@ -1,6 +1,7 @@
 package updater
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -78,6 +79,32 @@ func readResult(dir string) updateReceipt {
 	return result
 }
 
+// WaitForStartupResult gates changes outside the supervisor's database snapshot.
+// Even a committed transaction can still roll back if the final receipt fails.
+func WaitForStartupResult(ctx context.Context, dir, version string) error {
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	version = strings.TrimPrefix(version, "v")
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		r := readResult(dir)
+		if r.State == Updated && strings.TrimPrefix(r.TargetVersion, "v") == version ||
+			r.State == RolledBack && strings.TrimPrefix(r.PreviousVersion, "v") == version {
+			return nil
+		}
+		if r.State != Restarting && r.State != "" {
+			return fmt.Errorf("监督进程未确认核心 %s 启动成功，更新状态为 %s", version, r.State)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
 func (r updateReceipt) write(dir string) error {
 	return writeUpdateJSON(filepath.Join(dir, "updates", "result.json"), r)
 }
@@ -125,15 +152,18 @@ func supervisorLockHeld(dir string) (bool, error) {
 }
 
 func hasRecoverableActiveTransaction(dataDir string) bool {
-	tx := readActiveTransaction(dataDir)
+	tx, err := loadActiveTransaction(dataDir)
+	if err != nil {
+		return true
+	}
 	if tx == nil {
 		return false
 	}
 	switch tx.Phase {
-	case phaseBackedUp, phaseReplacing, phaseReplaced, phaseVerifying, phaseRollingBack, phaseFailed, phaseCommitted:
-		return true
-	default:
+	case phasePrepared, phaseFilesRestored, phaseRolledBack:
 		return false
+	default:
+		return true
 	}
 }
 
@@ -141,22 +171,22 @@ func AcquireCore(dir string) (*platform.Instance, bool, error) {
 	ticket := os.Getenv(childTicketEnv)
 	_ = os.Unsetenv(childTicketEnv)
 	lockPath := startupLockPath(dir)
-	if _, err := os.Stat(lockPath); errors.Is(err, os.ErrNotExist) {
-		instance, err := platform.Acquire(dir)
-		return instance, false, err
-	} else if err != nil {
+	locked := true
+	supervised := false
+	if _, err := os.Stat(lockPath); err == nil {
+		gate := flock.New(lockPath)
+		defer gate.Close()
+		locked, err = gate.TryRLock()
+		if err != nil {
+			return nil, false, err
+		}
+		result := readResult(dir)
+		supervised = !locked && result.State == Restarting && ticket != "" && ticket == result.Ticket
+		if !locked && !supervised {
+			return nil, false, ErrBusy
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, false, err
-	}
-	gate := flock.New(lockPath)
-	defer gate.Close()
-	locked, err := gate.TryRLock()
-	if err != nil {
-		return nil, false, err
-	}
-	result := readResult(dir)
-	supervised := !locked && result.State == Restarting && ticket != "" && ticket == result.Ticket
-	if !locked && !supervised {
-		return nil, false, ErrBusy
 	}
 	instance, err := platform.Acquire(dir)
 	if err != nil {
@@ -168,6 +198,7 @@ func AcquireCore(dir string) (*platform.Instance, bool, error) {
 			_ = instance.Close()
 			return nil, false, err
 		}
+		result := readResult(instance.Dir)
 		if supervisorAlive {
 			// A live supervisor released restart.lock intentionally to hand off
 			// startup to launchd; do not mistake the handover for a supervisor crash.
@@ -198,6 +229,20 @@ func AcquireCore(dir string) (*platform.Instance, bool, error) {
 				_ = instance.Close()
 				return nil, false, errors.New(recovery.detail)
 			}
+		} else if tx, err := loadActiveTransaction(instance.Dir); err != nil {
+			receiptErr := result.finish(instance.Dir, Failed, err.Error())
+			_ = instance.Close()
+			return nil, false, errors.Join(err, receiptErr)
+		} else if tx != nil {
+			runningCandidate := (tx.Phase == phaseRolledBack || tx.Phase == phaseFilesRestored) && runningImageIs(tx.TargetDigest)
+			if err := clearActiveTransaction(instance.Dir); err != nil {
+				_ = instance.Close()
+				return nil, false, fmt.Errorf("无法清理已结束的更新事务标记：%w", err)
+			}
+			if runningCandidate {
+				_ = instance.Close()
+				return nil, false, errors.New("当前进程是已回滚的新版核心，即将退出以便旧版启动")
+			}
 		}
 	}
 	return instance, supervised, nil
@@ -214,18 +259,45 @@ type interruptedRecovery struct {
 // the crashed run pointed at, and it restores files only when the recorded
 // digests still match.
 func recoverInterruptedTransaction(dataDir string) (interruptedRecovery, error) {
-	tx := readActiveTransaction(dataDir)
+	tx, err := loadActiveTransaction(dataDir)
+	if err != nil {
+		return interruptedRecovery{}, err
+	}
 	if tx == nil {
 		return interruptedRecovery{state: Failed, detail: "更新监督进程已退出，无法确认更新结果"}, nil
 	}
-	ambiguousReplacement := tx.Phase == phaseBackedUp || tx.Phase == phaseReplacing
+	interruptedPhase := tx.Phase
 	switch tx.Phase {
 	case phaseCommitted:
-		_ = clearActiveTransaction(dataDir)
+		if err := clearActiveTransaction(dataDir); err != nil {
+			return interruptedRecovery{}, fmt.Errorf("更新已提交，但无法清理更新事务标记：%w", err)
+		}
 		return interruptedRecovery{state: Updated}, nil
 	case phaseFilesRestored:
-		_ = clearActiveTransaction(dataDir)
-		return interruptedRecovery{state: Failed, detail: "更新回滚已还原数据库与核心文件，但旧核心未恢复健康；不会重复还原旧备份"}, nil
+		runningCandidate := runningImageIs(tx.TargetDigest)
+		if err := clearActiveTransaction(dataDir); err != nil {
+			return interruptedRecovery{}, fmt.Errorf("更新回滚已还原文件，但无法清理更新事务标记：%w", err)
+		}
+		detail := "更新回滚已还原数据库与核心文件，但旧核心未恢复健康；不会重复还原旧备份"
+		if runningCandidate {
+			detail += "；当前进程是已回滚的新版核心，即将退出以便旧版启动"
+		}
+		return interruptedRecovery{state: Failed, detail: detail, runningImageReplaced: runningCandidate}, nil
+	case phaseRolledBack:
+		runningCandidate := runningImageIs(tx.TargetDigest)
+		if err := clearActiveTransaction(dataDir); err != nil {
+			return interruptedRecovery{}, fmt.Errorf("更新回滚已完成，但无法清理更新事务标记：%w", err)
+		}
+		detail := "更新回滚已完成，已还原数据库与核心文件；不会重复还原旧备份"
+		if runningCandidate {
+			detail += "；当前进程是已回滚的新版核心，即将退出以便旧版启动"
+		}
+		return interruptedRecovery{state: Failed, detail: detail, runningImageReplaced: runningCandidate}, nil
+	case phasePrepared:
+		if err := clearActiveTransaction(dataDir); err != nil {
+			return interruptedRecovery{}, fmt.Errorf("无法清理未开始替换的更新事务标记：%w", err)
+		}
+		return interruptedRecovery{state: Failed, detail: fmt.Sprintf("更新监督进程在 %s 阶段退出，未替换任何文件，备份保留在 %s", tx.Phase, tx.dir)}, nil
 	case phaseBackedUp, phaseReplacing:
 		// Older supervisors could swap the executable while still at backed_up.
 		sum, err := executableDigest(tx.Executable)
@@ -246,46 +318,24 @@ func recoverInterruptedTransaction(dataDir string) (interruptedRecovery, error) 
 			return interruptedRecovery{}, fmt.Errorf("中断的更新无法识别当前核心摘要，已保留事务与备份：%s", tx.dir)
 		}
 	case phaseReplaced, phaseVerifying, phaseRollingBack, phaseFailed:
+		// The common restore path verifies both backups before touching live files.
 	default:
-		_ = clearActiveTransaction(dataDir)
-		return interruptedRecovery{state: Failed, detail: fmt.Sprintf("更新监督进程在 %s 阶段退出，未替换任何文件，备份保留在 %s", tx.Phase, tx.dir)}, nil
+		return interruptedRecovery{}, fmt.Errorf("中断的更新事务阶段无效（%q），已保留事务与备份：%s", tx.Phase, tx.dir)
 	}
 	// A new update must never reuse this run's backup, so it stays in its own
 	// directory even when recovery succeeds.
 	// The running image is measured before the binary is restored: afterwards the
 	// file on disk is the previous release and the answer would always be false.
 	runningCandidate := runningImageIs(tx.TargetDigest)
-	var problems []string
-	backupCorrupt := false
-	if err := restoreDatabases(dataDir, tx.DBBackupDir); err != nil {
-		if ambiguousReplacement {
-			return interruptedRecovery{}, fmt.Errorf("中断的更新已替换核心，但数据库还原失败：%w", err)
-		}
-		problems = append(problems, fmt.Sprintf("数据库还原失败：%v", err))
-		if errors.Is(err, os.ErrNotExist) {
-			backupCorrupt = true
-		}
+	if err := tx.restoreFiles(dataDir); err != nil {
+		return interruptedRecovery{}, fmt.Errorf("更新在 %s 阶段中断（正在运行的核心为%s版本），%w。备份保留在 %s", interruptedPhase, runningLabel(runningCandidate), err, tx.dir)
 	}
-	if backupMatches(tx.BackupPath, tx.PreviousDigest) {
-		if err := updateFile(tx.BackupPath, tx.Executable, 0o755); err != nil {
-			problems = append(problems, fmt.Sprintf("核心文件还原失败：%v", err))
-		}
-	} else {
-		problems = append(problems, "旧核心备份缺失或已损坏")
-		backupCorrupt = true
+	if err := tx.setPhase(phaseRolledBack); err != nil {
+		return interruptedRecovery{}, fmt.Errorf("已还原数据库与核心文件，但无法记录回滚完成状态：%w", err)
 	}
-	if len(problems) > 0 {
-		if ambiguousReplacement {
-			return interruptedRecovery{}, fmt.Errorf("中断的更新已替换核心，但还原失败，备份保留在 %s：%s", tx.dir, strings.Join(problems, "；"))
-		}
-		if backupCorrupt {
-			_ = clearActiveTransaction(dataDir)
-		}
-		return interruptedRecovery{state: Failed, detail: fmt.Sprintf("更新在 %s 阶段中断（正在运行的核心为%s版本）；%s；备份保留在 %s", tx.Phase, runningLabel(runningCandidate), strings.Join(problems, "；"), tx.dir)}, nil
+	if err := clearActiveTransaction(dataDir); err != nil {
+		return interruptedRecovery{}, fmt.Errorf("已还原数据库与核心文件，但无法清理更新事务标记：%w", err)
 	}
-	interruptedPhase := tx.Phase
-	_ = tx.setPhase(phaseRolledBack)
-	_ = clearActiveTransaction(dataDir)
 	detail := fmt.Sprintf("更新在 %s 阶段被中断，已还原数据库与核心文件", interruptedPhase)
 	if runningCandidate {
 		detail += "；当前进程是已回滚的新版核心，即将退出以便旧版启动"
