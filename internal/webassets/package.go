@@ -32,9 +32,7 @@ const (
 // EmbeddedHostUIVersion is the version of the four Host UI files compiled into
 // the core. It is independent of the core release version: a core release may
 // ship unchanged UI assets. Update it whenever those embedded files change.
-// 0.2.37 carries model revisions across the native provider form and must
-// supersede the previously distributed 0.2.36 bundle.
-const EmbeddedHostUIVersion = "0.2.37"
+const EmbeddedHostUIVersion = "0.2.41"
 
 // HostUIFiles is shared by the packager and desktop validator. Return a new
 // slice so a caller cannot change the accepted files for other clients.
@@ -42,8 +40,8 @@ func HostUIFiles() []string {
 	return []string{"renderer.js", "provider_enhance.js", "host/enhancement.js", "host/enhancement.css"}
 }
 
-// MinHostUICoreVersion gates the provider form's locked revision checks.
-const MinHostUICoreVersion = "0.2.36"
+// MinHostUICoreVersion gates the session media grant and provider revision checks.
+const MinHostUICoreVersion = "0.2.37"
 
 var (
 	sha256HexPattern  = regexp.MustCompile(`^[a-f0-9]{64}$`)

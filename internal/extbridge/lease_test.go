@@ -2,9 +2,72 @@ package extbridge
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"testing"
 )
+
+func TestSilentStopRestoresOnlyThisInstancePAC(t *testing.T) {
+	for _, tc := range []struct {
+		name                     string
+		manual, otherPort, retry bool
+		want                     int
+	}{
+		{name: "active", want: 1},
+		{name: "other instance", otherPort: true},
+		{name: "manual listener", manual: true},
+		{name: "manual apply and retry", manual: true, retry: true, want: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			silent := true
+			cfg := DefaultConfig()
+			cfg.Enabled, cfg.AutoSystemProxy, cfg.Port = true, !tc.manual, pickFreePort(t)
+			live := ""
+			restores := 0
+			mgr := NewManager(Options{
+				StateDir: dir, SharedLeasePath: filepath.Join(dir, "lease.json"), SilentSysProxy: &silent,
+				VerifyTrust: func(context.Context, string, []byte, string) (bool, error) { return true, nil },
+				InspectSysProxy: func(context.Context, int) SystemProxyStatus {
+					return SystemProxyStatus{Supported: true, ConfiguredURL: live}
+				},
+				ApplySysProxy: func(_ context.Context, _, url string) error { live = url; return nil },
+				RestoreSysProxy: func(context.Context, string, int) error {
+					restores++
+					if tc.retry && restores == 1 {
+						return context.DeadlineExceeded
+					}
+					live = ""
+					return nil
+				},
+			})
+			if err := mgr.Configure(cfg); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = mgr.Close() })
+			if tc.retry {
+				if _, err := mgr.ApplySystemProxy(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if err := mgr.StopAndRestoreIfSelf(t.Context(), true); err == nil {
+					t.Fatal("expected the first restore to fail")
+				}
+			} else {
+				port := cfg.Port
+				if tc.otherPort {
+					port--
+				}
+				live = fmt.Sprintf("http://127.0.0.1:%d/kcp-extbridge.pac", port)
+			}
+			if err := mgr.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if restores != tc.want || mgr.ListenPort() != 0 || (live == "") != (tc.want > 0) {
+				t.Fatalf("restores=%d, live=%q, listener=%d", restores, live, mgr.ListenPort())
+			}
+		})
+	}
+}
 
 func TestClassifyPACURLFourWay(t *testing.T) {
 	kcp := KimiCodeProfile()

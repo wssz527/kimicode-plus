@@ -214,13 +214,67 @@ func asError(err error, target **Error) bool {
 
 func TestZeroGrantsDenyEverything(t *testing.T) {
 	var grants Grants
-	for _, action := range []string{"cache.summary", "sessions.list", "config.get", "storage.get"} {
+	for _, action := range []string{"cache.summary", "sessions.list", "config.get", "storage.get", "sessions.contextMedia", "sessions.mediaImage"} {
 		if grants.Authorize(action) == nil {
 			t.Fatalf("zero grants allowed %s", action)
 		}
 	}
 	if grants.AllowsHost("any.test") || grants.AllowsCredential("anything") {
 		t.Fatal("zero grants allowed network or credential use")
+	}
+}
+
+func TestContextMediaActionsRequireIsolatedGrant(t *testing.T) {
+	if !RequiresPrivilege(CapSessionsMedia) || IsLegacyV0214Capabilities([]string{CapSessionsMedia}) {
+		t.Fatal("media must use the verified v2 grant")
+	}
+	core := &pluginCoreDouble{}
+	ordinary, oldToken := officialManager(t, core, []string{CapSessionsRead, CapSessionsHistory})
+	manager, token := officialManager(t, core, []string{CapSessionsMedia})
+	for _, action := range []string{"sessions.contextMedia", "sessions.mediaImage"} {
+		payload := map[string]any{"id": "s1", "fileId": "f_123", "thumb": true, "before": 19, "size": 20, "unexpected": true}
+		if code, _ := callPlugin(t, ordinary, oldToken, action, payload); code != 403 {
+			t.Fatalf("existing grants allowed %s: %d", action, code)
+		}
+		if code, out := callPlugin(t, manager, token, action, payload); code != 200 || len(core.last().payload) != 3 || core.last().action != action {
+			t.Fatalf("media %s: %d %#v, core %#v", action, code, out, core.last())
+		}
+	}
+	for _, tc := range []struct {
+		action string
+		params map[string]any
+	}{
+		{"sessions.contextMedia", map[string]any{}},
+		{"sessions.contextMedia", map[string]any{"id": "../s"}},
+		{"sessions.contextMedia", map[string]any{"id": "s", "size": 101}},
+		{"sessions.contextMedia", map[string]any{"id": "s", "before": 1.2}},
+		{"sessions.mediaImage", map[string]any{"id": "s", "fileId": "a/b"}},
+		{"sessions.mediaImage", map[string]any{"id": "s", "fileId": "abc", "thumb": "false"}},
+	} {
+		if code, out := callPlugin(t, manager, token, tc.action, tc.params); code != 400 {
+			t.Fatalf("invalid %s: %d %#v", tc.action, code, out)
+		}
+	}
+	if code, _ := callPlugin(t, manager, token, "sessions.history", map[string]any{"id": "s1"}); code != 403 || len(core.calls) != 2 {
+		t.Fatalf("unexpected native calls: %d %#v", code, core.calls)
+	}
+}
+
+func TestPartialSignedCatalogKeepsUnavailableGuidance(t *testing.T) {
+	manager, _ := testManager(t, func() bool { return false })
+	manager.officialCatalogFunc = func() []OfficialCatalogEntry {
+		return []OfficialCatalogEntry{{ID: "test.new", Name: "new", Category: "appearance"}, {ID: "test.old", Name: "offline"}}
+	}
+	if manager.updater == nil {
+		manager.updater = newPluginUpdater(UpdateOptions{})
+	}
+	manager.updater.catalog = &OfficialPluginCatalog{Plugins: []OfficialPluginEntry{{ID: "test.old", Name: "online", Version: "1.0.0"}}}
+	status := manager.UpdateStatus()
+	if item, ok := status.Items["test.new"]; !ok || item.InstallAvailable || item.CannotApplyReason == "" || item.Category != "appearance" {
+		t.Fatalf("missing guidance: %#v", item)
+	}
+	if item := status.Items["test.old"]; item.Name != "online" || !item.InstallAvailable || status.AvailableCount != 1 {
+		t.Fatalf("signed offer changed: %#v", status)
 	}
 }
 

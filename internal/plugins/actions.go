@@ -429,7 +429,8 @@ func (m *Manager) runAction(ctx context.Context, id, token, action string, param
 		nativePayload = sanitized
 	}
 	var waitLimitMS int
-	if action == "sessions.history" || action == "sessions.approve" || action == "sessions.abort" || action == "sessions.diff" ||
+	if action == "sessions.contextMedia" || action == "sessions.mediaImage" ||
+		action == "sessions.history" || action == "sessions.approve" || action == "sessions.abort" || action == "sessions.diff" ||
 		action == "sessions.prompts" || action == "sessions.wait" || action == "sessions.continue" || action == "sessions.compact" ||
 		action == "accounts.switch" || action == "keepalive.session.set" ||
 		action == "tools.list" || action == "mcp.servers" || action == "mcp.test" ||

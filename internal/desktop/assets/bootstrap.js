@@ -1286,6 +1286,10 @@ async function installNativeBootstrap(options) {
         if (body && body.length > 24 * 1024 * 1024) throw new Error('核心请求体过大');
         const forward = async (requestBody = body) => {
           const response = await coreFetch(targetUrl.pathname, { method, headers, body: requestBody, ...(signal ? { signal } : {}) }, targetUrl.search);
+          if (payload.acceptMediaJSON === true && method === 'POST' && response.ok &&
+              /^\/enhance\/v1\/plugin-runtime\/sessions\.(?:mediaImage|contextMedia)$/.test(targetUrl.pathname)) {
+            return { status: response.status, bodyJSON: await response.json() };
+          }
           const result = Buffer.from(await response.arrayBuffer()).toString('base64');
           return { status: response.status, headers: [['Content-Type', response.headers.get('content-type') || 'application/json']], bodyBase64: result };
         };

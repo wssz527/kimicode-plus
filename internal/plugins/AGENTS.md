@@ -5,7 +5,7 @@
 | 入口与文件 | 边界 |
 | --- | --- |
 | `manifest.go`、`capability.go`、`manager.go`、`install.go`、`store.go` | 清单解析与 v1/v2 能力形状、`actionCapability` 服务端授权表、安装/启停/回收、持久化、安装来源和显式同意。保留 safe mode、安装修订、token、授予能力与资源所有者检查 |
-| `actions.go`、`adapter.go`、`error.go`、`v2.go`、`platform.go`、`attachments.go` | `Manager.Call`/`runAction` 是公共入口，现有基础动作和 v2 专用能力均经同一授权链。`error.go` 维护 `Error`/`APIError` 对外错误边界。`v2.go` 承接 browser views、订阅、命令、转发及其清理。Windows 能力差异和附件身份检查留在对应核心路径 |
+| `actions.go`、`adapter.go`、`error.go`、`v2.go`、`platform.go`、`attachments.go` | `Manager.Call`/`runAction` 是公共入口，现有基础动作和 v2 专用能力均经同一授权链。`sessions.contextMedia` 和 `sessions.mediaImage` 仅由 v2 `sessions:media` 授权，`v2.go` 校验会话、图片标识和分页参数。`error.go` 维护 `Error`/`APIError` 对外错误边界。`v2.go` 承接 browser views、订阅、命令、转发及其清理。Windows 能力差异和附件身份检查留在对应核心路径 |
 | `official.go`、`update_sign.go`、`update.go`、`catalog.go` | Ed25519 签名清单、当前及历史摘要白名单、已验证官方来源、归档大小及 SHA-256、安装文件 `ContentDigest`、双源下载与版本兼容。更新后的官方身份须能重启再验，官方、内嵌及本地来源的存储/凭据按现有作用域隔离 |
 | `blob.go` | 按来源、插件 ID 与授予能力管理二进制数据，保留 `os.Root` 路径约束、格式与容量验证、索引原子落盘及暂存清理 |
 | `netproxy.go`、`netguard.go`、`credentials.go` | 按 action、host grant、已验证来源和具名凭据约束出站请求。维持 DNS 校验与 IP 绑定、重定向和地址限制、响应体上限；在核心侧绑定所需凭据 |

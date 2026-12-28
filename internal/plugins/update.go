@@ -384,28 +384,21 @@ func (m *Manager) UpdateStatus() UpdateStatus {
 			}
 		}
 	}
-	// Offline guidance: with no verified online catalog yet, the compiled
-	// official catalog offers first installs too. The entries carry no archive
-	// metadata, so applying one still requires a signed-catalog check first.
-	if catalog == nil || len(catalog.AllPlugins()) == 0 {
-		for _, entry := range offlineCatalog {
+	for _, entry := range offlineCatalog {
+		item, ok := out.Items[entry.ID]
+		if !ok {
 			if installedIDs[entry.ID] {
 				continue
 			}
-			if _, exists := out.Items[entry.ID]; exists {
-				continue
+			item = m.evaluateOfflineEntry(entry, host, safe)
+			if catalog != nil {
+				item.CannotApplyReason = "官方更新通道暂未提供此插件，请稍后再检查更新。"
 			}
-			item := m.evaluateOfflineEntry(entry, host, safe)
-			out.Items[entry.ID] = item
 		}
-	}
-	for _, entry := range offlineCatalog {
-		if item, ok := out.Items[entry.ID]; ok {
-			item.Category = entry.Category
-			item.EntryHint = entry.EntryHint
-			item.DefaultInstalled = entry.DefaultInstalled
-			out.Items[entry.ID] = item
-		}
+		item.Category = entry.Category
+		item.EntryHint = entry.EntryHint
+		item.DefaultInstalled = entry.DefaultInstalled
+		out.Items[entry.ID] = item
 	}
 	return out
 }

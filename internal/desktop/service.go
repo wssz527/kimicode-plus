@@ -96,6 +96,9 @@ type NativeService struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
+	mediaReads  chan struct{}
+	mediaThumbs mediaThumbCache
+
 	openEndpointMu sync.Mutex
 	openEndpoint   *sessionOpenLookup
 
@@ -307,6 +310,7 @@ func NewNativeService(db *sql.DB, kap *KAPClient, cwd string, safe func() bool) 
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	service := &NativeService{automationWake: make(chan struct{}, 1), db: db, kap: kap, bus: NewEventBus(), cwd: cwd, safe: safe, ctx: ctx, cancel: cancel, cache: map[string]cachedSession{}, sessionViewSeq: map[string]uint64{}}
+	service.mediaReads = make(chan struct{}, 2)
 	service.quota = newQuotaService(service)
 	if kap != nil {
 		kap.SetOnReplayRejected(service.handleReplayRejectedGens)
@@ -339,6 +343,7 @@ func NewNativeService(db *sql.DB, kap *KAPClient, cwd string, safe func() bool) 
 func (s *NativeService) Close() {
 	s.closeExtBridge()
 	s.cancel()
+	s.mediaThumbs.close()
 	// Release in-flight event long-polls first: they wait up to the client
 	// timeout, and shutdown must not sit on that deadline.
 	s.bus.Close()
@@ -737,6 +742,10 @@ func (s *NativeService) Action(ctx context.Context, action string, payload json.
 		return map[string]any{"watching": false, "sessionId": id}, nil
 	case "sessions.history":
 		return s.sessionHistory(ctx, input)
+	case "sessions.contextMedia":
+		return s.sessionContextMedia(ctx, input)
+	case "sessions.mediaImage":
+		return s.sessionMediaImage(ctx, input)
 	case "sessions.prompts":
 		return s.kap.Prompts(ctx, stringInput(input, "id"))
 	case "sessions.wait":
@@ -3061,6 +3070,8 @@ func renderToolPreview(id string, item NativeItem) cachedToolPreview {
 	text, bounded := boundedToolOutput(output)
 	if item.Error != nil {
 		text = "错误：" + boundedText(text, 4000)
+	} else if slices.ContainsFunc(item.Media, NativeMedia.isImage) {
+		text = cleanToolImageMarkup(text)
 	} else if text == "" {
 		text = "（" + item.Stage + "）"
 	}

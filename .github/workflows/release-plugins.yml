@@ -31,7 +31,7 @@ on:
         type: string
         default: ''
       host_ui_min_core:
-        description: 'Minimum core version recorded for the host UI package (0.2.36 or higher: provider form revision checks)'
+        description: 'Minimum core version recorded for the host UI package (0.2.37 or higher, including the session media grant)'
         required: false
         type: string
         default: ''

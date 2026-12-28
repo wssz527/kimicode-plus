@@ -317,11 +317,14 @@ model = "kimi-for-coding"
 func TestNeverConnectedPluginStopDoesNotProbeOrRestoreAnotherPAC(t *testing.T) {
 	svc := newTestExtBridgeService(t, t.TempDir())
 	dir := t.TempDir()
+	silent := true
 	mgr := extbridge.NewManager(extbridge.Options{
-		StateDir: dir, SharedLeasePath: filepath.Join(dir, "lease.json"),
+		StateDir:        dir,
+		SharedLeasePath: filepath.Join(dir, "lease.json"),
+		SilentSysProxy:  &silent,
 		InspectSysProxy: func(context.Context, int) extbridge.SystemProxyStatus {
 			t.Error("a module without proxy consent inspected system services")
-			return extbridge.SystemProxyStatus{Supported: true, OwnService: true}
+			return extbridge.SystemProxyStatus{Supported: true, ConfiguredURL: "http://127.0.0.1:28867/kcp-extbridge.pac"}
 		},
 		RestoreSysProxy: func(context.Context, string, int) error {
 			t.Error("unexpected system change")
@@ -334,6 +337,7 @@ func TestNeverConnectedPluginStopDoesNotProbeOrRestoreAnotherPAC(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	svc.ExtBridgePauseForSafeMode(t.Context())
 }
 
 func TestExtBridgePersistenceAndPluginStopCleanup(t *testing.T) {

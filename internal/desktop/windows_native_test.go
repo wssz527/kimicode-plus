@@ -1135,7 +1135,7 @@ func TestWindowsLauncherRejectsOldCoreBeforeTouchingHost(t *testing.T) {
 		ListListeners:   coreHealthTestListeners(rec.PID),
 		SpawnDetached:   func(string, []string) (int, error) { t.Fatal("spawned process"); return 0, nil },
 	})
-	if err == nil || !strings.Contains(err.Error(), "0.2.36") {
+	if err == nil || !strings.Contains(err.Error(), "0.2.37") {
 		t.Fatalf("launcher accepted old core: %v", err)
 	}
 }
@@ -1150,7 +1150,7 @@ func TestAttachWindowsCDPAndRunWindowsLauncherEndToEnd(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"status":"OK","version":"0.2.36"}`))
+		_, _ = w.Write([]byte(`{"status":"OK","version":"0.2.37"}`))
 	})
 	coreMux.HandleFunc("POST /enhance/v1/pair", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"sessionToken": "sess-token-123"})
@@ -1240,7 +1240,7 @@ func TestAttachWindowsCDPAndRunWindowsLauncherEndToEnd(t *testing.T) {
 		URL:          coreSrv.URL,
 		PairingToken: pairToken,
 		PID:          os.Getpid(),
-		Version:      "0.2.36",
+		Version:      "0.2.37",
 	})
 	if err := os.WriteFile(filepath.Join(dataDir, "runtime.json"), runtimeJSON, 0o600); err != nil {
 		t.Fatal(err)

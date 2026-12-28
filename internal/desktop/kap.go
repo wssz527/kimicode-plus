@@ -22,6 +22,7 @@ import (
 )
 
 const NativeAPI = "/api/v1"
+const maxKAPResponseBytes = 8 << 20
 
 type NativeUsage struct {
 	ContextTokens int64  `json:"context_tokens"`
@@ -800,7 +801,7 @@ func sendKAPRequest(ctx context.Context, client *http.Client, base, token, prefi
 		return nil, &kapTransportError{message: "无法连接官方会话服务", cause: err, sent: !unsentFailure(err)}
 	}
 	defer response.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(response.Body, 8<<20))
+	data, err := io.ReadAll(io.LimitReader(response.Body, maxKAPResponseBytes))
 	if err != nil {
 		return nil, &kapTransportError{message: "官方会话服务在响应中断开", cause: err, sent: true}
 	}

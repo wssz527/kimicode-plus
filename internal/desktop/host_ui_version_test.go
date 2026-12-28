@@ -49,7 +49,7 @@ func TestHostUIVersionComparisonTracksEmbeddedVersion(t *testing.T) {
 }
 
 func TestHostUIAttachRejectsOlderCoreBeforeResolvingAssets(t *testing.T) {
-	for _, version := range []string{"0.2.35", "0.2.36-rc.1", "unknown"} {
+	for _, version := range []string{"0.2.35", "0.2.36", "0.2.37-rc.1", "unknown"} {
 		t.Run(version, func(t *testing.T) {
 			dir := t.TempDir()
 			if _, err := AttachNative(context.Background(), AttachOptions{DataDir: dir, CoreVersion: version, Profile: dir}); err == nil || !strings.Contains(err.Error(), webassets.MinHostUICoreVersion) {
@@ -78,8 +78,8 @@ func TestAttachWithoutRuntimeVersionChecksActualCore(t *testing.T) {
 }
 
 func TestHostUIEmbeddedVersionSelection(t *testing.T) {
-	if webassets.EmbeddedHostUIVersion != "0.2.37" {
-		t.Fatalf("embedded Host UI version = %q, want 0.2.37", webassets.EmbeddedHostUIVersion)
+	if webassets.EmbeddedHostUIVersion != "0.2.41" {
+		t.Fatalf("embedded Host UI version = %q, want 0.2.41", webassets.EmbeddedHostUIVersion)
 	}
 	pub, priv, err := ed25519.GenerateKey(nil)
 	if err != nil {
@@ -103,8 +103,9 @@ func TestHostUIEmbeddedVersionSelection(t *testing.T) {
 		{"older 0.2.26 on 0.2.32", "0.2.26", "embedded", true},
 		{"previous runtime", "0.2.31", "embedded", true},
 		{"previous signed provider bridge", "0.2.36", "embedded", true},
+		{"previous browser-only notice", "0.2.38", "embedded", true},
 		{"same version", webassets.EmbeddedHostUIVersion, "embedded", true},
-		{"same release prerelease", "0.2.37-rc.1", "embedded", true},
+		{"same release prerelease", webassets.EmbeddedHostUIVersion + "-rc.1", "embedded", true},
 		{"newer prerelease", "0.9.1-rc.1", "hot-update", false},
 		{"newer release", "0.9.1", "hot-update", false},
 	} {

@@ -108,6 +108,7 @@ type NativeItem struct {
 	InteractionID string             `json:"interaction_id"`
 	TaskID        string             `json:"task_id,omitempty"`
 	AgentRefs     json.RawMessage    `json:"agent_refs,omitempty"`
+	Media         []NativeMedia      `json:"media,omitempty"`
 	Input         any                `json:"input"`
 	InputText     string             `json:"input_text"`
 	Display       json.RawMessage    `json:"display"`
@@ -169,6 +170,16 @@ func (item *NativeItem) isUserPrompt() bool {
 }
 
 func compactCachedItem(item *NativeItem, turnTerminal bool) {
+	if len(item.Media) > 0 {
+		media := item.Media
+		item.Media = nil
+		for _, m := range media {
+			if m.isImage() {
+				item.Media = []NativeMedia{{Kind: "image"}}
+				break
+			}
+		}
+	}
 	item.Reasoning = clipRawUTF8(item.Reasoning, cachedItemRawMaxBytes)
 	item.Thinking = clipRawUTF8(item.Thinking, cachedItemRawMaxBytes)
 	if !item.isUserPrompt() {
@@ -239,6 +250,8 @@ func (item *NativeItem) applyPatch(raw json.RawMessage, terminal bool) {
 			next.Duration = nil
 		case "attachments":
 			next.Attachments = nil
+		case "media":
+			next.Media = nil
 		case "tool_calls":
 			next.ToolCalls = nil
 		case "input":

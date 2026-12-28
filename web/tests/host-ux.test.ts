@@ -5524,6 +5524,28 @@ test("browser integration needs a fresh status, even for an activated module", (
   assert.equal(bridgeSwitch(false, {enabled: true}, true).checked, false);
 });
 
+test("media reads retry local rate limiting once and decode large Unicode responses", async () => {
+  const attempts = new Map<string, number>();
+  const body = { value: "截图".repeat(50000) };
+  const encoded = Buffer.from(JSON.stringify(body)).toString("base64");
+  const bridge = createBridgeTransport({ endpoint: "http://bridge", bridgeKey: "fake", transport: "main-loopback-rpc" }, {
+    window: { fetch: async (_url: string, init: RequestInit) => {
+      const { id, payload } = JSON.parse(String(init.body));
+      const n = (attempts.get(payload.path) ?? 0) + 1;
+      attempts.set(payload.path, n);
+      assert.equal(payload.acceptMediaJSON, true);
+      const result = n === 1 ? { status: 429, bodyBase64: btoa(JSON.stringify({ error: { code: "RATE_LIMIT" } })) }
+        : payload.path.endsWith("mediaImage") ? { status: 200, bodyJSON: body } : { status: 200, bodyBase64: encoded };
+      return { ok: true, json: async () => ({ protocol: 1, id, result }) };
+    } } as unknown as Window,
+  });
+  await Promise.all(["sessions.mediaImage", "sessions.contextMedia"].map(async name => {
+    const path = `/plugin-runtime/${name}`;
+    assert.deepEqual(await bridge.corePost(path, {}), body);
+    assert.equal(attempts.get(`/enhance/v1${path}`), 2);
+  }));
+});
+
 test("startup burst leaves capacity for controls, cancels queued reads and never retries writes", async () => {
   const calls: string[] = [];
   const bridge = createBridgeTransport({ endpoint: "http://bridge", bridgeKey: "fake", transport: "main-loopback-rpc" }, {

@@ -484,8 +484,13 @@ test("PluginSettings waits for this instance before showing the browser spotligh
       setItem: (k: string, v: string) => { ss.set(k, v); },
     },
   };
+  const { markFeaturesSeen, readSeenFeatures, FEATURE_NOTICE_DISMISS_KEY } = await import("../src/lib/featureNotices.js");
+  ls.set(FEATURE_NOTICE_DISMISS_KEY, "{broken");
+  markFeaturesSeen(fakeStorage, ["v0.2.36-tweaks"]);
   assert.equal(isBrowserExtSpotlightDismissed(fakeStorage), false);
+  assert.ok(readSeenFeatures(fakeStorage).has("v0.2.36-tweaks"));
   markBrowserExtSpotlightDismissed(fakeStorage);
+  assert.ok(readSeenFeatures(fakeStorage).has("v0.2.36-tweaks"));
   assert.equal(isBrowserExtSpotlightDismissed(fakeStorage), true);
   ss.clear();
   assert.equal(isBrowserExtSpotlightDismissed(fakeStorage), true, "dismissal must persist across sessions via localStorage");

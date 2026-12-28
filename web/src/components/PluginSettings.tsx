@@ -9,6 +9,7 @@ import { requestWindowsReopen } from "./WindowsAttachStatus";
 import { PageError } from "./Surfaces";
 import { errorMessage, errorRecovery, useAction, useResource } from "../lib/useResource";
 import { fmtBytes, fmtDateTime, stateLabel, stateTone } from "../lib/format";
+import { BROWSER_EXT_NOTICE_ID, subscribeSeenFeatures } from "../lib/featureNotices";
 import {
   buildCatalogGroups,
   collectOfficialCatalogItems,
@@ -58,6 +59,7 @@ const CAPABILITY_LABELS: Record<string, { title: string; detail: string }> = {
   "sessions:approve": { title: "处理会话审批", detail: "可向等待审批的会话提交批准或拒绝决定。" },
   "sessions:abort": { title: "停止会话运行", detail: "可中断指定会话的当前运行。" },
   "sessions:history": { title: "读取会话历史与审批记录", detail: "可翻页读取消息和审批记录。" },
+  "sessions:media": { title: "查看会话图片", detail: "可读取历史会话中的工具图片列表、缩略图和原图。" },
   attachments: { title: "选择和发送附件", detail: "可选择本地文件、暂存附件并将它们发送至会话。" },
   "browser:view": { title: "控制内置浏览器视图", detail: "可在自己的浏览器视图中打开网页、导航并读取页面内容。" },
   "planner:run": { title: "运行规划器", detail: "可创建和管理规划线程、发送提示词并处理其审批。" },
@@ -1256,16 +1258,19 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
       setUpdateConfirmId(null);
       setModalError(null);
     };
-    const onFeatureNoticeSeen = () => {
-      setSpotlightDismissed(true);
-    };
+    const unsubscribe = subscribeSeenFeatures(ids => {
+      if (ids.includes(BROWSER_EXT_NOTICE_ID)) setSpotlightDismissed(true);
+    });
     window.addEventListener("ekd:focus-plugin", onFocusPlugin);
+    try {
+      const pending = window.sessionStorage.getItem(PENDING_PLUGIN_FOCUS_KEY);
+      if (pending) setPendingFocusId(pending);
+    } catch {}
     window.addEventListener("ekd:plugins-tab-reselect", onTabReselect);
-    window.addEventListener("ekd:feature-notice-seen", onFeatureNoticeSeen);
     return () => {
+      unsubscribe();
       window.removeEventListener("ekd:focus-plugin", onFocusPlugin);
       window.removeEventListener("ekd:plugins-tab-reselect", onTabReselect);
-      window.removeEventListener("ekd:feature-notice-seen", onFeatureNoticeSeen);
     };
   }, []);
 
@@ -1538,6 +1543,7 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
           setUpdateSnapshot(freshStatus);
           targetItem = freshStatus.items?.[item.pluginId] ?? targetItem;
         }
+        if (targetItem.installAvailable && targetItem.canApply) return;
       }
       if (!targetItem.installAvailable || !targetItem.canApply) {
         setModalError(targetItem.cannotApplyReason || "无法获取已签名的官方扩展包，请检查网络后重试。");
@@ -1730,10 +1736,13 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
       }
       return;
     }
+    setSelected(null);
+    setModalError(null);
     if (updateItems[targetId]) {
-      setSelected(null);
-      setModalError(null);
       setOfficialConfirmId(targetId);
+    } else {
+      setOfficialConfirmId(null);
+      showToast("暂时找不到该插件，请稍后再检查更新。");
     }
   }, [pendingFocusId, coldLoading, items, updateItems, extBridgeState, extBridgeSettled]);
 
@@ -3374,10 +3383,14 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
         });
         const isInstalling = installingOfficialId === officialConfirmItem.pluginId;
         const versionText = officialConfirmItem.latestVersion ? `v${officialConfirmItem.latestVersion}` : "最新版";
+        const available = officialConfirmItem.installAvailable;
+        const canInstall = available && officialConfirmItem.canApply;
+        const disabled = safeMode || isInstalling || Boolean(available && !canInstall);
+        const imagePreview = officialConfirmItem.pluginId === "kimicode-plus.context-images";
         return (
           <PluginModal
             title={`安装「${meta.displayName}」`}
-            subtitle={`官方签名 · ${versionText}`}
+            subtitle={available ? `官方签名 · ${versionText}` : "等待获取官方安装包"}
             icon={meta.icon}
             busy={isInstalling}
             onClose={() => {
@@ -3385,7 +3398,7 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
               setModalError(null);
             }}
             onConfirm={() => void applyOfficialInstall(officialConfirmItem)}
-            confirmDisabled={safeMode || isInstalling}
+            confirmDisabled={disabled}
             dataAttr={{ "data-ekd-official-install-modal": officialConfirmItem.pluginId }}
           >
             <p className="plugin-modal-desc">{meta.shortDescription}</p>
@@ -3395,7 +3408,11 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
             </div>
             {modalError ? <ErrorNotice message={modalError} onDismiss={() => setModalError(null)} /> : null}
             <p className="plugin-modal-trust">
-              KimiCode+ 官方签名发布，安装后立即生效，随时可关闭或卸载。
+              {canInstall
+                ? imagePreview
+                  ? "安装并启用后，插件可以读取会话中的工具图片。可随时关闭或卸载。"
+                  : "KimiCode+ 官方签名发布，安装后立即生效，随时可关闭或卸载。"
+                : !modalError && (officialConfirmItem.cannotApplyReason || "暂时无法获取官方安装包，请检查更新。")}
             </p>
             <div className="plugin-modal-actions">
               <ActionButton
@@ -3412,9 +3429,10 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
                 variant="primary"
                 onClick={() => void applyOfficialInstall(officialConfirmItem)}
                 busy={isInstalling}
-                disabled={safeMode || isInstalling}
+                disabled={disabled}
               >
-                {isInstalling ? "安装中…" : "确认安装"}
+                {isInstalling ? (available ? "安装中…" : "检查中…")
+                  : !available ? "检查更新" : imagePreview ? "安装并启用" : "确认安装"}
               </ActionButton>
             </div>
           </PluginModal>

@@ -1905,7 +1905,7 @@ test("update pill mounts after .ch-spacer inside Kimi Code 1.7.0 chat-header and
   }
 });
 
-test("one-time topbar feature notice appears on v0.2.30+ when idle, yields to updates, and dismisses permanently", async () => {
+function featureNoticeHarness(currentVersion: string) {
   const dom = buildOfficialHostDOM();
   const origCreate = dom.doc.createElement.bind(dom.doc);
   dom.doc.createElement = (tag: string) => {
@@ -1927,14 +1927,160 @@ test("one-time topbar feature notice appears on v0.2.30+ when idle, yields to up
   const harness = installRendererInHarness({
     dom,
     pluginsProvider: () => [],
-    updateStatusProvider: () => ({
-      state: "idle",
-      currentVersion: "0.2.30",
-      updateAvailable: false,
-      canApply: false,
-    }),
+    updateStatusProvider: () => ({ state: "idle", currentVersion, updateAvailable: false, canApply: false }),
   });
+  const pill = () => chTail.querySelector('[data-ekd-update-pill="true"]');
+  const popup = () => dom.doc.body.querySelector('[data-ekd-update-popover="true"]');
+  const click = (label: string) => {
+    const button = popup()?.querySelectorAll('button').find(node => deepText(node).trim() === label);
+    assert.ok(button, `${label} missing in ${deepText(popup())}`);
+    button.click();
+  };
+  return { harness, dom, chTail, deepText, pill, popup, click };
+}
 
+for (const detailOpen of [false, true]) {
+  test(`image notice on an unsegmented plugin panel ${detailOpen ? "shows a navigation error without hiding other notices" : "focuses the image plugin immediately"}`, async () => {
+    const { harness, dom, deepText, pill, click } = featureNoticeHarness("0.2.37");
+    const panel = dom.doc.createElement("section");
+    panel.className = "plugins-panel";
+    if (detailOpen) {
+      const detail = dom.doc.createElement("div");
+      detail.className = "plugin-details";
+      panel.append(detail);
+    }
+    dom.panels.plugins = panel;
+    dom.settingsBody.append(panel);
+    dom.selectOfficialTab("plugins");
+    const focused: string[] = [];
+    (harness.windowObj as unknown as Window).addEventListener("ekd:focus-plugin", event => focused.push((event as CustomEvent).detail.id));
+    try {
+      await harness.install();
+      await new Promise(resolve => setTimeout(resolve, 40));
+      pill()!.click();
+      click("图片侧边预览");
+      click("去开启插件");
+      await new Promise(resolve => setTimeout(resolve, 100));
+      const alert = dom.doc.body.querySelector('[data-ekd-feature-error="true"]');
+      if (detailOpen) {
+        assert.match(deepText(alert), /返回官方插件列表/);
+        assert.deepEqual(focused, []);
+      } else {
+        assert.equal(alert, null);
+        assert.deepEqual(focused, ["kimicode-plus.context-images"]);
+      }
+      harness.emitEvent("update", { state: "idle", currentVersion: "0.2.37" });
+      await new Promise(resolve => setTimeout(resolve, 40));
+      assert.match(deepText(pill()), /4 项新功能/);
+    } finally {
+      await harness.cleanup();
+    }
+    assert.equal(dom.doc.body.querySelector('[data-ekd-feature-error="true"]'), null);
+  });
+}
+
+test("feature details are read individually, including on outside close and after a core upgrade", async () => {
+  const key = "ekd.featureNoticeDismissed";
+  const first = featureNoticeHarness("0.2.36");
+  try {
+    await first.harness.install();
+    await new Promise(resolve => setTimeout(resolve, 40));
+    assert.match(first.deepText(first.pill()), /5 项新功能/);
+    assert.equal(first.harness.localStorageMap.has(key), false);
+    first.pill()!.click();
+    assert.match(first.deepText(first.popup()), /新功能：模型设置/);
+    for (const title of ["子代理池", "任务总览", "外观编辑", "浏览器扩展"]) {
+      assert.ok(first.deepText(first.popup()).includes(title));
+    }
+    assert.doesNotMatch(first.deepText(first.popup()), /图片侧边预览/, "0.2.36 core must not advertise the 0.2.37-only image strip");
+    first.harness.emitEvent("update", { state: "idle", currentVersion: "0.2.36" });
+    assert.match(first.deepText(first.popup()), /新功能：模型设置/);
+    first.click("任务总览");
+    assert.match(first.deepText(first.popup()), /临时接管/);
+    first.dom.doc.dispatchEvent({ type: "pointerdown", target: first.dom.doc.body, preventDefault() {}, stopPropagation() {} });
+    assert.equal(first.popup(), null);
+    assert.match(first.deepText(first.pill()), /3 项新功能/);
+  } finally {
+    await first.harness.cleanup();
+  }
+  const next = featureNoticeHarness("0.2.37");
+  try {
+    for (const [k, v] of first.harness.localStorageMap) next.harness.localStorageMap.set(k, v);
+    await next.harness.install();
+    await new Promise(resolve => setTimeout(resolve, 40));
+    assert.match(next.deepText(next.pill()), /4 项新功能/);
+    next.pill()!.click();
+    assert.match(next.deepText(next.popup()), /新功能：子代理池/);
+    assert.doesNotMatch(next.deepText(next.popup()), /模型设置|任务总览/);
+    next.click("外观编辑");
+    next.click("知道了");
+    assert.match(next.deepText(next.pill()), /2 项新功能/);
+    next.pill()!.click();
+    assert.match(next.deepText(next.popup()), /新功能：图片侧边预览/);
+    assert.ok(next.deepText(next.popup()).includes("缩略图"));
+    next.click("知道了");
+    assert.match(next.deepText(next.pill()), /新功能：浏览器扩展/);
+    next.pill()!.click();
+    assert.match(next.deepText(next.popup()), /浏览器扩展桥接/);
+    next.pill()!.click();
+    assert.equal(next.pill(), null);
+    next.harness.emitEvent("update", { state: "idle", currentVersion: "0.2.38" });
+    assert.equal(next.pill(), null);
+  } finally {
+    await next.harness.cleanup();
+  }
+});
+
+test("legacy browser read markers stay hidden and update prompts never consume unread features", async () => {
+  const key = "ekd.featureNoticeDismissed";
+  for (const marker of ["v0.2.30-browser-ext", JSON.stringify(["v0.2.30-browser-ext", "future-notice"])]) {
+    const { harness, deepText, pill, popup, click } = featureNoticeHarness("0.2.36");
+    try {
+      harness.localStorageMap.set(key, marker);
+      await harness.install();
+      await new Promise(resolve => setTimeout(resolve, 40));
+      assert.match(deepText(pill()), /4 项新功能/);
+      harness.emitEvent("update", { state: "available", currentVersion: "0.2.36", latestVersion: "0.2.37" });
+      pill()!.click();
+      assert.doesNotMatch(deepText(popup()), /模型设置/);
+      click("忽略此版本");
+      assert.match(deepText(pill()), /4 项新功能/);
+      pill()!.click();
+      assert.doesNotMatch(deepText(popup()), /浏览器扩展/);
+      click("全部已读");
+      assert.equal(pill(), null);
+      const seen = JSON.parse(harness.localStorageMap.get(key)!);
+      assert.ok(seen.includes("v0.2.30-browser-ext"));
+      if (marker.includes("future-notice")) assert.ok(seen.includes("future-notice"));
+    } finally {
+      await harness.cleanup();
+    }
+  }
+});
+
+test("plugin spotlight and storage events remove only the read notices across windows", async () => {
+  const { harness, pill, popup, deepText } = featureNoticeHarness("0.2.37");
+  try {
+    await harness.install();
+    await new Promise(resolve => setTimeout(resolve, 40));
+    const win = harness.windowObj as unknown as { dispatchEvent(event: unknown): void };
+    const key = "ekd.featureNoticeDismissed";
+    harness.localStorageMap.set(key, JSON.stringify(["v0.2.30-browser-ext"]));
+    win.dispatchEvent(new harness.FakeCustomEvent("ekd:feature-notice-seen"));
+    assert.match(deepText(pill()), /5 项新功能/);
+    const value = JSON.stringify(["v0.2.30-browser-ext", "v0.2.36-cockpit"]);
+    harness.localStorageMap.set(key, value);
+    win.dispatchEvent({ type: "storage", key, newValue: value });
+    assert.match(deepText(pill()), /4 项新功能/);
+    pill()!.click();
+    assert.doesNotMatch(deepText(popup()), /浏览器扩展|任务总览/);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("one-time topbar feature notice appears on v0.2.30+ when idle, yields to updates, and dismisses permanently", async () => {
+  const { dom, chTail, harness, deepText } = featureNoticeHarness("0.2.30");
   try {
     await harness.install();
     await new Promise(resolve => setTimeout(resolve, 40));

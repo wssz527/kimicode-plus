@@ -75,6 +75,7 @@ func TestProtectedLoopbackAndResourceScopes(t *testing.T) {
 func TestNativeActionPermissionsFollowIntent(t *testing.T) {
 	for action, expected := range map[string]string{
 		"bootstrap": "core:read", "events.poll": "core:read", "session.view": "tasks:read",
+		"sessions.contextMedia": "tasks:read", "sessions.mediaImage": "tasks:read",
 		"session.watch": "tasks:read", "session.unwatch": "tasks:read", "config.get": "core:read",
 		"diagnostics.get": "core:read", "contracts.status": "core:read", "contracts.report": "adapter:write",
 		"config.save": "settings:write", "managed.usage": "usage:read", "cache.summary": "usage:read",

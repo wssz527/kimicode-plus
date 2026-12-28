@@ -476,8 +476,12 @@ func TestPartialRollbackBlockedBinaryDoesNotStartOrReplayDatabase(t *testing.T) 
 	if active := readActiveTransaction(dataDir); active == nil || !hasRecoverableActiveTransaction(dataDir) {
 		t.Fatalf("recovery pointer was lost after blocked binary rollback: %+v", active)
 	}
-	if res := readResult(dataDir); res.State != Failed || !strings.Contains(res.Error, tx.dir) {
-		t.Fatalf("failure receipt did not preserve backup dir: %+v", res.UpdateResult)
+	backupDir, err := filepath.EvalSymlinks(tx.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := readResult(dataDir); res.State != Failed || !strings.Contains(res.Error, backupDir) {
+		t.Fatalf("failure receipt did not preserve backup dir %q: %+v", backupDir, res.UpdateResult)
 	}
 
 	// Retry while still blocked: directory lock must have been released, and startup stays blocked.

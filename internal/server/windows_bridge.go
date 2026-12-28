@@ -316,10 +316,11 @@ func (a *App) dispatchWindowsBridge(
 	switch action {
 	case "core.fetch":
 		var input struct {
-			Path       string            `json:"path"`
-			Method     string            `json:"method"`
-			Headers    map[string]string `json:"headers"`
-			BodyBase64 string            `json:"bodyBase64"`
+			Path            string            `json:"path"`
+			Method          string            `json:"method"`
+			Headers         map[string]string `json:"headers"`
+			BodyBase64      string            `json:"bodyBase64"`
+			AcceptMediaJSON bool              `json:"acceptMediaJSON"`
 		}
 		if err := json.Unmarshal(payload, &input); err != nil {
 			return nil, "NATIVE_RPC", errors.New("核心请求参数无效")
@@ -362,7 +363,11 @@ func (a *App) dispatchWindowsBridge(
 		coreHandler.ServeHTTP(rec, innerReq)
 		res := rec.Result()
 		defer res.Body.Close()
-		respBytes, _ := io.ReadAll(res.Body)
+		respBytes := rec.Body.Bytes()
+		if input.AcceptMediaJSON && method == http.MethodPost && res.StatusCode == http.StatusOK &&
+			(innerReq.URL.Path == "/enhance/v1/plugin-runtime/sessions.mediaImage" || innerReq.URL.Path == "/enhance/v1/plugin-runtime/sessions.contextMedia") && json.Valid(respBytes) {
+			return map[string]any{"status": res.StatusCode, "bodyJSON": json.RawMessage(respBytes)}, "", nil
+		}
 		ct := res.Header.Get("Content-Type")
 		if ct == "" {
 			ct = "application/json"

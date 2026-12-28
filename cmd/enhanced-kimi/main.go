@@ -100,6 +100,8 @@ func drainReads(stopping context.Context, next http.Handler) http.Handler {
 			switch r.URL.Path {
 			case "/enhance/v1/plugin-runtime/events.poll", "/enhance/v1/plugin-runtime/sessions.list",
 				"/enhance/v1/plugin-runtime/sessions.view", "/enhance/v1/plugin-runtime/sessions.history",
+				"/enhance/v1/plugin-runtime/sessions.contextMedia", "/enhance/v1/plugin-runtime/sessions.mediaImage",
+				"/enhance/v1/desktop/actions/sessions.contextMedia", "/enhance/v1/desktop/actions/sessions.mediaImage",
 				"/enhance/v1/plugin-runtime/agents.pool.get", "/enhance/v1/plugin-runtime/agents.rules.get",
 				"/enhance/v1/plugin-runtime/config.get", "/enhance/v1/plugin-runtime/models.list",
 				"/enhance/v1/plugin-runtime/cache.summary", "/enhance/v1/plugin-runtime/cache.history",

@@ -245,6 +245,15 @@ export const OFFICIAL_EXTENSION_LIST: readonly ExtensionMeta[] = [
     icon: "plugins",
     order: 420,
   },
+  {
+    id: "kimicode-plus.context-images",
+    category: "appearance",
+    displayName: "图片侧边预览",
+    shortDescription: "把工具结果里被折叠或隐藏的图片以缩略图显示在工具行或折叠组右侧，支持悬停预览与大图查看。",
+    entryHint: "工具行或折叠组右侧缩略图",
+    icon: "overview",
+    order: 430,
+  },
 ];
 
 export const OFFICIAL_EXTENSION_META: Record<string, ExtensionMeta> = Object.fromEntries(
@@ -547,67 +556,9 @@ export function resetPluginSettingsCache(): void {
   pluginSettingsCache.features = null;
 }
 
-export const BROWSER_EXT_NOTICE_ID = "v0.2.30-browser-ext";
-export const FEATURE_NOTICE_DISMISS_KEY = "ekd.featureNoticeDismissed";
-
-export function isBrowserExtSpotlightDismissed(
-  storage: {
-    localStorage?: Pick<Storage, "getItem"> | null;
-    sessionStorage?: Pick<Storage, "getItem"> | null;
-  } = typeof window !== "undefined" ? window : {},
-): boolean {
-  try {
-    if (storage.sessionStorage?.getItem(FEATURE_NOTICE_DISMISS_KEY) === BROWSER_EXT_NOTICE_ID) {
-      return true;
-    }
-  } catch {
-    // ignore storage errors
-  }
-  try {
-    const raw = storage.localStorage?.getItem(FEATURE_NOTICE_DISMISS_KEY);
-    if (!raw) return false;
-    if (raw === BROWSER_EXT_NOTICE_ID) return true;
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) && parsed.includes(BROWSER_EXT_NOTICE_ID);
-  } catch {
-    return false;
-  }
-}
-
-export function markBrowserExtSpotlightDismissed(
-  storage: {
-    localStorage?: Pick<Storage, "getItem" | "setItem"> | null;
-    sessionStorage?: Pick<Storage, "setItem"> | null;
-  } = typeof window !== "undefined" ? window : {},
-): void {
-  try {
-    const raw = storage.localStorage?.getItem(FEATURE_NOTICE_DISMISS_KEY);
-    const seen = new Set<string>();
-    if (raw === BROWSER_EXT_NOTICE_ID) {
-      seen.add(raw);
-    } else if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        for (const item of parsed) {
-          if (typeof item === "string" && item) seen.add(item);
-        }
-      }
-    }
-    seen.add(BROWSER_EXT_NOTICE_ID);
-    storage.localStorage?.setItem(FEATURE_NOTICE_DISMISS_KEY, JSON.stringify([...seen]));
-  } catch {
-    // ignore storage errors
-  }
-  try {
-    storage.sessionStorage?.setItem(FEATURE_NOTICE_DISMISS_KEY, BROWSER_EXT_NOTICE_ID);
-  } catch {
-    // ignore storage errors
-  }
-  try {
-    if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && typeof CustomEvent === "function") {
-      window.dispatchEvent(new CustomEvent("ekd:feature-notice-seen"));
-    }
-  } catch {
-    // ignore
-  }
-}
+export {
+  BROWSER_EXT_NOTICE_ID,
+  FEATURE_NOTICE_DISMISS_KEY,
+  isBrowserExtSpotlightDismissed,
+  markBrowserExtSpotlightDismissed,
+} from "./featureNotices.js";

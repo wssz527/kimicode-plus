@@ -259,25 +259,35 @@ export function createBridgeTransport(
       }
       encoded = btoa(binary);
     }
+    const mediaRead = method === 'POST' && /^\/plugin-runtime\/sessions\.(?:mediaImage|contextMedia)$/.test(path);
     const send = () => transport.request('core.fetch', {
+      ...(mediaRead ? { acceptMediaJSON: true } : {}),
       path: '/enhance/v1' + path,
       method,
       headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
       bodyBase64: encoded,
     }, reqOptions);
-    const decodeBody = (raw?: string) => raw
-      ? new TextDecoder().decode(Uint8Array.from(atob(raw), character => character.charCodeAt(0))) : '';
+    const decodeBody = (raw?: string) => {
+      if (!raw) return '';
+      const bytes = Uint8Array as typeof Uint8Array & { fromBase64?: (value: string) => Uint8Array };
+      if (bytes.fromBase64) return new TextDecoder().decode(bytes.fromBase64(raw));
+      const binary = atob(raw);
+      const buffer = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) buffer[i] = binary.charCodeAt(i);
+      return new TextDecoder().decode(buffer);
+    };
     let result = await send();
     // Retry only local read refusals, never a provider quota error or an
     // indeterminate write. Read requests from plugins are POST envelopes.
     if (result?.status === 429 && (method === 'GET' ||
-        /^\/plugin-runtime\/(?:storage\.(?:get|list)|config\.get|agents\.(?:pool|rules)\.get|models\.list|cache\.(?:summary|history|sessions)|sessions\.list)$/.test(path))) {
+        /^\/plugin-runtime\/(?:storage\.(?:get|list)|config\.get|agents\.(?:pool|rules)\.get|models\.list|cache\.(?:summary|history|sessions)|sessions\.(?:list|contextMedia|mediaImage))$/.test(path))) {
       const detail = result.bodyBase64 ? nativeParse(decodeBody(result.bodyBase64)) : null;
       if (detail?.error?.code === 'RATE_LIMIT') {
         await sleepWithSignal(1050, reqOptions?.signal);
         result = await send();
       }
     }
+    if (mediaRead && result?.status === 200 && result.bodyJSON !== undefined) return result.bodyJSON;
     const text = decodeBody(result?.bodyBase64);
     const parsed = text ? nativeParse(text) : null;
     if (result?.status >= 400) {

@@ -759,12 +759,12 @@ function makeCore(state) {
   });
 }
 
-async function bridgeCall(state, contents) {
+async function bridgeCall(state, contents, payload = { path: '/enhance/v1/health', method: 'GET' }) {
   const ch = state.channels.get(contents.id);
   const response = await fetch(state.endpoint + '/ekd/native/v1', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Origin: ch.expectedOrigin, 'x-ekd-bridge': ch.key },
-    body: JSON.stringify({ protocol: 1, id: 'call-1', action: 'core.fetch', payload: { path: '/enhance/v1/health', method: 'GET' } }),
+    body: JSON.stringify({ protocol: 1, id: 'call-1', action: 'core.fetch', payload }),
   });
   return response.json();
 }
@@ -802,6 +802,10 @@ function bootOptions(coreURL, pairingToken, coreVersion, upgradeRebindDelayMs) {
 
     fs.writeFileSync(runtimePath, JSON.stringify({ url: coreURL, pairingToken: PAIRING_TWO, version: '0.2.7' }), 'utf8');
     const renewed = await bridgeCall(oldState, host);
+    const requestMedia = { path: '/enhance/v1/plugin-runtime/sessions.mediaImage', method: 'POST' };
+    const legacy = await bridgeCall(oldState, host, requestMedia);
+    const media = await bridgeCall(oldState, host, { ...requestMedia, acceptMediaJSON: true });
+    if (!legacy.result.bodyBase64 || !media.result.bodyJSON?.value.ok || media.result.bodyBase64) throw new Error('invalid media transport negotiation');
     await new Promise(resolve => setTimeout(resolve, 60));
     const bindingsBeforeTakeover = host.renderers.length;
 

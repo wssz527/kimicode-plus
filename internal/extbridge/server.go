@@ -352,7 +352,7 @@ func (m *Manager) Configure(cfg Config) error {
 
 // Close shuts down the listener and any active hijacked tunnels. On platforms
 // that support silent per-user PAC cleanup (Windows HKCU), it also restores
-// AutoConfigURL when live OS PAC belongs to KimiCode+ (never touching a sibling).
+// AutoConfigURL only for this instance's automatic or manually applied PAC.
 func (m *Manager) Close() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -370,10 +370,12 @@ func (m *Manager) StopAndRestoreIfSelf(ctx context.Context, silentOnly bool) err
 		ctx = context.Background()
 	}
 	var err error
-	if !silentOnly || m.isSilentSysProxy() {
-		_, err = m.RestoreSystemProxy(ctx)
-	}
 	cfg := m.currentConfig()
+	if !silentOnly {
+		_, err = m.RestoreSystemProxy(ctx)
+	} else if m.isSilentSysProxy() && ((cfg.Enabled && cfg.AutoSystemProxy) || m.holdsProxyLease(cfg.Port)) {
+		_, err = m.restoreSystemProxy(ctx, cfg.Port)
+	}
 	cfg.Enabled = false
 	return errors.Join(err, m.Configure(cfg))
 }
@@ -643,6 +645,10 @@ func (m *Manager) ApplySystemProxy(ctx context.Context) (SystemProxyStatus, erro
 // RestoreSystemProxy removes KimiCode+'s OS automatic proxy (PAC) entry if
 // currently active (never touching a sibling), restoring any backed-up user setting.
 func (m *Manager) RestoreSystemProxy(ctx context.Context) (SystemProxyStatus, error) {
+	return m.restoreSystemProxy(ctx, 0)
+}
+
+func (m *Manager) restoreSystemProxy(ctx context.Context, requiredPort int) (SystemProxyStatus, error) {
 	unlock, lockErr := m.lockPAC()
 	if lockErr != nil {
 		return SystemProxyStatus{}, lockErr
@@ -656,7 +662,7 @@ func (m *Manager) RestoreSystemProxy(ctx context.Context) (SystemProxyStatus, er
 	if curSys.CheckError != "" {
 		return curSys, errors.New(curSys.CheckError)
 	}
-	if !m.ownsProxy(curSys) {
+	if !m.ownsProxy(curSys) || (requiredPort != 0 && !m.profile.IsOurPACURL(curSys.ConfiguredURL, requiredPort)) {
 		return curSys, nil
 	}
 	if err := m.runRestoreSysProxy(ctx, port); err != nil {

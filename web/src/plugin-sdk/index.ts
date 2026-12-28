@@ -63,6 +63,7 @@ export type PluginCapabilityName =
   | "sessions:approve"
   | "sessions:abort"
   | "sessions:history"
+  | "sessions:media"
   | "attachments"
   | "browser:view"
   | "planner:run"

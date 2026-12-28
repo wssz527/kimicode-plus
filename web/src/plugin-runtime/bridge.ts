@@ -75,6 +75,8 @@ const ACTION_CAPABILITY: Record<string, string> = {
   "sessions.list": "sessions:read",
   "sessions.view": "sessions:read",
   "sessions.diff": "sessions:read",
+  "sessions.contextMedia": "sessions:media",
+  "sessions.mediaImage": "sessions:media",
   "sessions.open": "sessions:read",
   "sessions.watch": "sessions:read",
   "sessions.unwatch": "sessions:read",

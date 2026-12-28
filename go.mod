@@ -5,7 +5,8 @@ go 1.26.0
 require (
 	github.com/coder/websocket v1.8.14
 	github.com/gofrs/flock v0.13.2
-	golang.org/x/sys v0.49.0
+	golang.org/x/image v0.49.0
+	golang.org/x/sys v0.51.0
 	modernc.org/sqlite v1.62.0
 )
 

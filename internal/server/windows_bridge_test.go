@@ -352,6 +352,58 @@ func TestWindowsBridgeRenewedTokenStillAuthorizesCoreCalls(t *testing.T) {
 	}
 }
 
+func TestWindowsBridgeMediaJSON(t *testing.T) {
+	guard := security.New("127.0.0.1:18444")
+	app := &App{winBridge: newWindowsBridge()}
+	key, _ := app.winBridge.issue(guard)
+	const body = `{"value":"截图"}`
+	for _, tc := range []struct {
+		action string
+		accept bool
+		status int
+		direct bool
+	}{
+		{"sessions.contextMedia", true, 200, true},
+		{"sessions.mediaImage", true, 200, true},
+		{"sessions.mediaImage", false, 200, false},
+		{"sessions.mediaImage", true, 429, false},
+		{"sessions.history", true, 200, false},
+	} {
+		handler := app.wrapWindowsBridge(guard, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(tc.status)
+			_, _ = w.Write([]byte(body))
+		}))
+		payload := map[string]any{"path": "/enhance/v1/plugin-runtime/" + tc.action, "method": "POST", "acceptMediaJSON": tc.accept}
+		data, err := json.Marshal(map[string]any{"protocol": 1, "id": "test", "action": "core.fetch", "payload": payload})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "http://"+guard.Host()+"/ekd/native/v1", bytes.NewReader(data))
+		req.Header.Set("Origin", "app://renderer")
+		req.Header.Set("X-EKD-Bridge", key)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		var reply struct {
+			Result struct {
+				Status     int
+				BodyJSON   json.RawMessage
+				BodyBase64 string
+			}
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &reply); err != nil || reply.Result.Status != tc.status {
+			t.Fatalf("%+v: %v %s", tc, err, rec.Body.String())
+		}
+		result := reply.Result
+		if tc.direct {
+			if string(result.BodyJSON) != body || result.BodyBase64 != "" {
+				t.Errorf("%+v: expected direct JSON, got %s", tc, rec.Body.String())
+			}
+		} else if result.BodyJSON != nil || result.BodyBase64 != base64.StdEncoding.EncodeToString([]byte(body)) {
+			t.Errorf("%+v: expected base64, got %s", tc, rec.Body.String())
+		}
+	}
+}
+
 func TestWindowsBridgeRateLimitAndAllowlist(t *testing.T) {
 	guard := security.New("127.0.0.1:18444")
 	bridge := newWindowsBridge()

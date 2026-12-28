@@ -25,6 +25,7 @@ export const plugins = {
   "agent-config": { outputs: [renderer] },
   "browser-ext": { outputs: [renderer] },
   "cache-guard": { outputs: [renderer] },
+  "context-images": { outputs: [renderer] },
   cockpit: { outputs: [renderer] },
   diagnostics: {
     outputs: [frame("diagnostics")],

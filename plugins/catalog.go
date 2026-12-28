@@ -39,7 +39,7 @@ type OfficialCatalogEntry struct {
 //
 //go:embed accounts/plugin.json browser-ext/plugin.json cache-guard/plugin.json cockpit/plugin.json
 //go:embed diagnostics/plugin.json guard/plugin.json ledger/plugin.json notifier/plugin.json
-//go:embed pass/plugin.json pet/plugin.json planner/plugin.json profiles/plugin.json
+//go:embed context-images/plugin.json pass/plugin.json pet/plugin.json planner/plugin.json profiles/plugin.json
 //go:embed relay/plugin.json scheduler/plugin.json snippets/plugin.json tweaks/plugin.json
 //go:embed worktree/plugin.json
 var catalogFS embed.FS
@@ -81,6 +81,7 @@ var officialCatalog = []OfficialCatalogEntry{
 	catalogEntry("pass", "workflow", "输入框工具栏「免确认」", false),
 	catalogEntry("profiles", "core", "右侧面板「项目配置方案」", false),
 	catalogEntry("tweaks", "appearance", "右侧面板「外观与皮肤」 / 扩展设置", false),
+	catalogEntry("context-images", "appearance", "工具行或折叠组右侧缩略图", false),
 	catalogEntry("worktree", "diagnostics", "右侧面板「分支冲突」", false),
 	catalogEntry("snippets", "workflow", "输入框工具栏「提示词」", true),
 	catalogEntry("browser-ext", "workflow", "设置 → 通用 / 扩展插件", false),
@@ -326,27 +327,28 @@ var historicalDigests = map[string][]struct{ version, digest string }{
 
 // CurrentOfficialDigests holds the canonical content digest of each official plugin.
 var CurrentOfficialDigests = map[string]string{
-	"kimicode-plus.accounts":     "76551714ed238e843d09301d84ab30cb598cbe5fc198a6cfe07186bffa978313",
-	"kimicode-plus.agent-config": "0b9ac0eefd5afee53465f4eed937d2b290072a7f7957c9d22d224d0ecdb50d58",
-	"kimicode-plus.browser-ext":  "04b146a1259c6155ec6dddd09168835a1a2a317a37e76b0543ace189a7bdc9dd",
-	"kimicode-plus.cache-guard":  "e04e4a317e2fa5ded5c11fa732e61ee90e1107e7c06bba2a7f1bf7af48d26af3",
-	"kimicode-plus.cockpit":      "43c86ecf330bcb7adf5a1c69d425db8470d5fb6baba6f268a244c98e81b316ce",
-	"kimicode-plus.diagnostics":  "8ab38443885bf0a0895914a7dddc6040c13ea7fc1d2f5ba80fab26736d31a5cb",
-	"kimicode-plus.guard":        "28bad8f91a7e1c13da46aa38af8724d60b9404db5caf6f4662c8ac5355899e4f",
-	"kimicode-plus.kct":          "9e1a586fa6945d8257157b4ce033d8d149487008328f0d4c43378b1fcca18d6b",
-	"kimicode-plus.ledger":       "e4fee8513881173c30cb443e8c807ef2ee120414bbf31aae29963d1dee682ec0",
-	"kimicode-plus.model-config": "e404a872d6a43070d11b003768e3e4c169b78f2a850b8f63b29c149dcefe4615",
-	"kimicode-plus.monitor":      "a020e7bb732303dfb2ab97910dfa3c8fe1992440fe86d7e1f5d63517038b07af",
-	"kimicode-plus.notifier":     "0226da9aa74804757715077e63e384ac2aedde949e5d35c24b915833a42dfb5a",
-	"kimicode-plus.pass":         "89b228b434a5feb8663bd256983697903d2a82f6a0478fb717efa621e801167d",
-	"kimicode-plus.pet":          "b68f2acd8b22d097ba4ca8c043993740ba043b1785d76f5669413fe677b49e49",
-	"kimicode-plus.planner":      "bbd5612e83f42679cbe3e4d39080f30e67fc86e1a6a683cdcca4cbd63061ff10",
-	"kimicode-plus.profiles":     "ad9a574f14ac4c86aa4e6f931a279a76988001aa0bd861b141e235cbbd608e3f",
-	"kimicode-plus.relay":        "dbe201b42582a1161c5060aa9cbb7bf5ed3ca7c9b6b13d7347951c38c9600d05",
-	"kimicode-plus.scheduler":    "589eec84ad609a5d91c767d3e75b5096dfacbaade617c1ee29e389f9b0bcf9ca",
-	"kimicode-plus.snippets":     "2354567e442bd51acdc664ab535ed9600a28257092293c1ebffa7bb986c10024",
-	"kimicode-plus.tweaks":       "01b6bef35e5560c1de1b9eb73ca39ad49855f011cc3a372cc7f7f79b5e870d28",
-	"kimicode-plus.worktree":     "dcbc5280b118f0b0668e6a9334c72d6e6a8548f9ad8981878a1aa2b5a7efa88e",
+	"kimicode-plus.accounts":       "76551714ed238e843d09301d84ab30cb598cbe5fc198a6cfe07186bffa978313",
+	"kimicode-plus.agent-config":   "0b9ac0eefd5afee53465f4eed937d2b290072a7f7957c9d22d224d0ecdb50d58",
+	"kimicode-plus.browser-ext":    "04b146a1259c6155ec6dddd09168835a1a2a317a37e76b0543ace189a7bdc9dd",
+	"kimicode-plus.cache-guard":    "e04e4a317e2fa5ded5c11fa732e61ee90e1107e7c06bba2a7f1bf7af48d26af3",
+	"kimicode-plus.context-images": "cfe8abfef37a730196e1e20a1f868346fa7e05795d98132504ce88c3adabe1f7",
+	"kimicode-plus.cockpit":        "43c86ecf330bcb7adf5a1c69d425db8470d5fb6baba6f268a244c98e81b316ce",
+	"kimicode-plus.diagnostics":    "8ab38443885bf0a0895914a7dddc6040c13ea7fc1d2f5ba80fab26736d31a5cb",
+	"kimicode-plus.guard":          "28bad8f91a7e1c13da46aa38af8724d60b9404db5caf6f4662c8ac5355899e4f",
+	"kimicode-plus.kct":            "9e1a586fa6945d8257157b4ce033d8d149487008328f0d4c43378b1fcca18d6b",
+	"kimicode-plus.ledger":         "e4fee8513881173c30cb443e8c807ef2ee120414bbf31aae29963d1dee682ec0",
+	"kimicode-plus.model-config":   "e404a872d6a43070d11b003768e3e4c169b78f2a850b8f63b29c149dcefe4615",
+	"kimicode-plus.monitor":        "a020e7bb732303dfb2ab97910dfa3c8fe1992440fe86d7e1f5d63517038b07af",
+	"kimicode-plus.notifier":       "0226da9aa74804757715077e63e384ac2aedde949e5d35c24b915833a42dfb5a",
+	"kimicode-plus.pass":           "89b228b434a5feb8663bd256983697903d2a82f6a0478fb717efa621e801167d",
+	"kimicode-plus.pet":            "b68f2acd8b22d097ba4ca8c043993740ba043b1785d76f5669413fe677b49e49",
+	"kimicode-plus.planner":        "bbd5612e83f42679cbe3e4d39080f30e67fc86e1a6a683cdcca4cbd63061ff10",
+	"kimicode-plus.profiles":       "ad9a574f14ac4c86aa4e6f931a279a76988001aa0bd861b141e235cbbd608e3f",
+	"kimicode-plus.relay":          "dbe201b42582a1161c5060aa9cbb7bf5ed3ca7c9b6b13d7347951c38c9600d05",
+	"kimicode-plus.scheduler":      "589eec84ad609a5d91c767d3e75b5096dfacbaade617c1ee29e389f9b0bcf9ca",
+	"kimicode-plus.snippets":       "2354567e442bd51acdc664ab535ed9600a28257092293c1ebffa7bb986c10024",
+	"kimicode-plus.tweaks":         "01b6bef35e5560c1de1b9eb73ca39ad49855f011cc3a372cc7f7f79b5e870d28",
+	"kimicode-plus.worktree":       "dcbc5280b118f0b0668e6a9334c72d6e6a8548f9ad8981878a1aa2b5a7efa88e",
 }
 
 // OfficialDigestSets returns the build-time allowlist of official plugin

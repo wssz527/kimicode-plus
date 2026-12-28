@@ -35,6 +35,7 @@ const (
 var (
 	viewIDExpr      = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 	commandNameExpr = regexp.MustCompile(commandPattern)
+	mediaFileIDExpr = regexp.MustCompile(`^[A-Za-z0-9_-]{3,160}$`)
 )
 
 // browserView is one web view owned by one plugin. The core owns the record and
@@ -1661,6 +1662,18 @@ func forwardParams(action string, payload map[string]any) map[string]any {
 			out["agentId"] = aid
 		}
 		return out
+	case "sessions.contextMedia", "sessions.mediaImage":
+		keys := []string{"size", "before"}
+		if action == "sessions.mediaImage" {
+			keys = []string{"fileId", "thumb"}
+		}
+		out := map[string]any{"id": payload["id"]}
+		for _, key := range keys {
+			if value, ok := payload[key]; ok {
+				out[key] = value
+			}
+		}
+		return out
 	case "sessions.history":
 		return map[string]any{
 			"id":      payload["id"],
@@ -1876,6 +1889,26 @@ func validateSessionAction(action string, payload map[string]any) error {
 			if _, _, valid := parsePluginStringField(payload[key]); !valid {
 				return apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", key+" 必须是字符串")
 			}
+		}
+	case "sessions.contextMedia", "sessions.mediaImage":
+		if _, err := validateOpenSessionID(payload["id"]); err != nil {
+			return err
+		}
+		if action == "sessions.mediaImage" {
+			fileID, _ := payload["fileId"].(string)
+			if !mediaFileIDExpr.MatchString(fileID) {
+				return apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "图片标识无效")
+			}
+			if _, _, valid := parsePluginBoolField(payload["thumb"]); !valid {
+				return apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "thumb 必须是布尔值")
+			}
+			return nil
+		}
+		if n, present, valid := parsePluginIntField(payload["size"]); present && (!valid || n < 1 || n > 100) {
+			return apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "size 必须是 1–100 的整数")
+		}
+		if n, present, valid := parsePluginIntField(payload["before"]); present && (!valid || n < 0 || n > 1<<53-1) {
+			return apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "before 必须是非负安全整数")
 		}
 	case "sessions.history":
 		if size, ok := payload["pageSize"].(float64); ok && (size < 1 || size > 100 || size != math.Trunc(size)) {
@@ -2585,7 +2618,7 @@ var mcpTestPublicFields = map[string]bool{
 	"latencyms": true, "durationms": true, "tools": true, "toolcount": true,
 	"transport": true, "type": true, "enabled": true, "errorcode": true,
 	"statuscode": true,
-	"code": true, "message": true, "error": true, "command": true,
+	"code":       true, "message": true, "error": true, "command": true,
 }
 
 // mcpConfigPublicFields is the closed field set a server's config sub-object

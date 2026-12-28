@@ -40,7 +40,7 @@ const FEATURE_ENTRIES: ReadonlyArray<{
   note: string;
   focusPluginId?: string;
 }> = [
-  { label: "增强插件", where: "插件 → KimiCode+", tab: "plugins-ekd", note: "按需安装与管理全部 21 项官方扩展、会话并排与本地插件。" },
+  { label: "增强插件", where: "插件 → KimiCode+", tab: "plugins-ekd", note: "按需安装与管理全部 22 项官方扩展、会话并排与本地插件。" },
   {
     label: "浏览器扩展桥接",
     where: "插件 → KimiCode+",

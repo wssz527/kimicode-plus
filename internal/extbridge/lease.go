@@ -340,6 +340,13 @@ func saveOriginalProxy(path string, profile Profile, original SharedOriginalProx
 	return WriteSharedLease(path, lease)
 }
 
+func (m *Manager) holdsProxyLease(port int) bool {
+	lease, ok := ReadSharedLease(m.sharedLeasePath())
+	owner := lease.Owner
+	return ok && owner != nil && owner.AppID == m.profile.AppID && owner.PID == os.Getpid() &&
+		owner.Port == port && m.profile.IsOurPACURL(owner.PACURL, port)
+}
+
 func (m *Manager) enrichSystemProxyWithLease(ctx context.Context, st SystemProxyStatus, port int) SystemProxyStatus {
 	// Native multi-service inspection is richer than one configured URL.
 	if st.OwnService || st.SiblingOwner != nil || st.ConflictPAC || st.CheckError != "" {
