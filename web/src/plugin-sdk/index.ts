@@ -485,6 +485,14 @@ export interface BrowserView {
   close(): Promise<void>;
 }
 
+export interface PlannerOptions {
+  context?: boolean;
+  skills?: boolean;
+  tools?: boolean;
+  readOnly?: boolean;
+  effort?: string;
+}
+
 export interface PlannerThread {
   id: string;
   title: string;
@@ -492,7 +500,7 @@ export interface PlannerThread {
   status: string;
   revision: number;
   messages: Array<{ id: string; role: string; text: string; at?: string; reasoning?: string; truncated?: boolean; failed?: boolean }>;
-  options?: Record<string, boolean>;
+  options?: PlannerOptions;
   preset?: string;
   workspace?: string;
   approval?: { id: string; title: string; detail?: string };
@@ -510,6 +518,7 @@ export interface HandoffPreview {
   cwd?: string;
   /** Present for a new session only: the model its first turn would run on. */
   model?: string;
+  thinking?: string;
   /** Present for a new session only. */
   title?: string;
 }
@@ -520,6 +529,7 @@ export interface HandoffInput {
   mode?: string;
   cwd?: string;
   model?: string;
+  thinking?: string;
   title?: string;
 }
 
@@ -814,12 +824,12 @@ export interface PluginContext {
   };
   planner?: {
     threads(): Promise<PlannerThread[]>;
-    models(): Promise<Array<{ id: string; name: string; providerId?: string }>>;
-    create(input: { title?: string; model: string; preset?: string; sourceSessionId?: string; options?: Record<string, boolean> }): Promise<PlannerThread>;
+    models(): Promise<Array<{ id: string; name: string; providerId?: string; support_efforts?: string[] }>>;
+    create(input: { title?: string; model: string; preset?: string; sourceSessionId?: string; options?: PlannerOptions }): Promise<PlannerThread>;
     get(id: string): Promise<PlannerThread>;
-    configure(id: string, input: { model: string; preset?: string; options?: Record<string, boolean> }): Promise<PlannerThread>;
+    configure(id: string, input: { model: string; preset?: string; options?: PlannerOptions }): Promise<PlannerThread>;
     rename(id: string, title: string): Promise<PlannerThread>;
-    send(id: string, text: string, sourceSessionId?: string): Promise<PlannerThread>;
+    send(id: string, text: string, sourceSessionId?: string, revision?: number): Promise<PlannerThread>;
     retry(id: string, revision: number): Promise<PlannerThread>;
     stop(id: string): Promise<PlannerThread>;
     approve(id: string, approvalId: string, allow: boolean): Promise<PlannerThread>;
@@ -827,9 +837,8 @@ export interface PluginContext {
   };
   handoff?: {
     /**
-     * `cwd`, `model` and `title` choose the new session's directory, model and
-     * title. They apply only when no `targetId` is given; an existing session
-     * keeps its own and the core ignores them.
+     * `cwd`, `model`, `thinking` and `title` apply only to a new session.
+     * Explicit `thinking` must appear in the chosen model's `support_efforts`.
      */
     preview(input: HandoffInput): Promise<HandoffPreview>;
     commit(input: HandoffInput): Promise<HandoffResult>;

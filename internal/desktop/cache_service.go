@@ -158,6 +158,7 @@ func (s *NativeService) cacheReceipts(ctx context.Context, limit int) ([]automat
 		}
 		parsed, _ := parseAutomationIntentReceipt(rawResult)
 		item.Note = parsed.Note
+		item.ForkProbe = parsed.ForkProbe || parsed.ProbeSessionID != ""
 		item.TurnID = parsed.TurnID
 		item.LeaseID = parsed.LeaseID
 		item.Origin = parsed.Origin
@@ -181,6 +182,7 @@ type automationReceipt struct {
 	LeaseID      string `json:"leaseId,omitempty"`
 	Origin       string `json:"origin,omitempty"`
 	Anomaly      bool   `json:"anomaly,omitempty"`
+	ForkProbe    bool   `json:"forkProbe,omitempty"`
 }
 
 func (s *NativeService) cachedTitle(sessionID string) string {

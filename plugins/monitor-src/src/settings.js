@@ -1,6 +1,7 @@
 import { CONFIG_KEY, MINI_KEY, STORAGE_EVENT, hydrateSettings, mergeConfigChanges, notifyStorage, updateStorage } from "./state/widget-config.js";
 
 const RANGE_LABEL = { day: "24 小时", week: "7 天", month: "30 天" };
+const DURATION_LABEL = { ttft: "TTFT", total: "上轮总耗时" };
 
 function node(tag, className, text) {
   const element = document.createElement(tag);
@@ -28,6 +29,7 @@ export function renderSettings(ctx, element) {
   let saving = Promise.resolve();
   const synchronized = new Set();
   const ranges = new Map();
+  const durations = new Map();
 
   function report(text, tone) {
     if (disposed) return;
@@ -101,14 +103,30 @@ export function renderSettings(ctx, element) {
       report(`保存失败，仍在使用上次保存的设置：${error?.message || error}`, "error");
     }
   });
+  const duration = node("div", "ekdp-mon-seg");
+  duration.setAttribute("role", "group");
+  duration.setAttribute("aria-label", "耗时口径");
+  for (const [value, label] of Object.entries(DURATION_LABEL)) {
+    const button = node("button", "", label);
+    button.type = "button";
+    button.addEventListener("click", () => enqueue(() => saveConfig((next) => {
+      next.modules.speed.durationFormat = value;
+      next.modules.duration.durationFormat = value;
+    })));
+    durations.set(value, button);
+    duration.append(button);
+  }
   group.append(
     row("消耗图默认窗口", "打开面板时图表显示的区间。", range),
     row("迷你模式", "保留宠物与额度条，点击面板可展开完整区。", mini),
-    row("侧栏整理", "隐藏官方侧栏顶部的品牌标志，对齐新建对话行与折叠按钮。", tidy)
+    row("侧栏整理", "隐藏官方侧栏顶部的品牌标志，对齐新建对话行与折叠按钮。", tidy),
+    row("耗时口径", "速度右上角与耗时模块默认显示首 Token 延迟（TTFT）或上轮总耗时。", duration)
   );
 
   function syncControls() {
     for (const [value, button] of ranges) button.setAttribute("aria-pressed", String(config?.modules.usageChart.chartRange === value));
+    const currentDuration = config?.modules.speed?.durationFormat === "total" ? "total" : "ttft";
+    for (const [value, button] of durations) button.setAttribute("aria-pressed", String(currentDuration === value));
     for (const [button, checked] of [[mini, miniEnabled === "1"], [tidy, config?.modules.pet.sidebarTidy === true]]) {
       button.setAttribute("aria-pressed", String(checked));
       button.setAttribute("aria-checked", String(checked));

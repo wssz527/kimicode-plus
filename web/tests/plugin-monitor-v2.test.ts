@@ -575,6 +575,16 @@ test("P1-2: focusing a session with a completed background turn stays idle past 
     assert.equal(f.find("#ksb-pet-status-text")?.textContent, "思考中");
     assert.equal(f.find("#ksb-pet-status")?.dataset.status, "thinking");
 
+    f.fire("ekd:active-session", focused = "sA");
+    activity({ type: "turn.started", session_id: "sA" });
+    await tick();
+    f.fire("ekd:active-session", focused = "sB");
+    activity({ type: "turn.ended", session_id: "sA" });
+    f.fire("ekd:active-session", focused = "sA");
+    await tick();
+    assert.equal(f.find("#ksb-pet-status")?.dataset.status, "idle", "cached active turn finished while another session was focused");
+    f.fire("ekd:active-session", focused = "sB");
+
     // Layer-1 regression: rapid live turn.started -> turn.ended within the 1500ms idle window
     // must clear pendingStatusTimer in setAgentStatus instead of flipping to thinking later
     f.fire("ekd:active-session", focused = "sA");
@@ -598,12 +608,12 @@ test("P1-3 & P2-2: bundled renderer CSS removes outer overview strip, keeps exha
   assert.match(bundleText, /\.ksb-pet-status\[data-status="unknown"\]/);
 });
 
-test("P1-4: authoritative empty quota.balances and removed cache.summary windows clear 5h and week bars", async () => {
+test("P1-4: authoritative empty quota.balances and removed cache.summary windows clear 5h and month bars", async () => {
   const f = fixture();
   const futureReset = new Date(Date.now() + 3_600_000).toISOString();
   let phase: "balance-ok" | "balance-err" | "balance-empty" | "summary-both" | "summary-5h-only" = "balance-ok";
   f.store.set(layoutKey, {
-    version: 3,
+    version: 6,
     modules: { header: { show: "full" } },
     orderFull: ["header", "external", "output", "cache", "input", "speed"],
     orderHidden: ["duration", "agents", "usageChart"]
@@ -621,7 +631,7 @@ test("P1-4: authoritative empty quota.balances and removed cache.summary windows
                 quota: {
                   usages: {
                     limit_5h: { usedRatio: 0.6, resetAt: futureReset },
-                    limit_7d: { usedRatio: 0.3, resetAt: futureReset }
+                    limit_month_total: { usedRatio: 0.3, resetAt: futureReset }
                   }
                 }
               }
@@ -658,7 +668,7 @@ test("P1-4: authoritative empty quota.balances and removed cache.summary windows
           observedAt,
           windows: [
             { key: "limit_5h", usedRatio: 0.72, resetAt: futureReset },
-            { key: "limit_7d", usedRatio: 0.45, resetAt: futureReset }
+            { key: "limit_month_total", usedRatio: 0.45, resetAt: futureReset }
           ],
           wallet: { balanceCents: 1500 }
         }
@@ -671,38 +681,38 @@ test("P1-4: authoritative empty quota.balances and removed cache.summary windows
     const clickRefresh = () => f.find(".ksb-title").dispatchClick();
     assert.equal(f.find("#ksb-5h-pct")?.textContent, "72%");
     assert.equal(f.find("#ksb-5h-fill")?.style.width, "72%");
-    assert.equal(f.find("#ksb-week-pct")?.textContent, "45%");
-    assert.equal(f.find("#ksb-week-fill")?.style.width, "45%");
+    assert.equal(f.find("#ksb-month-pct")?.textContent, "45%");
+    assert.equal(f.find("#ksb-month-fill")?.style.width, "45%");
 
-    // Failed refresh must keep the previous 5h/week bars intact
+    // Failed refresh must keep the previous 5h/month bars intact
     phase = "balance-err";
     clickRefresh();
     await tick();
     assert.equal(f.find("#ksb-5h-pct")?.textContent, "72%");
-    assert.equal(f.find("#ksb-week-pct")?.textContent, "45%");
+    assert.equal(f.find("#ksb-month-pct")?.textContent, "45%");
 
-    // Authoritative not_configured / empty windows must clear 5h and week bars
+    // Authoritative not_configured / empty windows must clear 5h and month bars
     phase = "balance-empty";
     clickRefresh();
     await tick();
     assert.equal(f.find("#ksb-5h-pct")?.textContent, "--");
     assert.equal(f.find("#ksb-5h-fill")?.style.width, "0%");
-    assert.equal(f.find("#ksb-week-pct")?.textContent, "--");
-    assert.equal(f.find("#ksb-week-fill")?.style.width, "0%");
+    assert.equal(f.find("#ksb-month-pct")?.textContent, "--");
+    assert.equal(f.find("#ksb-month-fill")?.style.width, "0%");
 
-    // Authoritative cache.summary populates both windows, then drops limit_7d
+    // Authoritative cache.summary populates both windows, then drops limit_month_total
     phase = "summary-both";
     clickRefresh();
     await tick();
     assert.equal(f.find("#ksb-5h-pct")?.textContent, "60%");
-    assert.equal(f.find("#ksb-week-pct")?.textContent, "30%");
+    assert.equal(f.find("#ksb-month-pct")?.textContent, "30%");
 
     phase = "summary-5h-only";
     clickRefresh();
     await tick();
     assert.equal(f.find("#ksb-5h-pct")?.textContent, "25%");
-    assert.equal(f.find("#ksb-week-pct")?.textContent, "--");
-    assert.equal(f.find("#ksb-week-fill")?.style.width, "0%");
+    assert.equal(f.find("#ksb-month-pct")?.textContent, "--");
+    assert.equal(f.find("#ksb-month-fill")?.style.width, "0%");
   } finally {
     f.close();
   }
@@ -744,6 +754,21 @@ test("P2-1: sidebar tidy delegates to the host shared bus and releases on toggle
   }
   // 停用插件：宿主侧不得残留 monitor 的整理声明
   assert.equal(releases.length, 2, "dispose releases the final claim");
+});
+
+test("desktop defaults never enable sidebar tidy during the initial mount", async () => {
+  const f = fixture();
+  const warnings: string[] = [];
+  const ctx = { ...monitorPluginCtx(runtime, f.store, f.dispose), log: (level: string, message: string) => {
+    if (level === "warn" && /侧栏整理/.test(message)) warnings.push(message);
+  } };
+  try {
+    await (await import(`${renderer}#default-tidy`)).activate(ctx);
+    await tick();
+    assert.deepEqual(warnings, []);
+  } finally {
+    f.close();
+  }
 });
 
 test("P2-1: sidebar tidy warns once when the host bus is missing", async () => {
@@ -1081,4 +1106,232 @@ test("an unmarked legacy UTC hour and the corresponding desktop local hour agree
   const local = bucketsFromHistory({ unit: "hour", timeBasis: "local", points: points("2026-12-09T00:00") });
   assert.deepEqual(legacy, local);
   assert.equal(local.daily["2026-12-09"].input, 12);
+});
+
+test("v4.0.2: cache.turns projects firstTokenMs/decodeMs to single-step TPS and TTFT and syncs durationFormat with settings", async () => {
+  const f = fixture();
+  const settingsHost = makeMiniNode();
+  const ctx = monitorPluginCtx(runtime, f.store, f.dispose, {
+    activeSessionId: () => "sess-ttft",
+    coreRequest: async (action) => {
+      if (action === "cache.summary") return { generatedAt: observedAt, quota: { state: "AVAILABLE" } };
+      if (action === "cache.history") return { points: [] };
+      if (action === "cache.turns") {
+        return [
+          { stepId: "m-1", turnId: "t1", agent: "main", model: "k2", inputOther: 100, output: 120, firstTokenMs: 1400, decodeMs: 600 },
+          { stepId: "sub-1", turnId: "t1", agent: "sub-a", model: "k2", inputOther: 20, output: 500, firstTokenMs: 200, decodeMs: 500 },
+        ];
+      }
+      return null;
+    }
+  });
+  const settingsCtx = {
+    storage: {
+      get: (k: string) => ctx.storage.get(k),
+      set: (k: string, v: unknown) => ctx.storage.set(k, v),
+    }
+  };
+  try {
+    await (await import(`${renderer}#v402-ttft-settings`)).activate(ctx);
+    f.dispose.push((await import(settings)).renderSettings(settingsCtx, settingsHost));
+    await tick();
+
+    // 主代理单步速度（120 tokens / 0.6s = 200tok/s）不受子代理样本干扰；右上角默认显示 TTFT 1.4s
+    assert.equal(f.find("#ksb-speed-val")?.textContent, "200tok/s");
+    assert.equal(f.find("#ksb-duration-word")?.textContent, "TTFT");
+    assert.equal(f.find("#ksb-duration-val")?.textContent, "1.4s");
+    assert.equal(f.find("#ksb-duration-sub")?.hidden, false);
+
+    // 切到总耗时口径：推送一轮 turn.ended 后，设置页点「上轮总耗时」同步驱动侧栏切换
+    runtime.__kcm?.push({
+      v: 1,
+      type: "event",
+      sessionId: "sess-ttft",
+      event: { type: "turn.ended", session_id: "sess-ttft", agent_id: "main", seq: 99, payload: { turnId: "t1", durationMs: 8500 } },
+    });
+    await tick();
+    const groups = settingsHost.querySelectorAll(".ekdp-mon-seg");
+    const durationGroup = groups.find((g: any) => g.getAttribute("aria-label") === "耗时口径");
+    assert.ok(durationGroup, "settings renders durationFormat segmented control");
+    assert.equal(durationGroup.children[0].getAttribute("aria-pressed"), "true", "TTFT is active by default");
+
+    durationGroup.children[1].dispatchClick();
+    await tick();
+    assert.equal(durationGroup.children[1].getAttribute("aria-pressed"), "true");
+    assert.equal(f.find("#ksb-duration-word")?.textContent, "上轮");
+    assert.equal(f.find("#ksb-duration-val")?.textContent, "8.5s");
+  } finally {
+    f.close();
+  }
+});
+
+test("v4.0.2: legacy v3 layout with quotaWeek migrates once to v6 paired 5h+month without losing user flags", async () => {
+  const f = fixture();
+  f.store.set(layoutKey, {
+    version: 3,
+    modules: {
+      quota5h: { show: "mini", span: 2, pace: false, resetFormat: "absolute" },
+      quotaWeek: { show: "mini", span: 2, pace: false, resetFormat: "absolute" },
+      pet: { show: "mini", span: 2, sidebarTidy: true },
+      external: { show: "full", span: 2, hiddenAccounts: ["keep-hidden"] }
+    },
+    orderFull: ["external", "output", "cache", "input", "speed"],
+    orderMini: ["pet", "quota5h", "quotaWeek"],
+    orderHidden: ["header", "duration", "agents", "usageChart"]
+  });
+  const ctx = monitorPluginCtx(runtime, f.store, f.dispose);
+  try {
+    await (await import(`${renderer}#v402-v3-to-v6`)).activate(ctx);
+    await tick();
+    const stored = f.store.get(layoutKey) as any;
+    assert.equal(stored?.version, 6, "legacy v3 layout is persisted as version 6");
+    assert.deepEqual(stored?.orderMini, ["pet", "quota5h", "quotaMonth"]);
+    assert.equal(stored?.modules?.quota5h?.span, 1, "paired 5h migrates to half-width");
+    assert.equal(stored?.modules?.quotaMonth?.span, 1, "paired month migrates to half-width");
+    assert.equal(stored.modules.quotaMonth.pace, false);
+    assert.equal(stored.modules.quotaMonth.resetFormat, "absolute");
+    assert.equal(stored?.modules?.quota5h?.pace, false, "user pace setting survives migration");
+    assert.equal(stored?.modules?.quota5h?.resetFormat, "absolute", "user resetFormat survives migration");
+    assert.equal(stored?.modules?.pet?.sidebarTidy, true, "user sidebarTidy flag survives migration");
+    assert.deepEqual(stored?.modules?.external?.hiddenAccounts, ["keep-hidden"], "user hiddenAccounts survive migration");
+    assert.equal(f.find("#ksb-week-pct"), null, "quotaWeek placeholder is removed from DOM");
+    assert.ok(f.find("#ksb-month-pct"), "quotaMonth renders in DOM");
+  } finally {
+    f.close();
+  }
+});
+
+test("v4.0.2: sidebar edits migrate the latest v3 storage even when the startup write was lost", async () => {
+  const f = fixture();
+  const dom = withEnhancedDom(f);
+  const legacy = {
+    version: 3,
+    modules: {
+      quota5h: { show: "mini", span: 2, pace: false },
+      quotaWeek: { show: "mini", span: 2, resetFormat: "absolute" },
+      pet: { show: "mini", span: 2, sidebarTidy: true },
+    },
+    orderMini: ["pet", "quota5h", "quotaWeek"],
+  };
+  f.store.set(layoutKey, structuredClone(legacy));
+  try {
+    await (await import(`${renderer}#v402-late-upgrade`)).activate(monitorPluginCtx(runtime, f.store, f.dispose));
+    await tick();
+    f.store.set(layoutKey, legacy);
+    dom.dispatchKey(f.find("#ksb-widget"), "Enter", true);
+    f.find('.ksb-module[data-module="quota5h"] .ksb-module-badge').dispatchClick();
+    f.find('#ksb-edit-menu button.ksb-menu-opt[data-kind="pace"][data-value="true"]').dispatchClick();
+    await tick();
+    const result = f.store.get(layoutKey) as any;
+    assert.equal(result.version, 6);
+    assert.equal(result.modules.quota5h.pace, true);
+    assert.deepEqual(result.orderMini, ["pet", "quota5h", "quotaMonth"]);
+    assert.equal(result.modules.quotaWeek, undefined);
+    assert.equal(result.modules.quotaMonth.resetFormat, "absolute");
+    assert.equal(result.modules.quotaMonth.span, 1);
+    assert.equal(result.modules.quota5h.span, 1);
+  } finally { f.close(); }
+});
+
+test("v4.0.2: incremental usage scanner state and fallback work without polluting globalThis", async () => {
+  const f = fixture();
+  const todayKey = (() => {
+    const d = new Date();
+    const p = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  })();
+  const ctx = monitorPluginCtx(runtime, f.store, f.dispose);
+  try {
+    await (await import(`${renderer}#v402-incremental-scanner`)).activate(ctx);
+    await tick();
+    // 静态/权威底数先落位
+    runtime.__kcm?.push({
+      v: 1,
+      type: "usageDaily",
+      authoritative: true,
+      daily: { [todayKey]: { input: 100, output: 20, cacheRead: 0 } },
+      connected: true,
+    });
+    await tick();
+    assert.equal(f.find("#ksb-pet-total-text")?.textContent, "120");
+
+    // 增量扫描接管，且不污染 globalThis.__kcmUsageScannerActive
+    runtime.__kcm?.push({
+      v: 1,
+      type: "usageDaily",
+      source: "incremental",
+      daily: { [todayKey]: { input: 450, output: 50, cacheRead: 0 } },
+      connected: true,
+    });
+    await tick();
+    assert.equal(f.find("#ksb-pet-total-text")?.textContent, "500");
+    assert.equal((globalThis as any).__kcmUsageScannerActive, undefined, "must not leak __kcmUsageScannerActive onto globalThis");
+
+    // partial degraded 保持增量接管
+    runtime.__kcm?.push({ v: 1, type: "usageScannerState", status: "degraded", partial: true });
+    await tick();
+    assert.equal(f.find("#ksb-pet-total-text")?.textContent, "500");
+
+    // 全局 auth 错误立即回退到权威底数
+    runtime.__kcm?.push({ v: 1, type: "usageScannerState", status: "auth" });
+    await tick();
+    assert.equal(f.find("#ksb-pet-total-text")?.textContent, "120");
+  } finally {
+    f.close();
+  }
+});
+
+test("v4.0.2: turn ending while page is hidden still settles back to idle on resume", async () => {
+  const f = fixture();
+  const docListeners = new Map<string, Set<(event?: any) => void>>();
+  const origDocAdd = runtime.document.addEventListener.bind(runtime.document);
+  const origDocRemove = runtime.document.removeEventListener.bind(runtime.document);
+  runtime.document.addEventListener = (type: string, fn: (event?: any) => void) => {
+    origDocAdd(type, fn);
+    if (!docListeners.has(type)) docListeners.set(type, new Set());
+    docListeners.get(type)!.add(fn);
+  };
+  runtime.document.removeEventListener = (type: string, fn: (event?: any) => void) => {
+    origDocRemove(type, fn);
+    docListeners.get(type)?.delete(fn);
+  };
+  let activity = (_payload: any) => {};
+  const ctx = monitorPluginCtx(runtime, f.store, f.dispose, {
+    activeSessionId: () => "sess-hidden-end",
+    coreRequest: async (action) => {
+      if (action === "cache.summary") return { generatedAt: observedAt, quota: { state: "AVAILABLE" } };
+      if (action === "cache.history") return { points: [] };
+      return null;
+    }
+  });
+  const setHidden = (hidden: boolean) => {
+    runtime.document.hidden = hidden;
+    for (const fn of docListeners.get("visibilitychange") || []) fn();
+  };
+  try {
+    await (await import(`${renderer}#v402-hidden-turn-end`)).activate({
+      ...ctx,
+      events: {
+        on: (_scope: string, callback: typeof activity) => {
+          activity = callback;
+          return { dispose() {} };
+        }
+      }
+    });
+    await tick();
+    activity({ type: "turn.started", session_id: "sess-hidden-end" });
+    await tick();
+    assert.equal(f.find("#ksb-pet-status")?.dataset.status, "thinking");
+
+    setHidden(true);
+    activity({ type: "turn.ended", session_id: "sess-hidden-end" });
+    setHidden(false);
+    await new Promise((resolve) => setTimeout(resolve, 1650));
+    assert.equal(f.find("#ksb-pet-status")?.dataset.status, "idle", "turn that ended while hidden settles to idle on resume");
+  } finally {
+    runtime.document.hidden = false;
+    runtime.document.addEventListener = origDocAdd;
+    runtime.document.removeEventListener = origDocRemove;
+    f.close();
+  }
 });

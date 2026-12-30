@@ -24,7 +24,7 @@ const managedKimiCodeBaseURL = "https://api.kimi.com/coding/v1"
 // the duration of the outbound request and is wiped before returning.
 func (s *NativeService) StreamKAPModel(
 	ctx context.Context,
-	modelKey string,
+	modelKey, effort string,
 	messages []provider.Message,
 	tools []map[string]any,
 	emit func(provider.StreamEvent) error,
@@ -43,6 +43,11 @@ func (s *NativeService) StreamKAPModel(
 		return false, nil
 	}
 
+	if effort != "" {
+		if _, ok := snapshot.Models[modelKey]; !ok {
+			return true, errors.New("所选规划模型已不在模型目录中")
+		}
+	}
 	var providerID, upstreamModel string
 	var model modelConfig
 	if item, ok := snapshot.Models[modelKey]; ok {
@@ -70,7 +75,7 @@ func (s *NativeService) StreamKAPModel(
 		return true, fmt.Errorf("供应商 %s 不在官方配置里", providerID)
 	}
 
-	protocol, err := mapKAPProtocol(provCfg.Type)
+	protocol, err := plannerProtocol(model, provCfg.Type, effort)
 	if err != nil {
 		return true, err
 	}
@@ -105,7 +110,34 @@ func (s *NativeService) StreamKAPModel(
 		cfg = cfg.WithSecret(&ref)
 	}
 
+	options := plannerOptions(model, effort)
+	return true, provider.New(nil, mem).StreamPlanner(ctx, cfg, upstreamModel, options, messages, tools, emit)
+}
+
+func (s *NativeService) ValidatePlannerEffort(ctx context.Context, key, effort string) error {
+	snapshot, err := s.readConfig(ctx)
+	if err != nil {
+		return err
+	}
+	model, ok := snapshot.Models[key]
+	owner, target := resolveProviderAndModelID(key, model)
+	if !ok || owner == "" || target == "" {
+		return errors.New("无法确认所选规划模型")
+	}
+	cfg, ok := snapshot.Providers[owner]
+	if !ok && !isManagedProvider(owner) {
+		return errors.New("无法确认规划模型的供应商")
+	}
+	protocol, err := plannerProtocol(model, cfg.Type, effort)
+	if err != nil {
+		return err
+	}
+	return plannerOptions(model, effort).ValidateEffort(protocol, strings.TrimPrefix(target, owner+"/"))
+}
+
+func plannerOptions(model modelConfig, effort string) provider.PlannerModelOptions {
 	options := provider.PlannerModelOptions{
+		Effort:           effort,
 		AdaptiveThinking: model.AdaptiveThinking != nil && *model.AdaptiveThinking,
 		DefaultEffort:    model.DefaultEffort,
 		SupportEfforts:   model.SupportEfforts,
@@ -128,7 +160,14 @@ func (s *NativeService) StreamKAPModel(
 	if model.MaxOutputSize != nil {
 		options.MaxOutput = *model.MaxOutputSize
 	}
-	return true, provider.New(nil, mem).StreamPlanner(ctx, cfg, upstreamModel, options, messages, tools, emit)
+	return options
+}
+
+func plannerProtocol(model modelConfig, providerType, effort string) (string, error) {
+	if protocol := model.Protocol; effort != "" && protocol != "" {
+		return mapKAPProtocol(protocol)
+	}
+	return mapKAPProtocol(providerType)
 }
 
 func mapKAPProtocol(rawType string) (string, error) {
@@ -139,7 +178,7 @@ func mapKAPProtocol(rawType string) (string, error) {
 		return "responses", nil
 	case "anthropic":
 		return "anthropic", nil
-	case "gemini", "google_genai":
+	case "gemini", "google_genai", "google-genai":
 		return "gemini", nil
 	default:
 		return "", fmt.Errorf("暂不支持供应商类型 %s", rawType)

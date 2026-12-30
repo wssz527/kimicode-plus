@@ -369,6 +369,7 @@ type automationIntentGuard struct {
 	Principal        PrincipalBinding `json:"principal"`
 	LeaseID          string           `json:"leaseId,omitempty"`
 	ExpectedTurnID   string           `json:"expectedTurnId,omitempty"`
+	ForkAnchorTurnID string           `json:"forkAnchorTurnId,omitempty"`
 	ExpectedRevision string           `json:"expectedRevision,omitempty"`
 	ProviderID       string           `json:"providerId,omitempty"`
 	FailureClass     string           `json:"failureClass,omitempty"`
@@ -387,6 +388,8 @@ type automationIntentUsage struct {
 }
 
 type automationIntentReceipt struct {
+	ForkProbe            bool                   `json:"forkProbe,omitempty"`
+	ProbeSessionID       string                 `json:"probeSessionId,omitempty"`
 	LeaseID              string                 `json:"leaseId,omitempty"`
 	Origin               string                 `json:"origin,omitempty"`
 	UserMessageID        string                 `json:"userMessageId,omitempty"`
@@ -413,6 +416,10 @@ func parseAutomationIntentReceipt(raw string) (automationIntentReceipt, bool) {
 
 func mergeAutomationReceipt(existingRaw string, patch automationIntentReceipt) string {
 	merged, _ := parseAutomationIntentReceipt(existingRaw)
+	merged.ForkProbe = merged.ForkProbe || patch.ForkProbe
+	if patch.ProbeSessionID != "" {
+		merged.ProbeSessionID = patch.ProbeSessionID
+	}
 	if patch.LeaseID != "" {
 		merged.LeaseID = patch.LeaseID
 	}

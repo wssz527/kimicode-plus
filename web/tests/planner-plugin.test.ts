@@ -472,7 +472,7 @@ test("sites can be added and removed, and persist through normalization", () => 
 });
 
 test("handoff payloads never carry new-session fields to an existing session", () => {
-  const fresh = handoffInput({ text: "  内容  ", mode: "plan", cwd: "/tmp/x", model: "kimi-k2", title: "标题" });
+  const fresh = handoffInput({ text: "  内容  ", mode: "plan", cwd: "/tmp/x", model: "kimi-k2", title: "标题", effort: "deep", thinking: "deep" });
   assert.deepEqual(fresh, { text: "内容", mode: "plan", cwd: "/tmp/x", model: "kimi-k2", title: "标题" });
 
   const existing = handoffInput({ text: "内容", targetId: "s1", mode: "tower", cwd: "/tmp/x", model: "kimi-k2", title: "标题" });
@@ -1596,6 +1596,21 @@ test("a local turn uses create with the preset options and then send", async () 
   await sendPlanMessage(api, { preset: "full", model: "kimi-k2", text: "继续", thread: { id: "t9" } });
   assert.deepEqual(calls[0], { action: "configure", args: ["t9", { model: "kimi-k2", options: { context: true, skills: true, tools: true, readOnly: false } }] });
   assert.deepEqual(calls[1], { action: "send", args: ["t9", "继续"] });
+});
+
+test("local effort requires the original thread and a confirmed integer revision", async () => {
+  const { sendPlanMessage } = planner as unknown as { sendPlanMessage(api: unknown, input: unknown): Promise<unknown> };
+  const input = { preset: "review", model: "m", text: "draft", effort: "deep" };
+  const valid = { id: "t1", model: "m", options: { effort: "deep" }, revision: 2 };
+  const sent: unknown[][] = [];
+  const send = async (...args: unknown[]) => { sent.push(args); };
+  for (const result of [null, { ...valid, id: "" }, { ...valid, revision: 1.5 }, { ...valid, revision: "2" }]) {
+    await assert.rejects(sendPlanMessage({ create: async () => result, get: async () => result, send }, input), /未确认/);
+  }
+  await assert.rejects(sendPlanMessage({ configure: async () => valid, send }, { ...input, thread: { id: "t2" } }), /未确认/);
+  assert.deepEqual(sent, []);
+  await sendPlanMessage({ create: async () => ({ id: "t1" }), get: async () => valid, send }, input);
+  assert.deepEqual(sent, [["t1", "draft", undefined, 2]]);
 });
 
 test("approval and stop go to the core with the real thread and approval ids", async () => {

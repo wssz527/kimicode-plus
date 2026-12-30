@@ -11,7 +11,15 @@ function num(value) {
  *  只带计数与模型名：这一层是「用量事件」，不是会话正文。 */
 function stepEvent(step, sessionId, seq) {
   const output = num(step?.output) || 0;
-  const decodeMS = num(step?.decodeMs) || 0;
+  // 旧版 cache.turns 只提供 decodeMs，缺测时为 -1。
+  const streamMS = num(step?.streamMs) ?? num(step?.llmStreamDurationMs);
+  const decodeMS = num(step?.decodeMs);
+  const durationMS = streamMS != null && streamMS > 0 ? streamMS : (decodeMS != null && decodeMS > 0 ? decodeMS : null);
+  const firstTokenMS = num(step?.firstTokenMs) ?? num(step?.llmFirstTokenLatencyMs);
+  const llmTiming = {};
+  if (durationMS != null) llmTiming.llmStreamDurationMs = durationMS;
+  if (decodeMS != null && decodeMS > 0) llmTiming.llmServerDecodeMs = decodeMS;
+  if (firstTokenMS != null && firstTokenMS >= 0) llmTiming.llmFirstTokenLatencyMs = firstTokenMS;
   return {
     v: 1,
     type: "event",
@@ -27,6 +35,7 @@ function stepEvent(step, sessionId, seq) {
       kcmSkipDaily: true,
       payload: {
         stepId: step?.stepId || "",
+        turnId: step?.turnId || "",
         model: step?.model || "",
         usage: {
           inputOther: num(step?.inputOther) || 0,
@@ -34,7 +43,7 @@ function stepEvent(step, sessionId, seq) {
           inputCacheCreation: num(step?.inputCacheCreation) || 0,
           output
         },
-        llmTiming: decodeMS > 0 ? { llmServerDecodeMs: decodeMS } : undefined
+        llmTiming: Object.keys(llmTiming).length ? llmTiming : undefined
       }
     }
   };
@@ -121,6 +130,20 @@ function partAmount(parts, labels) {
   return 0;
 }
 
+function resetTimestampMs(value) {
+  const parsedNum = num(value);
+  if (parsedNum != null) {
+    if (parsedNum >= 1e9 && parsedNum < 1e11) return Math.round(parsedNum * 1000);
+    if (parsedNum >= 1e11) return Math.round(parsedNum);
+    return 0;
+  }
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return 0;
+}
+
 function externalFromBalances(state) {
   const providers = [];
   const unsupported = [];
@@ -145,7 +168,7 @@ function externalFromBalances(state) {
       .map((record) => ({
         label: record.windowLabel || "",
         pct: Math.min(100, Math.max(0, (num(record.used) / num(record.limit)) * 100)),
-        resetAt: record.resetAt || ""
+        resetAt: resetTimestampMs(record.resetAt) || ""
       }));
     const balance = records.find((record) => (record?.kind === "api_balance" || record?.kind === "balance") && num(record.remaining) != null);
     const cents = balance?.unit === "cents";
@@ -280,8 +303,10 @@ export function startDatasource(ctx, push, getSessionId, shouldPollBalance = () 
 
   function flush(id, state, { replay = false } = {}) {
     if (!running()) return;
+    const ended = state.busy === false && state.events.some((event) => isTurnEnd(event.type));
     for (const event of state.events) forward(event, id, { replay });
     state.events.length = 0;
+    if (ended) forward({ type: "event.session.work_changed", payload: { busy: false, force: true } }, id);
   }
 
   function focus(id) {
@@ -498,9 +523,7 @@ export function startDatasource(ctx, push, getSessionId, shouldPollBalance = () 
         stopRequests();
       } else {
         const state = session(currentSession);
-        const endedWhileHidden = state.busy === false && state.events.some((event) => isTurnEnd(event.type));
         flush(currentSession, state, { replay: state.busy === false });
-        if (endedWhileHidden) forward({ type: "event.session.work_changed", payload: { busy: false } }, currentSession);
         void refresh();
       }
     },

@@ -1,4 +1,5 @@
 import { buildHandoffPackage, prepareStagePrompt, resolvePrevCompletedRefs } from "../model/handoff-package.js";
+import { normalizeStageEffort, validateStageEffort } from "../model/model-match.js";
 import { validateTemplate } from "../model/templates.js";
 import { deepClone, errorText, formatDuration, truncateText, uid } from "../model/text.js";
 import { DeliveryUncertainError } from "../services/delivery.js";
@@ -13,6 +14,7 @@ export function appendRunLog(run, level, text, stageIndex = -1) {
 
 function resetStage(stage) {
   const { id, name, model, modelLabel, target, handoffMode, gate, prompt, recommendModel, attemptHistory = [] } = stage;
+  const effort = normalizeStageEffort(stage.effort);
   const attempts = stage.hasError || stage.status === "failed" || stage.status === "delivery_unverified" || stage.status === "dispatching" || stage.deliveryUncertain
     ? [...attemptHistory.slice(-2), {
       sessionId: stage.sessionId || "", turnId: stage.trackedTurnId || "", endedAt: stage.endedAt || "",
@@ -20,7 +22,7 @@ function resetStage(stage) {
       error: truncateText(stage.errorMessage || (stage.deliveryUncertain ? "投递未核实" : "阶段执行失败"), 200),
     }] : attemptHistory;
   for (const key of Object.keys(stage)) delete stage[key];
-  Object.assign(stage, { id, name, model, modelLabel, target, handoffMode, gate, prompt, recommendModel, attemptHistory: attempts, status: "pending" });
+  Object.assign(stage, { id, name, model, modelLabel, ...(effort ? { effort } : {}), target, handoffMode, gate, prompt, recommendModel, attemptHistory: attempts, status: "pending" });
 }
 
 export function completeStageResult(run, index, outcome) {
@@ -83,7 +85,7 @@ export function createRunEngine({ state, notify, createRunController, persistRun
     return decision;
   }
 
-  async function executeRun(run, controller, { index = 0, kind = "pending" } = {}) {
+  async function executeRun(run, controller, { index = 0, kind = "pending", onFirstDelivery } = {}) {
     let bypassGate = -1;
     let restoreKind = kind;
     let recoveredDelivery = null;
@@ -168,6 +170,7 @@ export function createRunEngine({ state, notify, createRunController, persistRun
             await persistRun(run);
           } else {
             dispatched = await dispatchStage(run, index, prompt, refs.prevSessionId, controller, retrySessionId);
+            if (index === 0 && !cancelled()) onFirstDelivery?.();
           }
           if (cancelled()) break;
           notify("all");
@@ -221,7 +224,7 @@ export function createRunEngine({ state, notify, createRunController, persistRun
     }
   }
 
-  function startNewRelay(template, goal, cwd, baseSessionId) {
+  function startNewRelay(template, goal, cwd, baseSessionId, onFirstDelivery) {
     if (state.disposed || state.loading) return false;
     if (state.activeController) {
       state.error = "当前已有接力任务，请先完成或终止当前接力。";
@@ -237,6 +240,14 @@ export function createRunEngine({ state, notify, createRunController, persistRun
       return false;
     }
     const selected = prepareTemplateForRun(template);
+    for (const [index, stage] of selected.stages.entries()) {
+      const check = validateStageEffort(stage, state.models, index);
+      if (!check.valid) {
+        state.error = check.message;
+        notify("notice");
+        return false;
+      }
+    }
     const base = String(baseSessionId || state.activeSessionId || "").trim();
     const run = {
       id: uid("run"), templateId: selected.id, templateName: selected.name, goal: cleanGoal,
@@ -245,7 +256,7 @@ export function createRunEngine({ state, notify, createRunController, persistRun
       stages: selected.stages.map(stage => ({ ...stage, status: "pending" })), logs: [],
     };
     const controller = mountRun(run);
-    void flushDraft().then(() => executeRun(run, controller));
+    void flushDraft().then(() => executeRun(run, controller, { onFirstDelivery }));
     return true;
   }
 

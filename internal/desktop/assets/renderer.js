@@ -543,6 +543,21 @@ const UPDATE_ICON = '<svg class="upd-pill-icon" width="12" height="12" viewBox="
 
 const FEATURE_NOTICES = [
   {
+    id: 'v0.2.38-cache-fork', minVersion: '0.2.38', title: '缓存保活',
+    description: '官方 K3.2 Flash 在临时副本中发送保活请求，原会话里不会多出消息。保活会消耗额度。「效果与记录」显示副本读取的缓存比例，原会话能命中多少要看下次提问。',
+    action: '查看缓存保活插件', tab: 'plugins-ekd', pluginId: 'kimicode-plus.cache-guard',
+  },
+  {
+    id: 'v0.2.38-relay-effort', minVersion: '0.2.38', title: '任务接力',
+    description: '更新任务接力后，在执行预览中为每个阶段单独设置思考程度。规划、审查可以多想一步，简单任务可以选低档。留空跟随模型默认。',
+    action: '查看任务接力插件', tab: 'plugins-ekd', pluginId: 'kimicode-plus.relay',
+  },
+  {
+    id: 'v0.2.38-planner-effort', minVersion: '0.2.38', title: '本地规划',
+    description: '更新 Planner 后，在本地规划的模型旁选择思考程度，从第一次请求起生效。网页摘要和最终交接仍按各自的设置运行。',
+    action: '查看规划插件', tab: 'plugins-ekd', pluginId: 'kimicode-plus.planner',
+  },
+  {
     id: 'v0.2.36-model-config', minVersion: '0.2.36', title: '模型设置',
     description: '编辑模型时，展开「高级设置」就能调整思考模式、推理强度和工具调用。保存前会检查模型配置是否已被其他窗口修改。',
     action: '打开模型供应商', tab: 'providers',
@@ -2076,15 +2091,30 @@ function createSlotEngine(deps) {
     if (seenFeatures.size !== count) syncUpdatePill();
   });
 
-  function unreadFeatures() {
+  let listingFeatures = false;
+  let showEarlier = false;
+  function noticeRelease() {
+    const version = state.updateStatus?.currentVersion;
+    if (compareSemver(version, '0.2.38') < 0) return '';
+    let latest = '';
+    for (const { minVersion } of FEATURE_NOTICES) {
+      if (compareSemver(version, minVersion) >= 0 && (!latest || compareSemver(minVersion, latest) > 0)) latest = minVersion;
+    }
+    return latest;
+  }
+  function unreadFeatures(earlier = false) {
     const version = state.updateStatus?.currentVersion;
     if (!version) return [];
-    return FEATURE_NOTICES.filter(item => !seenFeatures.has(item.id) && compareSemver(version, item.minVersion) >= 0);
+    const release = noticeRelease();
+    return FEATURE_NOTICES.filter(item => !seenFeatures.has(item.id) && compareSemver(version, item.minVersion) >= 0 &&
+      (release ? (item.minVersion !== release) === earlier : !earlier));
   }
   function readFeature(item) {
+    listingFeatures = false;
     reading = item;
     seenFeatures.add(item.id);
     paintUpdatePopover();
+    if (noticeRelease()) syncUpdatePill();
     positionUpdatePopover();
     markFeaturesSeen(window, [item.id]);
   }
@@ -2221,6 +2251,8 @@ function createSlotEngine(deps) {
   }
   function closeUpdatePopover() {
     reading = null;
+    listingFeatures = false;
+    showEarlier = false;
     if (state.updateOutside) {
       document.removeEventListener('pointerdown', state.updateOutside, true);
       state.updateOutside = null;
@@ -2345,7 +2377,7 @@ function createSlotEngine(deps) {
     } catch {}
     syncUpdatePill();
   }
-  function paintUpdatePopover() {
+  function paintUpdatePopover(focusTitle = true) {
     const popover = state.updatePopover;
     const status = state.updateStatus;
     if (!popover) return;
@@ -2354,7 +2386,9 @@ function createSlotEngine(deps) {
     const pluginsToShow = showPlugins ? state.pluginUpdates : [];
     const hasPlugins = showPlugins || Boolean(state.pluginUpdateError);
     const feature = !hasCore && !hasPlugins ? reading : null;
-    const remaining = feature ? unreadFeatures() : [];
+    const inFeatures = Boolean(feature || (listingFeatures && !hasCore && !hasPlugins));
+    const remaining = inFeatures ? unreadFeatures() : [];
+    const earlier = inFeatures ? unreadFeatures(true) : [];
     const targets = pluginsToShow.filter(item => item.canBatch);
     const pluginSig = JSON.stringify(pluginsToShow);
     const previous = state.updatePainted;
@@ -2364,7 +2398,7 @@ function createSlotEngine(deps) {
       state.pluginUpdateBusy ? 'busy' : 'idle',
       state.pluginUpdateNote,
       state.pluginUpdateError,
-      feature ? [feature.id, ...remaining.map(item => item.id)].join(',') : 'no-feature',
+      inFeatures ? [feature?.id ?? 'list', showEarlier, ...remaining.map(item => item.id), ...earlier.map(item => item.id)].join(',') : 'no-feature',
     ].join('||');
     if (previous && previous.popover === popover && previous.shape === shape) {
       const percent = updatePercent(status);
@@ -2381,53 +2415,71 @@ function createSlotEngine(deps) {
     const painted = { popover, shape, fill: null, progress: null, title: null };
     state.updatePainted = painted;
     popover.replaceChildren();
-    if (!hasCore && !hasPlugins && !feature) return;
+    if (!hasCore && !hasPlugins && !inFeatures) return;
 
-    if (feature) {
+    if (inFeatures) {
       popover.setAttribute('aria-label', 'KimiCode+ 新功能');
       const head = markSelfManaged(document.createElement('div'));
       head.className = 'ekd-upd-head';
       const title = markSelfManaged(document.createElement('strong'));
       title.className = 'ekd-upd-title ekd-upd-heading';
       title.tabIndex = -1;
-      title.textContent = `新功能：${feature.id === BROWSER_EXT_NOTICE_ID ? '浏览器扩展桥接' : feature.title}`;
+      title.textContent = feature ? `新功能：${feature.id === BROWSER_EXT_NOTICE_ID ? '浏览器扩展桥接' : feature.title}` : '本次新功能';
       head.append(title);
       const close = appendUpdateAction(head, '×', 'ekd-upd-close', dismissUpdatePopover);
       close.setAttribute('aria-label', '关闭新功能提示');
 
       const body = markSelfManaged(document.createElement('div'));
       body.className = 'ekd-upd-body';
-      const description = markSelfManaged(document.createElement('p'));
-      description.className = 'ekd-upd-message';
-      description.textContent = feature.description;
-      body.append(description);
+      if (feature) {
+        const description = markSelfManaged(document.createElement('p'));
+        description.className = 'ekd-upd-message';
+        description.textContent = feature.description;
+        body.append(description);
+      }
       const foot = markSelfManaged(document.createElement('div'));
       foot.className = 'ekd-upd-foot';
-      if (remaining.length) {
+      function topics(items, labelText = '') {
         const list = markSelfManaged(document.createElement('div'));
         list.className = 'ekd-feature-list';
-        const label = markSelfManaged(document.createElement('span'));
-        label.className = 'ekd-upd-meta';
-        label.textContent = `还有 ${remaining.length} 项未读`;
-        list.append(label);
-        for (const item of remaining) {
+        if (labelText) {
+          const label = markSelfManaged(document.createElement('span'));
+          label.className = 'ekd-upd-meta';
+          label.textContent = labelText;
+          list.append(label);
+        }
+        for (const item of items) {
           appendUpdateAction(list, item.title, 'ekd-feature-item', () => readFeature(item));
         }
         body.append(list);
-        appendUpdateAction(foot, '全部已读', 'ekd-upd-link', () => {
+      }
+      if (remaining.length) {
+        topics(remaining, feature ? `还有 ${remaining.length} 项未读` : '');
+        appendUpdateAction(foot, noticeRelease() ? '本次全部已读' : '全部已读', 'ekd-upd-link', () => {
           const ids = remaining.map(item => item.id);
           for (const id of ids) seenFeatures.add(id);
           markFeaturesSeen(window, ids);
           dismissUpdatePopover();
         });
       }
+      if (earlier.length) {
+        const toggle = appendUpdateAction(body, `往期未读（${earlier.length}）`, 'ekd-upd-link', () => {
+          showEarlier = !showEarlier;
+          paintUpdatePopover();
+          positionUpdatePopover();
+          popover.querySelector('[aria-expanded]')?.focus?.();
+        });
+        toggle.style.alignSelf = 'flex-start';
+        toggle.setAttribute('aria-expanded', String(showEarlier));
+        if (showEarlier) topics(earlier);
+      }
       const actions = markSelfManaged(document.createElement('div'));
       actions.className = 'ekd-upd-actions';
-      appendUpdateAction(actions, '知道了', 'ekd-upd-secondary', dismissUpdatePopover);
-      appendUpdateAction(actions, feature.action, 'ekd-upd-primary', () => openFeatureSettings(feature));
+      appendUpdateAction(actions, feature ? '知道了' : '稍后再看', 'ekd-upd-secondary', dismissUpdatePopover);
+      if (feature) appendUpdateAction(actions, feature.action, 'ekd-upd-primary', () => openFeatureSettings(feature));
       foot.append(actions);
       popover.append(head, body, foot);
-      title.focus?.();
+      if (focusTitle) title.focus?.();
       return;
     }
 
@@ -2672,7 +2724,8 @@ function createSlotEngine(deps) {
     document.body.append(popover);
     state.updatePopover = popover;
     const feature = state.updatePill.dataset.state === 'feature' ? unreadFeatures()[0] : null;
-    if (feature) {
+    listingFeatures = Boolean(feature && noticeRelease());
+    if (feature && !listingFeatures) {
       readFeature(feature);
     } else {
       paintUpdatePopover();
@@ -2698,10 +2751,10 @@ function createSlotEngine(deps) {
     const hasCore = coreUpdateVisible(status);
     const hasPluginUpd = pluginUpdateVisible() || Boolean(state.pluginUpdateError);
     const isFeatureOnly = !hasCore && !hasPluginUpd;
-    if (state.updatePopover && (isFeatureOnly !== Boolean(reading) ||
-      (reading && compareSemver(status?.currentVersion, reading.minVersion) < 0))) closeUpdatePopover();
+    if (state.updatePopover && (isFeatureOnly !== Boolean(reading || listingFeatures) ||
+      (listingFeatures && !noticeRelease()) || (reading && compareSemver(status?.currentVersion, reading.minVersion) < 0))) closeUpdatePopover();
     const features = isFeatureOnly ? unreadFeatures() : [];
-    if (reading) features.unshift(reading);
+    if (reading && (!noticeRelease() || !features.length)) features.unshift(reading);
     const visible = !state.removed && (!isFeatureOnly || features.length > 0);
     const tail = visible ? module.findChatHeaderTail(document) : null;
     if (!tail) {
@@ -2739,7 +2792,14 @@ function createSlotEngine(deps) {
       && (spacer
         ? spacer.nextElementSibling === state.updatePill
         : (!beforeEl || state.updatePill.nextElementSibling === beforeEl));
-    if (positioned && digest === state.updatePillDigest) return;
+    if (positioned && digest === state.updatePillDigest) {
+      if (state.updatePopover && isFeatureOnly) {
+        const lastPaint = state.updatePainted;
+        paintUpdatePopover(false);
+        if (lastPaint !== state.updatePainted) positionUpdatePopover();
+      }
+      return;
+    }
     state.updatePillDigest = digest;
     if (!state.updatePill) {
       const pill = markSelfManaged(document.createElement('button'));
@@ -2771,7 +2831,7 @@ function createSlotEngine(deps) {
     } else if (!hasCore && applicableCount > 0) {
       pill.title = `${applicableCount} 个已安装插件有新版本，点击查看`;
     } else if (isFeatureOnly) {
-      pill.title = `${label}（点击查看，看过即收起）`;
+      pill.title = noticeRelease() ? `${label}（点击选择想了解的功能）` : `${label}（点击查看，看过即收起）`;
     } else {
       pill.title = label;
     }
@@ -2784,7 +2844,7 @@ function createSlotEngine(deps) {
     text.textContent = label;
     pill.append(icon, text);
     if (state.updatePopover) {
-      paintUpdatePopover();
+      paintUpdatePopover(false);
       positionUpdatePopover();
     }
   }

@@ -23,7 +23,9 @@ func newStreamGate() *streamGate {
 	return &streamGate{release: make(chan struct{})}
 }
 
-func (g *streamGate) Stream(ctx context.Context, model string, messages []provider.Message, tools []map[string]any, session string, emit func(provider.StreamEvent) error) error {
+func (g *streamGate) ValidateEffort(context.Context, string, string) error { return nil }
+
+func (g *streamGate) Stream(ctx context.Context, model, effort string, messages []provider.Message, tools []map[string]any, session string, emit func(provider.StreamEvent) error) error {
 	if err := emit(provider.StreamEvent{Text: "开始"}); err != nil {
 		return err
 	}

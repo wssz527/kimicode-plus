@@ -140,6 +140,14 @@ func TestHandoffValidatesChoicesOnlyForANewSession(t *testing.T) {
 			t.Fatalf("a new-session handoff accepted %s", payload)
 		}
 	}
+	for _, choice := range []struct{ payload, want string }{
+		{`{"text":"x","thinking":"deep","cwd":"relative"}`, "交接目录必须是绝对路径"},
+		{`{"text":"x","thinking":"deep","title":"` + strings.Repeat("长", 121) + `"}`, "交接标题不超过 120 个字符"},
+	} {
+		if _, err := service.Action(context.Background(), "handoff", json.RawMessage(choice.payload)); err == nil || !strings.Contains(err.Error(), choice.want) {
+			t.Fatalf("expected %q, got %v", choice.want, err)
+		}
+	}
 	// The same invalid values are ignored for an existing target.
 	for _, payload := range cases {
 		existing := strings.Replace(payload, `{"text":"x"`, `{"targetId":"s1","text":"x"`, 1)
@@ -196,5 +204,141 @@ func TestHandoffCleansTheDirectory(t *testing.T) {
 	metadata, _ := calls.created[0]["metadata"].(map[string]any)
 	if metadata["cwd"] != dir {
 		t.Fatalf("the stored directory was not cleaned: %v, want %v", metadata["cwd"], dir)
+	}
+}
+
+func TestRelayEffortBeforeFirstPrompt(t *testing.T) {
+	for _, action := range []string{"handoff", "sessions.send"} {
+		for _, scenario := range []string{"created", "profile", "agent", "wrong-target", "wrong-effort", "missing-agent", "conflict", "unsupported", "rejected", "mismatch", "unreadable", "lost-receipt"} {
+			t.Run(action+"/"+scenario, func(t *testing.T) {
+				var mu sync.Mutex
+				configs := map[string]map[string]string{}
+				var prompts []string
+				profiles := 0
+				service, _ := newAutomationTestService(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					mu.Lock()
+					defer mu.Unlock()
+					var body struct {
+						Config   map[string]string `json:"agent_config"`
+						Thinking string            `json:"thinking"`
+						Model    string            `json:"model"`
+					}
+					if r.Method == "POST" {
+						_ = json.NewDecoder(r.Body).Decode(&body)
+					}
+					path := strings.TrimPrefix(r.URL.Path, NativeAPI)
+					id, suffix, _ := strings.Cut(strings.TrimPrefix(path, "/sessions/"), "/")
+					switch {
+					case r.Method == "GET" && path == "/config":
+						writeNativeTestEnvelope(w, map[string]any{"models": map[string]any{"p/model": map[string]any{"support_efforts": []string{"deep", "quick"}}}})
+					case r.Method == "POST" && path == "/sessions":
+						id = []string{"first", "second"}[len(configs)]
+						if body.Config["model"] != "p/model" || body.Config["thinking"] == "" {
+							t.Errorf("missing create choice: %v", body.Config)
+						}
+						configs[id] = nil
+						if scenario == "created" {
+							configs[id] = body.Config
+						}
+						writeNativeTestEnvelope(w, map[string]any{"id": id})
+					case r.Method == "GET" && suffix == "" && (id == "first" || id == "second"):
+						if scenario == "unreadable" {
+							http.Error(w, "read failed", 503)
+							return
+						}
+						if scenario == "agent" || strings.HasPrefix(scenario, "wrong-") || scenario == "missing-agent" {
+							writeNativeTestEnvelope(w, map[string]any{"id": id})
+							return
+						}
+						writeNativeTestEnvelope(w, map[string]any{"id": id, "agent_config": configs[id]})
+					case r.Method == "POST" && suffix == "profile":
+						profiles++
+						if scenario == "rejected" {
+							http.Error(w, "rejected", 400)
+							return
+						}
+						if scenario != "mismatch" {
+							configs[id] = body.Config
+						}
+						switch scenario {
+						case "agent", "wrong-target", "wrong-effort", "conflict":
+							target := id
+							if scenario == "wrong-target" {
+								target = "other"
+							}
+							if scenario == "wrong-effort" {
+								body.Config["thinking"] = "wrong"
+							}
+							if scenario == "conflict" {
+								configs[id] = map[string]string{"model": "p/model", "thinking": "wrong"}
+							}
+							writeNativeTestEnvelope(w, map[string]any{"session": map[string]string{"id": target}, "agent": body.Config})
+						default:
+							writeNativeTestEnvelope(w, map[string]any{})
+						}
+					case r.Method == "POST" && suffix == "prompts":
+						if body.Model != "p/model" || configs[id]["thinking"] != body.Thinking {
+							t.Errorf("prompt sent before confirmation: %+v %v", body, configs)
+						}
+						prompts = append(prompts, id+":"+body.Thinking)
+						if scenario == "lost-receipt" {
+							panic(http.ErrAbortHandler)
+						}
+						writeNativeTestEnvelope(w, map[string]any{"prompt_id": "p-" + id})
+					default:
+						if r.Method == "POST" {
+							t.Errorf("unexpected write to %s", path)
+						}
+						http.NotFound(w, r)
+					}
+				}))
+				ctx := context.Background()
+				for _, level := range []string{"deep", "quick"} {
+					if scenario == "unsupported" {
+						level = "other"
+					}
+					input := map[string]string{"model": "p/model", "thinking": level, "text": "plan"}
+					payload, _ := json.Marshal(input)
+					var err error
+					if action == "sessions.send" {
+						var result any
+						result, err = service.Action(ctx, "sessions.create", payload)
+						if err == nil {
+							input["id"] = result.(NativeSession).ID
+							payload, _ = json.Marshal(input)
+						}
+					}
+					if err == nil {
+						_, err = service.Action(ctx, action, payload)
+					}
+					if scenario == "created" || scenario == "profile" || scenario == "agent" {
+						if err != nil {
+							t.Fatal(err)
+						}
+					} else {
+						if err == nil {
+							t.Fatal("expected failure")
+						}
+						native, typed := err.(*NativeError)
+						if (typed && native.Code == "SESSION_EFFORT_NOT_SENT") != (scenario != "lost-receipt") {
+							t.Fatalf("unexpected delivery classification: %v", err)
+						}
+						break
+					}
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				want := ""
+				switch scenario {
+				case "created", "profile", "agent":
+					want = "first:deep,second:quick"
+				case "lost-receipt":
+					want = "first:deep"
+				}
+				if strings.Join(prompts, ",") != want || scenario == "created" && profiles != 0 || scenario == "unsupported" && len(configs) != 0 {
+					t.Fatalf("prompts=%v profiles=%d sessions=%v", prompts, profiles, configs)
+				}
+			})
+		}
 	}
 }

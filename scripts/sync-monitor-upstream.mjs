@@ -119,7 +119,7 @@ function makeUpstreamReader(options) {
   }
   options.sourceDir = cloneDir;
   options.ref = "FETCH_HEAD";
-  options.remoteTag = options.tag && /^v\d/.test(options.tag) ? options.tag : null;
+  options.remoteTag = /^(?:refs\/tags\/)?(v\d[^/]*)$/.exec(fetchRef)?.[1] ?? null;
   options.tempClone = cloneDir;
   return localReader(cloneDir);
 }
@@ -164,11 +164,11 @@ function stripVendorPrefix(key) {
   return normalizeVendorKey(key).slice("vendor/".length);
 }
 
-/** v3.8.1 的 vendored 路径 -> 上游仓库路径映射。 */
+/** vendored 路径 -> 上游仓库路径映射。 */
 function vendorToUpstream(lockKey) {
   const vendorRel = stripVendorPrefix(lockKey);
   if (vendorRel.startsWith("content/") || vendorRel.startsWith("panel-app/")) return `src/${vendorRel}`;
-  if (["cache-hint-rules.js", "i18n.js", "metrics.js", "quota-plans.js", "transcript.js"].includes(vendorRel)) {
+  if (["cache-hint-rules.js", "i18n.js", "metrics.js", "quota-plans.js", "refresh.js", "transcript.js"].includes(vendorRel)) {
     return `src/${vendorRel}`;
   }
   if (vendorRel.startsWith("rive/")) return vendorRel;
@@ -238,6 +238,10 @@ function runSyncInner(options, reader, target) {
   const candidate = mkdtempSync(join(tmpdir(), "ekdp-monitor-sync-"));
   try {
     const vendored = Object.keys(lock.files);
+    // v4 将面板和宠物共用的刷新计时器拆到 src/refresh.js。旧锁只补这项已审查的依赖。
+    if (!vendored.includes("vendor/refresh.js") && reader.cat(target.sha, "src/refresh.js") != null) {
+      vendored.push("vendor/refresh.js");
+    }
     const blobs = new Map();
     for (const rawKey of vendored) {
       const lockKey = normalizeVendorKey(rawKey);

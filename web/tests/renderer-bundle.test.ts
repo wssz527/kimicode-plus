@@ -2025,10 +2025,71 @@ test("feature details are read individually, including on outside close and afte
     next.pill()!.click();
     assert.equal(next.pill(), null);
     next.harness.emitEvent("update", { state: "idle", currentVersion: "0.2.38" });
-    assert.equal(next.pill(), null);
+    assert.match(next.deepText(next.pill()), /3 项新功能/);
+    next.pill()!.click();
+    assert.doesNotMatch(next.deepText(next.popup()), /往期|模型设置/);
   } finally {
     await next.harness.cleanup();
   }
+});
+
+test("release notes let users choose a topic without consuming other or older notices", async () => {
+  const key = "ekd.featureNoticeDismissed";
+  for (const past of [[], ["v0.2.36-model-config", "v0.2.30-browser-ext"]]) {
+    const { harness, pill, popup, click, deepText } = featureNoticeHarness("0.2.38");
+    try {
+      if (past.length) harness.localStorageMap.set(key, JSON.stringify(past));
+      const seen = (): string[] => JSON.parse(harness.localStorageMap.get(key) || "[]");
+      await harness.install();
+      await new Promise(resolve => setTimeout(resolve, 40));
+      assert.match(deepText(pill()), /3 项新功能/);
+      pill()!.click();
+      assert.match(deepText(popup()), /缓存保活.*任务接力.*本地规划/);
+      assert.doesNotMatch(deepText(popup()), /模型设置|图片侧边预览/);
+      click("往期未读（" + (6 - past.length) + "）");
+      assert.match(deepText(popup()), /图片侧边预览/);
+      if (past.length) assert.doesNotMatch(deepText(popup()), /模型设置|浏览器扩展/);
+      assert.deepEqual(seen(), past);
+      click("任务接力");
+      assert.match(deepText(pill()), /2 项新功能/);
+      assert.match(deepText(popup()), /每个阶段.*思考程度/);
+      click("知道了");
+      assert.deepEqual(seen(), [...past, "v0.2.38-relay-effort"]);
+      assert.match(deepText(pill()), /2 项新功能/);
+      pill()!.click();
+      assert.doesNotMatch(deepText(popup()), /任务接力/);
+      click("本次全部已读");
+      assert.equal(pill(), null);
+      assert.equal(seen().length, past.length + 3);
+      assert.ok(!seen().includes("v0.2.37-context-images"));
+    } finally { await harness.cleanup(); }
+  }
+});
+
+test("release notice menu follows earlier and current reads across windows", async () => {
+  const { harness, pill, popup, click, deepText } = featureNoticeHarness("0.2.38");
+  try {
+    await harness.install();
+    await new Promise(resolve => setTimeout(resolve, 40));
+    const win = harness.windowObj as unknown as { dispatchEvent(event: unknown): void };
+    const sync = (...ids: string[]) => {
+      const key = "ekd.featureNoticeDismissed", newValue = JSON.stringify(ids);
+      harness.localStorageMap.set(key, newValue);
+      win.dispatchEvent({ type: "storage", key, newValue });
+    };
+    pill()!.click();
+    click("往期未读（6）");
+    sync("v0.2.37-context-images");
+    assert.match(deepText(popup()), /往期未读（5）/);
+    assert.doesNotMatch(deepText(popup()), /图片侧边预览/);
+    assert.match(deepText(pill()), /3 项新功能/);
+    sync("v0.2.37-context-images", "v0.2.38-cache-fork");
+    assert.match(deepText(pill()), /2 项新功能/);
+    assert.doesNotMatch(deepText(popup()), /缓存保活/);
+    sync("v0.2.37-context-images", "v0.2.38-cache-fork", "v0.2.38-relay-effort", "v0.2.38-planner-effort");
+    assert.equal(popup(), null);
+    assert.equal(pill(), null);
+  } finally { await harness.cleanup(); }
 });
 
 test("legacy browser read markers stay hidden and update prompts never consume unread features", async () => {

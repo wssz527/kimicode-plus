@@ -11,8 +11,9 @@ import {
   boosterBalanceYuan,
   cacheReadPercentage,
   formatPercentage,
-  aggregateSpeed,
   formatTokenCount,
+  getOwnKey,
+  hasOwnKey,
   listDayKeysBetween,
   statusAppearance,
   sumUsageBetween,
@@ -25,6 +26,7 @@ import { STATUS_SHORT } from '../panel-app/status-copy.js';
 import {
   escapeHtml,
   fmtDuration,
+  parseResetTime,
   progressClass,
   PET_ANSWER_STATUSES
 } from './utils.js';
@@ -35,18 +37,18 @@ const CHART_RANGE_DAYS = { day: 1, week: 7, month: 30 };
 // 存原始键，渲染时 t()——模块加载期 t() 会被当时语言冻结，切换语言后不更新
 const CHART_RANGE_LABELS = { day: '24h消耗', week: '7d消耗', month: '30d消耗' };
 
-// 窗口时长：5h 与 API 的 window.duration=300（分钟）一致；本周按 7 天
-const QUOTA_WINDOW_MS = { '5h': 300 * 60_000, week: 7 * 24 * 3_600_000 };
+// 窗口时长：5h 与 API 的 window.duration=300（分钟）一致
+const QUOTA_WINDOW_MS = { '5h': 300 * 60_000 };
 // 月度周期按 expireTime 回退一个日历月动态计算（28~31 天随月份变化，不写死 30 天）
 function paceWindowMs(prefix, resetMs) {
-  if ((prefix === 'month' || (prefix === 'week' && panel.quotaPeriod === 'month')) && Number.isFinite(resetMs)) {
+  if (prefix === 'month' && Number.isFinite(resetMs)) {
     const start = new Date(resetMs);
     start.setMonth(start.getMonth() - 1);
     return resetMs - start.getTime();
   }
   return QUOTA_WINDOW_MS[prefix];
 }
-const PACE_MODULE_IDS = { '5h': 'quota5h', week: 'quotaWeek', month: 'quotaMonth' };
+const PACE_MODULE_IDS = { '5h': 'quota5h', month: 'quotaMonth' };
 
 // 本地引用稳定身份的共享状态（数组/对象在页面生命周期内不会被整体替换）
 const {
@@ -70,8 +72,18 @@ export function initRender(nextHooks) {
 
 /* ---------- 数值与状态 ---------- */
 
+// 主代理最近一个完成的 step 样本：速度与默认右上角 TTFT 都来自这同一步
+function latestMainSample() {
+  for (let i = sessionSamples.length - 1; i >= 0; i -= 1) {
+    const sample = sessionSamples[i];
+    if ((sample?.agentId || 'main') === 'main') return sample;
+  }
+  return null;
+}
+
 function currentSpeed() {
-  return aggregateSpeed(sessionSamples);
+  const speed = latestMainSample()?.speed;
+  return Number.isFinite(speed) && speed > 0 ? speed : 0;
 }
 
 export function updateProgress(prefix, percentage) {
@@ -82,9 +94,6 @@ export function updateProgress(prefix, percentage) {
   panel.lastQuotaPct[prefix] = clamped;
   const target = panel.els?.quota[prefix];
   if (!target) return;
-  if (prefix === 'week' && target.label) {
-    target.label.textContent = t(panel.quotaPeriod === 'month' ? '本月' : '本周');
-  }
   const color = progressClass(clamped);
   if (target.fill) {
     target.fill.style.width = `${clamped}%`;
@@ -94,6 +103,30 @@ export function updateProgress(prefix, percentage) {
     target.pct.textContent = `${displayPercentage}%`;
     target.pct.className = `ksb-quota-pct ${color}`;
   }
+}
+
+export function clearProgress(prefix) {
+  panel.lastQuotaPct[prefix] = null;
+  const target = panel.els?.quota[prefix];
+  if (target?.fill) {
+    target.fill.style.width = '0%';
+    target.fill.className = 'ksb-progress-fill ksb-low';
+  }
+  if (target?.pct) {
+    target.pct.textContent = '--';
+    target.pct.className = 'ksb-quota-pct';
+  }
+  updateResetText(prefix, null);
+}
+
+export function renderMonthlyQuota() {
+  const entry = panel.lastMonthQuota;
+  if (!entry) {
+    clearProgress('month');
+    return;
+  }
+  updateProgress('month', entry.usedRatio * 100);
+  updateResetText('month', parseResetTime(entry.resetAt));
 }
 
 export function updateBalance(wallet, fetchedAt) {
@@ -121,28 +154,54 @@ export function updateCacheDisplay() {
 
 export function updatePerfDisplay() {
   if (!panel.els) return;
+  const latest = latestMainSample();
   if (panel.els.speedVal) {
     const speed = currentSpeed();
+    const detail = latest
+      ? `${latest.output} tokens in ${fmtDuration(latest.outMs)}${latest.ttft > 0 ? `，TTFT ${fmtDuration(latest.ttft)}` : ''}`
+      : '';
     const hint = speed > 0
-      ? t('最近有效步骤的加权输出速度')
-      : sessionSamples.length
-        ? t('当前会话暂无可用于计算速度的耗时样本')
+      ? `${t('最近一步输出速度（同官方调试 TPS 口径）')}：${detail}`
+      : latest
+        ? t('最近一步暂无可用于计算速度的流式耗时（需 ≥50ms）')
         : t('等待有效耗时样本');
     panel.els.speedVal.textContent = speed > 0 ? `${speed}tok/s` : '--';
     panel.els.speedVal.title = hint;
     panel.els.speedVal.setAttribute('aria-label', `${panel.els.speedVal.textContent}，${hint}`);
   }
+  const stepTtft = latest?.ttft;
+  const speedUseTtft = (panel.widgetConfig.modules.speed?.durationFormat || 'ttft') !== 'total';
   if (panel.els.durationSub && panel.els.durationVal) {
-    if (metrics.lastDuration > 0) {
-      panel.els.durationVal.textContent = fmtDuration(metrics.lastDuration);
+    const subValue = speedUseTtft ? stepTtft : metrics.lastDuration;
+    const subWord = speedUseTtft ? 'TTFT' : t('上轮');
+    if (panel.els.durationWord && panel.els.durationWord.textContent !== subWord) {
+      panel.els.durationWord.textContent = subWord;
+    }
+    if (subValue > 0 || (speedUseTtft && subValue === 0)) {
+      panel.els.durationVal.textContent = subValue === 0 ? '0ms' : fmtDuration(subValue);
       panel.els.durationSub.hidden = false;
     } else {
       panel.els.durationSub.hidden = true;
     }
+    const subHint = speedUseTtft
+      ? t('最近一步首 Token 延迟（与速度同一步），可在 ≡ 菜单切换为上轮总耗时')
+      : t('上轮总耗时（含 TTFT、生成与工具执行），可在 ≡ 菜单切换为 TTFT');
+    panel.els.durationSub.title = subHint;
+    panel.els.durationSub.setAttribute('aria-label', `${subWord} ${fmtDuration(subValue)}，${subHint}`);
   }
-  // 独立的「上轮耗时」模块
+  // 独立的耗时模块：与速度右上角同一套菜单选项，TTFT 模式下同样显示最近一步的 TTFT
+  const durationUseTtft = (panel.widgetConfig.modules.duration?.durationFormat || 'ttft') !== 'total';
+  const durationHint = durationUseTtft
+    ? t('最近一步首 Token 延迟（与速度同一步）')
+    : t('上轮总耗时（含 TTFT、生成与工具执行）');
+  if (panel.els.durationLabel) {
+    const label = durationUseTtft ? t('最近 TTFT') : t('上轮耗时');
+    if (panel.els.durationLabel.textContent !== label) panel.els.durationLabel.textContent = label;
+  }
   if (panel.els.durationValue) {
-    panel.els.durationValue.textContent = metrics.lastDuration > 0 ? fmtDuration(metrics.lastDuration) : '--';
+    const value = durationUseTtft ? stepTtft : metrics.lastDuration;
+    panel.els.durationValue.textContent = value > 0 ? fmtDuration(value) : '--';
+    panel.els.durationValue.title = durationHint;
   }
 }
 
@@ -224,7 +283,11 @@ const SPARK_DEFS = {
   input: { values: () => sessionSamples.map((s) => s.input), fmt: (v) => formatTokenCount(v), marks: () => sessionSamples.map((s) => s.turnEnd === true) },
   output: { values: () => sessionSamples.map((s) => s.output), fmt: (v) => formatTokenCount(v), marks: () => sessionSamples.map((s) => s.turnEnd === true) },
   cache: { values: () => sessionSamples.map((s) => s.cachePct), fmt: (v) => `${formatPercentage(v)}%`, marks: () => sessionSamples.map((s) => s.turnEnd === true) },
-  speed: { values: () => sessionSamples.map((s) => s.speed), fmt: (v) => `${v}tok/s`, marks: () => sessionSamples.map((s) => s.turnEnd === true) },
+  speed: {
+    values: () => sessionSamples.filter((s) => (s.agentId || 'main') === 'main').map((s) => s.speed),
+    fmt: (v) => `${v}tok/s`,
+    marks: () => sessionSamples.filter((s) => (s.agentId || 'main') === 'main').map((s) => s.turnEnd === true)
+  },
   duration: { values: () => turnDurations, fmt: (v) => fmtDuration(v) }
 };
 
@@ -367,7 +430,7 @@ export function renderChart() {
     let cacheRead = 0;
     for (let i = 23; i >= 0; i -= 1) {
       const key = usageHourKey(new Date(Date.now() - i * 3_600_000));
-      const bucket = panel.usageHourlyCache[key];
+      const bucket = getOwnKey(panel.usageHourlyCache, key);
       const tokens = bucket ? bucket.input + bucket.output : 0;
       columns.push({
         label: `${key.slice(5, 10)} ${key.slice(11)}:00`,
@@ -383,7 +446,7 @@ export function renderChart() {
     // 7d/30d 按本地自然日分柱
     sum = sumUsageBetween(panel.usageDailyCache, startKey, endKey);
     columns = listDayKeysBetween(startKey, endKey).map((key) => {
-      const bucket = panel.usageDailyCache[key];
+      const bucket = getOwnKey(panel.usageDailyCache, key);
       return {
         label: key.slice(5),
         tokens: bucket ? bucket.input + bucket.output : 0,
@@ -488,7 +551,7 @@ export function renderAgents() {
 /* ---------- 外部账户模块（DeepSeek / Kimi API / 智谱 / MiniMax） ---------- */
 
 // 格式化单个账户的主数值与子数值：余额类「API余额 ¥4.46」；
-// 套餐类「5h 40.0% · 1w 12.0%」；半宽只取主数值 + 次要窗口做下角标
+// 套餐类「5h 40.0% · 7d 12.0%」；半宽只取主数值 + 次要窗口做下角标
 function formatExternalValue(provider) {
   // 失败沿用上次成功的数字：余额变化慢，旧的真数字比空白有用。
   // 副位/悬停里给出这串数字的年龄与失败原因；从未成功过才显示「获取失败」
@@ -537,6 +600,28 @@ function externalAgeText(at) {
   return t('{count} 天前', { count: Math.floor(hours / 24) });
 }
 
+// 重置时间：今天只给时分，跨天给「月-日 时:分」。绝对时间放悬停里，
+// 面板上常驻的是短时间（窄面板里长日期会挤掉账户名）
+function formatResetTime(resetAt) {
+  const date = new Date(Number(resetAt));
+  if (!Number.isFinite(date.getTime())) return '';
+  const hhmm = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+  const now = new Date();
+  const sameDay = date.getFullYear() === now.getFullYear()
+    && date.getMonth() === now.getMonth()
+    && date.getDate() === now.getDate();
+  return sameDay ? hhmm : `${date.getMonth() + 1}-${date.getDate()} ${hhmm}`;
+}
+
+// 各额度窗口的重置时间串：「5h 重置 18:06 · 7d 重置 10-23 18:06」
+function externalResetText(provider) {
+  if (!provider.windows?.length) return '';
+  return provider.windows
+    .filter((w) => w.resetAt)
+    .map((w) => `${w.label} ${t('重置 {time}', { time: formatResetTime(w.resetAt) })}`)
+    .join(' · ');
+}
+
 export function renderExternal() {
   const hiddenAccounts = panel.widgetConfig.modules.external?.hiddenAccounts || [];
   const visible = panel.externalProviders.filter((p) => !hiddenAccounts.includes(p.id));
@@ -571,9 +656,12 @@ export function renderExternal() {
     panel.els.externalList.innerHTML = `<div class="ksb-external-empty">${emptyText}</div>`;
     return;
   }
-  // 同一 provider 多个账户时，用 key 尾号区分
-  const nameCounts = {};
-  for (const p of visible) nameCounts[p.name] = (nameCounts[p.name] || 0) + 1;
+  // 同一 provider 多个账户时，用 key 尾号区分；供应商名来自外部配置，用无原型字典计数
+  const nameCounts = Object.create(null);
+  for (const p of visible) {
+    const name = typeof p?.name === 'string' ? p.name : '';
+    nameCounts[name] = (getOwnKey(nameCounts, name) || 0) + 1;
+  }
   const valueHtml = (provider) => {
     // 失败沿用上次成功的数字：类型前缀位置换成这串数字的年龄（如「3 分钟前 ¥6.70」），
     // 失败原因在悬停里；从未成功过才显示「获取失败」
@@ -594,14 +682,18 @@ export function renderExternal() {
   };
   panel.els.externalList.innerHTML = visible
     .map((provider) => {
-      const label = nameCounts[provider.name] > 1
+      const label = getOwnKey(nameCounts, provider.name) > 1
         ? `${escapeHtml(provider.name)} ·${escapeHtml(provider.keyTail)}`
         : escapeHtml(provider.name);
       const formatted = formatExternalValue(provider);
+      const resetText = externalResetText(provider);
       return `
-        <div class="ksb-external-row" title="${label}${formatted.note ? ` · ${escapeHtml(formatted.note)}` : ''}">
-          <span class="ksb-external-name">${label}</span>
-          <span class="ksb-external-value${provider.error ? ' err' : ''}">${valueHtml(provider)}</span>
+        <div class="ksb-external-item">
+          <div class="ksb-external-row" title="${label}${formatted.note ? ` · ${escapeHtml(formatted.note)}` : ''}">
+            <span class="ksb-external-name">${label}</span>
+            <span class="ksb-external-value${provider.error ? ' err' : ''}">${valueHtml(provider)}</span>
+          </div>
+          ${resetText ? `<div class="ksb-external-reset">${escapeHtml(resetText)}</div>` : ''}
         </div>`;
     })
     .join('');
@@ -622,7 +714,7 @@ export const STAT_DEFS = {
           ? t(STATUS_SHORT[panel.statusLevel] || STATUS_SHORT.loading)
           : t('需连接 CLI');
       }
-      const bucket = panel.usageDailyCache[usageDayKey(new Date())];
+      const bucket = getOwnKey(panel.usageDailyCache, usageDayKey(new Date()));
       const total = bucket ? bucket.input + bucket.output : 0;
       return total > 0 ? formatTokenCount(total) : '--';
     }
@@ -668,6 +760,11 @@ export function dataLinkOptions() {
   return [['none', t('无跳转')], ['console', t('控制台')], ['subscription', t('充值页')]];
 }
 
+/** 上轮耗时口径选项：速度右上角与上轮耗时模块共用一份（菜单与显示同口径） */
+export function durationFormatOptions() {
+  return [['ttft', t('TTFT（首 token 延迟）')], ['total', t('上轮总耗时')]];
+}
+
 /** 两个数据位（标题行 + 宠物模块）的**唯一刷新入口**。
  *  它们共用 STAT_DEFS，凡是数据/状态到达的路径都必须调它——以前各调各的
  *  renderPetStats，标题行漏刷过一次（数据到了还停在首帧的「统计中」，
@@ -708,7 +805,9 @@ export function renderPetStats() {
   if (!panel.els?.petTotal) return;
   // 缓存提醒接管四槽时不要用「今日消耗 / 数字」覆盖
   if (panel.cacheHint?.painted) return;
-  const def = STAT_DEFS[panel.widgetConfig.modules.pet?.stat] || STAT_DEFS.daily;
+  const def = (hasOwnKey(STAT_DEFS, panel.widgetConfig.modules.pet?.stat)
+    ? STAT_DEFS[panel.widgetConfig.modules.pet?.stat]
+    : null) || STAT_DEFS.daily;
   if (panel.els.petLabel) panel.els.petLabel.textContent = t(def.display || def.label);
   paintStatValue(panel.els.petTotalText || panel.els.petTotal, def, panel.els.petRefresh);
 }
@@ -718,7 +817,7 @@ export function renderPetStats() {
 export function renderHeaderStat() {
   if (!panel.els?.headerStatValue) return;
   const key = panel.widgetConfig.modules.header?.stat || 'balance';
-  const def = STAT_DEFS[key] || STAT_DEFS.balance;
+  const def = (hasOwnKey(STAT_DEFS, key) ? STAT_DEFS[key] : null) || STAT_DEFS.balance;
   if (panel.els.headerStatLabel) panel.els.headerStatLabel.textContent = t(def.display || def.label);
   // 可点标记跟着「点击数据跳转」的设置走（与宠物小球同一套语义）：
   // 配了 none 就不可点，配了目标就整颗药丸可点
@@ -775,7 +874,7 @@ function fmtCountdownLong(diffMs, resetMs) {
 
 // 具体时间格式（≡ 菜单可选）：当天只显示 HH:mm；跨天显示「周三17:45」，
 // 窄宽度降级为「周三」，更窄由 CSS 整体隐藏（container ≤155px）
-const RESET_WEEKDAYS = [t('周日'), t('周一'), t('周二'), t('周三'), t('周四'), t('周五'), t('周六')];
+const RESET_WEEKDAY_KEYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 function fmtResetAbsolute(resetMs, { short = false } = {}) {
   const date = new Date(resetMs);
   const now = new Date();
@@ -785,7 +884,7 @@ function fmtResetAbsolute(resetMs, { short = false } = {}) {
     && date.getMonth() === now.getMonth()
     && date.getDate() === now.getDate();
   if (sameDay) return time;
-  const weekday = RESET_WEEKDAYS[date.getDay()];
+  const weekday = t(RESET_WEEKDAY_KEYS[date.getDay()]);
   return short ? weekday : `${weekday}${time}`;
 }
 

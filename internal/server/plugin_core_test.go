@@ -178,6 +178,31 @@ func callRuntime(t *testing.T, manager *plugins.Manager, action, token string, p
 	return recorder.Code, recorder.Body.Bytes()
 }
 
+func TestRelayEffortRejectionReachesPlugin(t *testing.T) {
+	manager, _, paths := newSessionOpenServerFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/config" {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"code":0,"data":{"models":{"p/model":{"support_efforts":["quick"]}}}}`)
+			return
+		}
+		http.NotFound(w, r)
+	})
+	token := installRuntimePlugin(t, manager, "test.effort", []string{"sessions:send", "handoff"})
+	for _, action := range []string{"handoff.commit", "sessions.send"} {
+		input := map[string]any{"model": "p/model", "thinking": "deep", "text": "test"}
+		if action == "sessions.send" {
+			input["id"] = "s1"
+		}
+		code, body := callRuntime(t, manager, action, token, input)
+		if code != http.StatusUnprocessableEntity || !strings.Contains(string(body), `"SESSION_EFFORT_NOT_SENT"`) {
+			t.Fatalf("%s => %d %s", action, code, body)
+		}
+	}
+	if got := strings.Join(paths(), ","); got != "GET /api/v1/config,GET /api/v1/config" {
+		t.Fatalf("expected only model checks, got %s", got)
+	}
+}
+
 // The plural session actions are the public plugin contract. This test drives
 // them through the production adapter into the real native service, which is the
 // only way to catch a contract that the capability table allows but the service

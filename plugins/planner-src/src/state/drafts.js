@@ -155,7 +155,7 @@ export function createPersistence(app) {
     state.drafts = drafts;
     const settings = value(3);
     if (settings && typeof settings === 'object') {
-      Object.assign(state.local, plannerSettings({ ...settings, options: planOptions(settings.preset, settings.custom) }));
+      Object.assign(state.local, plannerSettings({ ...settings, options: planOptions(settings.preset, settings.custom, settings.effort) }));
     }
   }
 

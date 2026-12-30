@@ -315,10 +315,10 @@ async function openA(h: ReturnType<typeof harness>) {
   return panel(h.doc);
 }
 
-test("release uses a self-contained entry and keeps the 1.0.9 right-panel manifest contract for core 0.2.27", () => {
+test("release uses a self-contained entry and keeps the 1.0.10 right-panel manifest contract for core 0.2.38", () => {
   const manifest = JSON.parse(readFileSync(new URL("plugin.json", release), "utf8"));
-  assert.equal(manifest.version, "1.0.9");
-  assert.equal(manifest.minCoreVersion, "0.2.27");
+  assert.equal(manifest.version, "1.0.10");
+  assert.equal(manifest.minCoreVersion, "0.2.38");
   assert.deepEqual(manifest.entry, { renderer: "renderer.js", settings: "renderer.js" });
   assert.deepEqual(manifest.capabilities, ["ui:entry", "ui:right-panel", "ui:settings", "metrics:read", "automation:manage", "recovery:manage", "commands"]);
   assert.deepEqual(manifest.contributes.entries, [{ id: "cache-guard-panel", title: "缓存保活", slot: "right-panel", icon: "database" }]);
@@ -410,6 +410,7 @@ test("right-panel exposes 2 clean tabs, single-column 1-8h wheel, recovery-first
   button(view, "原理图解").click();
   assert.equal(one(guide, ".ekdp-cg-guide-body").hidden, false);
   assert.equal(one(guide, '[data-ekdp-flow="keepalive"]').hidden, false);
+  assert.match(text(guide), /K3\.2 Flash.*临时副本.*原会话以你下次提问/);
   button(guide, "多账号直切接力").click();
   assert.equal(one(guide, '[data-ekdp-flow="accounts"]').hidden, false);
   assert.equal(one(guide, '[data-ekdp-flow="keepalive"]').hidden, true);
@@ -613,10 +614,11 @@ test("reading history and receipts has independent error and retry states, and l
   h.emit("automation", { kind: "recovery" });
   await until(() => receiptReads === 2);
   assert.equal(h.requests("cache.receipts")[0]?.signal?.aborted, true);
-  fresh.resolve([receipt("新会话回执")]);
+  fresh.resolve([receipt("新会话回执"), { ...receipt("副本测试"), forkProbe: true, note: "保活副本读取了缓存", savedTokens: 0 }]);
   first.resolve([receipt("过期会话回执")]);
   await until(() => text(dashboard).includes("新会话回执"));
   assert.doesNotMatch(text(dashboard), /过期会话回执/);
+  assert.match(text(dashboard), /保活命中.*副本命中.*保活副本读取了缓存/s);
   assert.match(text(dashboard), /本次省了约 11\.8K Token/);
   assert.equal(receiptReads, 2);
 

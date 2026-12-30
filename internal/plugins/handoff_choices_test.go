@@ -11,7 +11,7 @@ func TestHandoffCommitCarriesNewSessionChoices(t *testing.T) {
 	core := &pluginCoreDouble{}
 	manager, token := officialManager(t, core, []string{CapHandoff})
 	code, value := callPlugin(t, manager, token, "handoff.commit", map[string]any{
-		"text": "carry on", "mode": "plan", "cwd": "/tmp/work", "model": "kimi-k2", "title": "继续实现",
+		"text": "carry on", "mode": "plan", "cwd": "/tmp/work", "model": "kimi-k2", "title": "继续实现", "thinking": "deep",
 	})
 	if code != http.StatusOK {
 		t.Fatalf("handoff.commit => %d %#v", code, value)
@@ -20,7 +20,7 @@ func TestHandoffCommitCarriesNewSessionChoices(t *testing.T) {
 	if last.action != "handoff" {
 		t.Fatalf("handoff did not reach the native action: %#v", last)
 	}
-	if last.payload["cwd"] != "/tmp/work" || last.payload["model"] != "kimi-k2" || last.payload["title"] != "继续实现" {
+	if last.payload["cwd"] != "/tmp/work" || last.payload["model"] != "kimi-k2" || last.payload["title"] != "继续实现" || last.payload["thinking"] != "deep" {
 		t.Fatalf("new-session choices were dropped: %#v", last.payload)
 	}
 }
@@ -31,7 +31,7 @@ func TestHandoffCommitToAnExistingSessionIgnoresNewSessionChoices(t *testing.T) 
 	core := &pluginCoreDouble{}
 	manager, token := officialManager(t, core, []string{CapHandoff})
 	code, value := callPlugin(t, manager, token, "handoff.commit", map[string]any{
-		"targetId": "s1", "text": "carry on", "cwd": "/tmp/work", "model": "kimi-k2", "title": "继续实现",
+		"targetId": "s1", "text": "carry on", "cwd": "/tmp/work", "model": "kimi-k2", "title": "继续实现", "thinking": "deep",
 	})
 	if code != http.StatusOK {
 		t.Fatalf("handoff.commit => %d %#v", code, value)
@@ -40,7 +40,7 @@ func TestHandoffCommitToAnExistingSessionIgnoresNewSessionChoices(t *testing.T) 
 	if last.payload["targetId"] != "s1" {
 		t.Fatalf("the target was lost: %#v", last.payload)
 	}
-	for _, key := range []string{"cwd", "model", "title"} {
+	for _, key := range []string{"cwd", "model", "title", "thinking"} {
 		if _, present := last.payload[key]; present {
 			t.Fatalf("an existing target carried %s: %#v", key, last.payload)
 		}
@@ -53,13 +53,13 @@ func TestHandoffPreviewReachesThePlugin(t *testing.T) {
 	core := &pluginCoreDouble{}
 	manager, token := officialManager(t, core, []string{CapHandoff})
 	code, value := callPlugin(t, manager, token, "handoff.preview", map[string]any{
-		"text": "carry on", "cwd": "/tmp/work", "model": "kimi-k2", "title": "继续实现",
+		"text": "carry on", "cwd": "/tmp/work", "model": "kimi-k2", "title": "继续实现", "thinking": "deep",
 	})
 	if code != http.StatusOK {
 		t.Fatalf("handoff.preview => %d %#v", code, value)
 	}
 	preview := value["value"].(map[string]any)
-	if preview["cwd"] != "/tmp/work" || preview["model"] != "kimi-k2" || preview["title"] != "继续实现" {
+	if preview["cwd"] != "/tmp/work" || preview["model"] != "kimi-k2" || preview["title"] != "继续实现" || preview["thinking"] != "deep" {
 		t.Fatalf("preview lost the choices: %#v", preview)
 	}
 	// The preview is answered locally; it must not touch the core.

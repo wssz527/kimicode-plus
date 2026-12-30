@@ -1,5 +1,5 @@
 import { BUILTIN_TEMPLATES, EXAMPLE_GOALS, GATE_MODES, HANDOFF_MODES, MAX_STAGES, MIN_STAGES, PROMPT_VARIABLES, TARGET_MODES, renderTemplatePrompt } from "../model/templates.js";
-import { formatModelOptionLabel, modelSelectionLabel, recommendStageModels } from "../model/model-match.js";
+import { formatModelOptionLabel, modelSelectionLabel, recommendStageModels, validateStageEffort } from "../model/model-match.js";
 import { errorText, truncateText } from "../model/text.js";
 import { CHEVRON_DOWN_ICON, FOLDER_ICON, PLAY_ICON, PLUS_ICON, SPARKLE_ICON, el, makeSvg, renderTemplateChainPreview, shortDirLabel } from "./dom.js";
 
@@ -22,6 +22,8 @@ export function createBuilderView({ ctx, state, notify, resolveSessionCwd, effec
     const stage = stages[stageIdx];
     const suggestions = recommendStageModels(stages, state.models);
     const modelFor = (item, index) => effectiveStageModel(item, suggestions[index]);
+    const effortChecks = stages.map((st, idx) => validateStageEffort(st, state.models, idx, modelFor(st, idx)));
+    const blockingEffortError = effortChecks.find(item => !item.valid) || null;
     const executionText = () => describeExecution(stages, Boolean(state.draftBaseSessionId || state.activeSessionId));
     const execution = el(doc, "p", { class: "rl-execution-copy", text: executionText() });
     const isBuiltin = BUILTIN_TEMPLATES.some(item => item.id === tpl.id);
@@ -74,6 +76,28 @@ export function createBuilderView({ ctx, state, notify, resolveSessionCwd, effec
       return opts;
     };
 
+    const effortSelect = (item, index, advanced = false) => {
+      const { effort, supportedEfforts, valid } = effortChecks[index];
+      return el(doc, "select", {
+        class: `rl-select${advanced ? "" : " rl-stage-inline-select"}${valid ? "" : " is-invalid"}`,
+        "aria-label": `第 ${index + 1} 步「${item.name}」思考程度`,
+        "aria-invalid": String(!valid), value: effort,
+        disabled: !supportedEfforts.length && !effort,
+        "data-rl-focus": `effort-${advanced ? "adv-" : ""}${item.id}`,
+        onChange: event => {
+          if (event.target.value) item.effort = event.target.value;
+          else delete item.effort;
+          state.error = "";
+          markDirty();
+          notify("builder");
+        },
+      }, [
+        el(doc, "option", { value: "", text: "跟随模型默认" }),
+        !valid ? el(doc, "option", { value: effort, text: `${effort}（不支持）`, disabled: true }) : null,
+        ...supportedEfforts.map(value => el(doc, "option", { value, text: value })),
+      ]);
+    };
+
     const pipelineItems = [];
     let selectedNodeTitleEl = null;
     stages.forEach((st, idx) => {
@@ -99,9 +123,10 @@ export function createBuilderView({ ctx, state, notify, resolveSessionCwd, effec
       if (idx === stageIdx) selectedNodeTitleEl = nodeTitleEl;
       const execHint = st.target === "new_session" ? "新开独立对话" : "沿用当前对话";
       const plannedModel = modelFor(st, idx);
+      const effortCheck = effortChecks[idx];
       const gateLabel = idx > 0 && st.gate === "manual_confirm" ? "暂停等你确认" : "自动推进";
       pipelineItems.push(el(doc, "div", {
-        class: `rl-stage-card${idx === stageIdx && state.advancedOpen ? " selected" : ""}`,
+        class: `rl-stage-card${idx === stageIdx && state.advancedOpen ? " selected" : ""}${!effortCheck.valid ? " is-invalid" : ""}`,
       }, [
         el(doc, "div", { class: "rl-stage-node-top" }, [
           el(doc, "div", { class: "rl-stage-head-left" }, [
@@ -124,10 +149,15 @@ export function createBuilderView({ ctx, state, notify, resolveSessionCwd, effec
             onChange: e => {
               st.model = e.target.value;
               st.modelPicked = true;
+              state.error = "";
               markDirty();
               notify("builder");
             },
           }, buildModelOptions(plannedModel)),
+        ]),
+        el(doc, "label", { class: "rl-stage-inline-field" }, [
+          el(doc, "span", { class: "rl-stage-inline-label", text: "思考程度" }),
+          effortSelect(st, idx),
         ]),
         el(doc, "div", { class: "rl-stage-foot" }, [
           suggestions[idx]?.modelId === plannedModel && !st.modelPicked
@@ -182,6 +212,7 @@ export function createBuilderView({ ctx, state, notify, resolveSessionCwd, effec
           state.models.length > 1 ? el(doc, "button", {
             type: "button", class: "rl-btn", text: "一键套用模型建议", onClick: () => {
               stages.forEach((item, index) => { item.model = suggestions[index]?.modelId || ""; item.modelPicked = false; });
+              state.error = "";
               markDirty();
               notify("builder");
             },
@@ -322,6 +353,7 @@ export function createBuilderView({ ctx, state, notify, resolveSessionCwd, effec
             ])
           : null,
       ]),
+      blockingEffortError ? el(doc, "div", { class: "rl-banner error", role: "alert", text: blockingEffortError.message }) : null,
       el(doc, "div", { class: "rl-launch-bar" }, [
         el(doc, "div", { class: "rl-launch-summary" }, [
           el(doc, "strong", { text: `即将运行：${tpl.name}` }),
@@ -330,7 +362,7 @@ export function createBuilderView({ ctx, state, notify, resolveSessionCwd, effec
         el(doc, "button", {
           type: "button",
           class: "rl-btn primary lg",
-          disabled: Boolean(state.activeController),
+          disabled: Boolean(state.activeController) || Boolean(blockingEffortError),
           onClick: () => {
             if (!String(state.draftGoal || "").trim()) {
               state.goalHighlight = true;
@@ -375,7 +407,10 @@ export function createBuilderView({ ctx, state, notify, resolveSessionCwd, effec
       el(doc, "span", { class: "rl-label" }, Array.isArray(label) ? label : [label]),
       el(doc, "select", { class: "rl-select", value: key === "model" ? modelFor(stage, stageIdx) : stage[key], "data-rl-focus": `${key}-${stage.id}`, onChange: event => {
         stage[key] = event.target.value;
-        if (key === "model") stage.modelPicked = true;
+        if (key === "model") {
+          stage.modelPicked = true;
+          state.error = "";
+        }
         markDirty();
         notify("builder");
       } }, options),
@@ -522,6 +557,10 @@ export function createBuilderView({ ctx, state, notify, resolveSessionCwd, effec
               }),
             ]),
             selectStageValue("model", "使用哪个模型", buildModelOptions(modelFor(stage, stageIdx))),
+            el(doc, "label", { class: "rl-field" }, [
+              el(doc, "span", { class: "rl-label", text: "思考程度" }),
+              effortSelect(stage, stageIdx, true),
+            ]),
             selectStageValue("target", "执行方式", modeOptions(TARGET_MODES)),
             stage.target === "new_session" ? selectStageValue("handoffMode", "新对话交接模式", modeOptions(HANDOFF_MODES)) : null,
             stageIdx > 0

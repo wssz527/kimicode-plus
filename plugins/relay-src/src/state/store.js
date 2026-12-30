@@ -1,5 +1,5 @@
 import { BUILTIN_TEMPLATES, MAX_STAGES, MIN_STAGES, normalizeStage, normalizeTemplate, validateTemplate } from "../model/templates.js";
-import { availableModels, modelSelectionLabel, recommendStageModels } from "../model/model-match.js";
+import { availableModels, modelSelectionLabel, recommendStageModels, validateStageEffort } from "../model/model-match.js";
 import { MAX_CUSTOM_TEMPLATES } from "../model/storage-budget.js";
 import { deepClone, errorText, uid } from "../model/text.js";
 
@@ -13,7 +13,8 @@ export function createStore({ ctx, state, notify, persistDraft, persistTemplates
   function prepareTemplateForRun(template) {
     const recommendations = recommendStageModels(template.stages, state.models);
     const stages = template.stages.map((stage, index) => {
-      const model = effectiveStageModel(stage, recommendations[index]);
+      const selected = effectiveStageModel(stage, recommendations[index]);
+      const model = selected || (stage.effort && validateStageEffort(stage, state.models, index, selected).model) || "";
       return { ...stage, model, modelLabel: modelSelectionLabel(state.models, model) };
     });
     return { ...template, stages };

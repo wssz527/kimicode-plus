@@ -1,8 +1,14 @@
 diff --git a/vendor/content/pet-panel.js b/vendor/content/pet-panel.js
-index fdcfc1f..fa1c3eb 100644
+index da2ac9c..ed7b5f1 100644
 --- a/vendor/content/pet-panel.js
 +++ b/vendor/content/pet-panel.js
-@@ -9,16 +9,14 @@
+@@ -1,4 +1,4 @@
+-import { REFRESH, visibleInterval } from '../refresh.js';
++import { REFRESH } from '../refresh.js';
+ /**
+  * 宠物域
+  *
+@@ -10,16 +10,14 @@ import { REFRESH, visibleInterval } from '../refresh.js';
   */
 
  import { panel } from './panel-state.js';
@@ -21,7 +27,7 @@ index fdcfc1f..fa1c3eb 100644
  const PET_IDLE_ANIM = 'paopao';
  const PET_LOADING_ANIM = 'loading';
  const PET_DONE_ANIM = 'stars';
-@@ -36,6 +34,7 @@ const PET_TOGGLE_ANIMS = [
+@@ -37,6 +35,7 @@ const PET_TOGGLE_ANIMS = [
  const PET_IDLE_AMBIENT_ANIMS = ['wink', 'look_right_stop'];
  const PET_IDLE_AMBIENT_MIN_MS = 8_000;
  const PET_IDLE_AMBIENT_JITTER_MS = 10_000;
@@ -29,7 +35,7 @@ index fdcfc1f..fa1c3eb 100644
 
  let petRive = null;
  let petCanvasEl = null;
-@@ -52,6 +51,19 @@ let petTurnSince = 0;
+@@ -53,6 +52,19 @@ let petTurnSince = 0;
  // 状态时钟：进入当前状态的时间点与 1s 计时器
  let petStatusSince = Date.now();
  let petClockTimer = null;
@@ -49,15 +55,15 @@ index fdcfc1f..fa1c3eb 100644
 
  const PET_CLOCK_STATUSES = ['thinking', 'executing', 'replying', 'subagent', 'ratelimit'];
 
-@@ -81,39 +93,73 @@ let deps = {
+@@ -84,38 +96,73 @@ let deps = {
 
  export function initPet(nextDeps) {
    deps = { ...deps, ...nextDeps };
 +  petResetRiveRetry();
 +  petDisposed = false;
 +  petMounted = false;
-+  petStatus = "idle";
-+  petMotion = "";
++  petStatus = 'idle';
++  petMotion = '';
 +  petStarsVisible = false;
 +  petReturnToBase = false;
 +  petLoaded = false;
@@ -84,16 +90,17 @@ index fdcfc1f..fa1c3eb 100644
 +
  function petClockStart() {
 -  if (petClockTimer) return;
+-  petClockTimer = visibleInterval(petClockTick, REFRESH.clock, { resume: true });
 +  if (petClockTimer || !petClockAllowed()) return;
-   petClockTimer = setInterval(petClockTick, 1_000);
-   petClockTick();
- }
-
++  petClockTimer = setInterval(petClockTick, REFRESH.clock);
++  petClockTick();
++}
++
 +function petClockStop() {
 +  if (petClockTimer) clearInterval(petClockTimer);
 +  petClockTimer = null;
-+}
-+
+ }
+
  export function petClockTick() {
 -  if (!panel.els?.petClock || !panel.els.petClockNum) return;
 +  if (!petClockAllowed() || !panel.els?.petClock || !panel.els.petClockNum) return;
@@ -130,14 +137,14 @@ index fdcfc1f..fa1c3eb 100644
 -  panel.els.petClockNum.textContent = h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
 -  if (panel.els.petAmpm) panel.els.petAmpm.textContent = '';
 +  if (panel.els.petClock.hidden !== false) panel.els.petClock.hidden = false;
-+  // 判重只看真实 DOM（petWriteText 的 textContent 比较）：结构重建/canvas-hint
++  // 判重只看真实 DOM（petWriteText 的 textContent 比较）：结构重建/cache-hint
 +  // 直接改写节点后，同一分钟字符串也要能写回去；分钟未变且 DOM 一致时不重写
 +  petWriteText(panel.els.petClockNum, clock);
 +  petWriteText(panel.els.petAmpm, ampm);
  }
 
  // 计时起点的读/写：同页切会话时由会话缓存域保存与恢复（计时连续）
-@@ -123,22 +169,24 @@ export function getPetStatusSince() {
+@@ -125,22 +172,24 @@ export function getPetStatusSince() {
 
  export function setPetStatusSince(timestamp) {
    petStatusSince = timestamp;
@@ -166,7 +173,7 @@ index fdcfc1f..fa1c3eb 100644
  }
 
  function petClearIdleAmbient() {
-@@ -148,12 +196,11 @@ function petClearIdleAmbient() {
+@@ -150,12 +199,11 @@ function petClearIdleAmbient() {
 
  function petScheduleIdleAmbient() {
    petClearIdleAmbient();
@@ -181,7 +188,7 @@ index fdcfc1f..fa1c3eb 100644
        petScheduleIdleAmbient();
        return;
      }
-@@ -164,8 +211,301 @@ function petScheduleIdleAmbient() {
+@@ -166,8 +214,301 @@ function petScheduleIdleAmbient() {
    }, delay);
  }
 
@@ -484,7 +491,7 @@ index fdcfc1f..fa1c3eb 100644
    petClearIdleAmbient();
    try {
      petSwitchingMotion = true;
-@@ -173,7 +513,7 @@ function petPlayMotion(name, { returnToBase = false } = {}) {
+@@ -175,7 +516,7 @@ function petPlayMotion(name, { returnToBase = false } = {}) {
      petRive.stop();
      petRive.play(name);
      petMotion = name;
@@ -493,7 +500,7 @@ index fdcfc1f..fa1c3eb 100644
    } catch (error) {
      console.warn('[Kimi Status] 吉祥物动画切换失败', error);
    } finally {
-@@ -182,10 +522,11 @@ function petPlayMotion(name, { returnToBase = false } = {}) {
+@@ -184,10 +525,11 @@ function petPlayMotion(name, { returnToBase = false } = {}) {
  }
 
  function petBaseMotion() {
@@ -506,7 +513,7 @@ index fdcfc1f..fa1c3eb 100644
    // 星星粒子还挂着：先播 nostars 让它们退场，再回到基底。
    // 覆盖 stars 自然结束与 stars 被打断两条路径（被打断时粒子停留中途帧）
    if (petStarsVisible && petMotion !== PET_DONE_OUTRO_ANIM) {
-@@ -193,6 +534,19 @@ function petPlayBase() {
+@@ -195,6 +537,19 @@ function petPlayBase() {
      return;
    }
    const desired = petBaseMotion();
@@ -526,7 +533,7 @@ index fdcfc1f..fa1c3eb 100644
    if (petMotion === desired && petRive?.playingAnimationNames?.includes(desired)) return;
    petPlayMotion(desired);
  }
-@@ -237,107 +591,25 @@ export function petHandleToggle() {
+@@ -245,107 +600,25 @@ export function petHandleToggle() {
 
  // Stars 只由真实 turn 生命周期触发，播放完回到当前基底动画。
  function petPlayDoneEffect() {
@@ -644,7 +651,7 @@ index fdcfc1f..fa1c3eb 100644
      // 重复状态只刷新颜色，不能打断正在播放的 Stars / 点击动作；
      // loading 自然结束后的续播由唯一的 onStop 分支负责。
      petApplyAppearance();
-@@ -345,6 +617,7 @@ export function petUpdateStatus(display) {
+@@ -353,6 +626,7 @@ export function petUpdateStatus(display) {
    }
    const previous = petStatus;
    petStatus = display;
@@ -652,7 +659,7 @@ index fdcfc1f..fa1c3eb 100644
    // 计时不被工具调用打断：仅在「非回答状态 → 回答状态」或进入非回答状态时重置起点；
    // 思考↔回复↔调用↔子代理↔限流之间切换属于同一轮回答，连续计时
    if (PET_ANSWER_STATUSES.includes(display) && !PET_ANSWER_STATUSES.includes(previous)) {
-@@ -354,26 +627,21 @@ export function petUpdateStatus(display) {
+@@ -362,26 +636,21 @@ export function petUpdateStatus(display) {
    }
    petClockTick();
    petSyncState();
@@ -661,7 +668,7 @@ index fdcfc1f..fa1c3eb 100644
 
  // 页面销毁时清理宠物域持有的定时器与实例（content.js dispose 调用）
  export function disposePet() {
--  if (petClockTimer) clearInterval(petClockTimer);
+-  if (petClockTimer) petClockTimer();
 -  petClockTimer = null;
 +  petDisposed = true;
 +  petMounted = false;
@@ -689,48 +696,3 @@ index fdcfc1f..fa1c3eb 100644
    petCancelTurn();
    roamPetStop();
  }
-@@ -414,7 +682,7 @@ export async function roamPetStart() {
-     roamPet = instance;
-     roamPetSetStatus(getDisplayedAgentStatus() || 'idle');
-   } catch (error) {
--    console.warn('[Kimi Status] 桌面宠物加载失败', error);
-+    console.warn('[Kimi Status] 桌宠加载失败', error);
-   } finally {
-     roamPetStarting = false;
-   }
-@@ -456,7 +724,7 @@ export async function roamPetLoadConfig() {
-     roamPetScale = roamPetClampScale(stored[PET_SCALE_STORAGE_KEY]);
-     roamPetAssetUrl = await roamPetFetchAsset();
-   } catch (error) {
--    console.warn('[Kimi Status] 读取桌面宠物配置失败', error);
-+    console.warn('[Kimi Status] 读取桌宠配置失败', error);
-     roamPetEnabledFlag = false;
-   }
-   if (deps.isDisposed()) return;
-@@ -482,7 +750,7 @@ export function roamPetApplyDesktopConfig(config) {
-   else if (!enabled) roamPetStop();
- }
-
--// 经 background 从素材库取当前宠物的 data URL（未安装/未选择时为空串）
-+// 经 background 从素材库取当前宠物的 data URL（未安装/未选择时返回空串）
- async function roamPetFetchAsset() {
-   if (deps.isDisposed()) return '';
-   try {
-@@ -499,7 +767,7 @@ export function handlePetStorageChanged(changes) {
-   if (changes[ROAM_PET_STORAGE_KEY]) {
-     roamPetApplyEnabled(changes[ROAM_PET_STORAGE_KEY].newValue === true);
-   }
--  // 切换当前宠物（popup 素材库点「切换」/新装/删除后落到下一只）：重新取图重建
-+  // 切换当前宠物（popup 素材库点「切换」或新装/删除后落到下一只）：重新取图重建
-   if (changes[PET_ACTIVE_ID_STORAGE_KEY]) {
-     roamPetFetchAsset().then((assetUrl) => {
-       if (deps.isDisposed()) return;
-@@ -508,7 +776,7 @@ export function handlePetStorageChanged(changes) {
-       roamPetStart();
-     });
-   }
--  // 宠物大小：重建宠物生效
-+  // 宠物大小：重建生效
-   if (changes[PET_SCALE_STORAGE_KEY]) {
-     roamPetScale = roamPetClampScale(changes[PET_SCALE_STORAGE_KEY].newValue);
-     if (!deps.isDisposed()) { roamPetStop(); roamPetStart(); }

@@ -25,12 +25,24 @@ function stepPayload(step) {
   };
 }
 
+function messageSeq(message) {
+  const raw = message?.seq ?? message?.payload?.seq;
+  if (raw == null || raw === '') return null;
+  const seq = Number(raw);
+  return Number.isFinite(seq) ? seq : null;
+}
+
 function event(message, agentId, type, payload) {
+  const seq = messageSeq(message);
+  const rawWsSeq = message?.seq;
+  const wsSeq = rawWsSeq != null && rawWsSeq !== '' && Number.isFinite(Number(rawWsSeq)) ? Number(rawWsSeq) : null;
   return {
     type,
     session_id: message.session_id,
     agent_id: agentId,
     timestamp: message.timestamp ?? message.event_created_at,
+    ...(seq != null ? { seq } : {}),
+    ...(wsSeq != null ? { wsSeq } : {}),
     payload,
     kcmTranscript: true
   };
@@ -84,6 +96,9 @@ export function transcriptEvents(message) {
 }
 
 const PROTOCOL3_CACHE_LIMIT = 500;
+const PROTOCOL3_TERMINAL_STEP_OUTCOMES = new Set([
+  'completed', 'succeeded', 'failed', 'aborted', 'interrupted', 'error'
+]);
 
 function rememberBounded(map, key, value) {
   map.delete(key);
@@ -95,26 +110,22 @@ function protocol3StepKey(agentId, turnId, stepIndex) {
   return `${agentId}\0${turnId}\0${stepIndex}`;
 }
 
-function protocol3Timing(timing, step, hints) {
-  let streamDuration = timing?.stream_ms;
-  if (streamDuration == null && Number.isFinite(hints?.firstContentAt)) {
-    const streamEnd = hints.firstToolAt ?? Date.parse(step?.ended_at || '');
-    const duration = streamEnd - hints.firstContentAt;
-    if (Number.isFinite(duration) && duration >= 0) streamDuration = duration;
-  }
-  if (!timing && streamDuration == null) return undefined;
+// 与官方调试 TPS 同口径：只用真实 stream_ms，不用项目时间戳估算流式耗时
+function protocol3Timing(timing) {
+  if (!timing) return undefined;
   return {
-    llmFirstTokenLatencyMs: timing?.first_token_ms ?? timing?.server_first_token_ms,
-    llmStreamDurationMs: streamDuration,
-    llmServerDecodeMs: timing?.server_decode_ms
+    llmFirstTokenLatencyMs: timing.first_token_ms ?? timing.server_first_token_ms,
+    llmStreamDurationMs: timing.stream_ms,
+    llmServerDecodeMs: timing.server_decode_ms
   };
 }
 
 export function createProtocol3Transcript() {
   const modelsByAgent = new Map();
   const timingByStep = new Map();
-  const timingHintsByStep = new Map();
+  const completedSteps = new Set();
   const itemTypes = new Map();
+  const itemSteps = new Map();
   const agentIds = new Set(['main']);
 
   function noteAgent(agentId) {
@@ -126,26 +137,17 @@ export function createProtocol3Transcript() {
   }
 
   function noteItem(message, turnId, item) {
-    if (!item || typeof item !== 'object') return;
+    if (!item || typeof item !== 'object' || item.type === 'model_context') return;
     const agentId = message.agent_id || 'main';
     if (item.item_id) {
       rememberBounded(itemTypes, protocol3StepKey(agentId, turnId, item.item_id), item.type);
+      if (item.step_index != null) {
+        rememberBounded(itemSteps, protocol3StepKey(agentId, turnId, item.item_id), item.step_index);
+      }
     }
     if (item.step_index != null) {
       const stepKey = protocol3StepKey(agentId, turnId, item.step_index);
       if (item.debug?.timing) rememberBounded(timingByStep, stepKey, item.debug.timing);
-      const hints = timingHintsByStep.get(stepKey) || {};
-      if (item.type === 'reasoning' || item.type === 'assistant_message') {
-        const contentAt = Date.parse(item.created_at || item.started_at || '');
-        if (Number.isFinite(contentAt)) {
-          hints.firstContentAt = Math.min(hints.firstContentAt ?? Infinity, contentAt);
-        }
-      }
-      if (item.type === 'tool_call') {
-        const toolAt = Date.parse(item.started_at || item.created_at || '');
-        if (Number.isFinite(toolAt)) hints.firstToolAt = Math.min(hints.firstToolAt ?? Infinity, toolAt);
-      }
-      rememberBounded(timingHintsByStep, stepKey, hints);
     }
   }
 
@@ -155,9 +157,11 @@ export function createProtocol3Transcript() {
 
   function protocol3StepEvent(message, turnId, step) {
     if (!step || typeof step !== 'object' || !step.usage) return null;
+    if (!PROTOCOL3_TERMINAL_STEP_OUTCOMES.has(step.outcome)) return null;
     const agentId = message.agent_id || 'main';
-    const timing = timingByStep.get(protocol3StepKey(agentId, turnId, step.index));
-    return event(message, agentId, 'turn.step.completed', {
+    const key = protocol3StepKey(agentId, turnId, step.index);
+    const timing = timingByStep.get(key);
+    const converted = event(message, agentId, 'turn.step.completed', {
       usage: step.usage,
       model: modelsByAgent.get(agentId),
       stepId: `${turnId}.${step.index}`,
@@ -165,11 +169,23 @@ export function createProtocol3Transcript() {
       ordinal: step.index,
       state: step.outcome,
       finishReason: step.finish_reason,
-      llmTiming: protocol3Timing(
-        timing,
-        step,
-        timingHintsByStep.get(protocol3StepKey(agentId, turnId, step.index))
-      )
+      llmTiming: protocol3Timing(timing)
+    });
+    if (completedSteps.size >= PROTOCOL3_CACHE_LIMIT) {
+      completedSteps.delete(completedSteps.values().next().value);
+    }
+    completedSteps.add(key);
+    return converted;
+  }
+
+  function timingBackfillEvent(message, agentId, turnId, stepIndex, timing) {
+    if (stepIndex == null || !timing) return null;
+    if (!completedSteps.has(protocol3StepKey(agentId, turnId, stepIndex))) return null;
+    return event(message, agentId, 'turn.step.timing', {
+      stepId: `${turnId}.${stepIndex}`,
+      turnId,
+      ordinal: stepIndex,
+      llmTiming: protocol3Timing(timing)
     });
   }
 
@@ -209,11 +225,14 @@ export function createProtocol3Transcript() {
     for (const key of timingByStep.keys()) {
       if (key.startsWith(prefix)) timingByStep.delete(key);
     }
+    for (const key of completedSteps) {
+      if (key.startsWith(prefix)) completedSteps.delete(key);
+    }
     for (const key of itemTypes.keys()) {
       if (key.startsWith(prefix)) itemTypes.delete(key);
     }
-    for (const key of timingHintsByStep.keys()) {
-      if (key.startsWith(prefix)) timingHintsByStep.delete(key);
+    for (const key of itemSteps.keys()) {
+      if (key.startsWith(prefix)) itemSteps.delete(key);
     }
   }
 
@@ -259,13 +278,32 @@ export function createProtocol3Transcript() {
     }
     if (message.type === 'item.started' || message.type === 'item.ended') {
       noteItem(message, message.turn_id, message.item);
-      if (message.item?.type !== 'tool_call') return [];
-      return [event(
+      const stepIndex = message.item?.type === 'model_context'
+        ? undefined
+        : (message.item?.step_index
+          ?? itemSteps.get(protocol3StepKey(agentId, message.turn_id, message.item?.item_id)));
+      const timingEvent = message.type === 'item.ended'
+        ? timingBackfillEvent(message, agentId, message.turn_id, stepIndex, message.item?.debug?.timing)
+        : null;
+      if (message.item?.type !== 'tool_call') return timingEvent ? [timingEvent] : [];
+      const converted = event(
         message,
         agentId,
         message.type === 'item.started' ? 'tool.call.started' : 'tool.result',
         {}
-      )];
+      );
+      return timingEvent ? [converted, timingEvent] : [converted];
+    }
+    if (message.type === 'item.updated') {
+      const turnId = message.turn_id;
+      const itemId = message.item_id;
+      if (turnId == null || !itemId || !message.set?.debug?.timing) return [];
+      const stepIndex = itemSteps.get(protocol3StepKey(agentId, turnId, itemId));
+      if (stepIndex != null) {
+        rememberBounded(timingByStep, protocol3StepKey(agentId, turnId, stepIndex), message.set.debug.timing);
+      }
+      const timingEvent = timingBackfillEvent(message, agentId, turnId, stepIndex, message.set.debug.timing);
+      return timingEvent ? [timingEvent] : [];
     }
     if (message.type === 'item.delta') {
       const itemType = itemTypes.get(protocol3StepKey(agentId, message.turn_id, message.item_id));
@@ -278,10 +316,12 @@ export function createProtocol3Transcript() {
       return [];
     }
     if (message.type === 'session_event' && message.payload && typeof message.payload === 'object') {
+      const seq = messageSeq(message);
       return [{
         ...message.payload,
-        session_id: message.session_id,
+        session_id: message.session_id || message.payload.session_id,
         timestamp: message.timestamp,
+        ...(seq != null ? { seq } : {}),
         kcmTranscript: true
       }];
     }

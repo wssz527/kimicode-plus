@@ -162,10 +162,13 @@ export function createRightPanel({ ctx, state, surfaceDraws, surfaceHosts, apply
               }
               const activeId = ctx.sessions?.activeId?.() || ctx.activeSessionId?.() || state.activeSessionId || "";
               const cwd = resolveSessionCwd(activeId) || state.draftCwd;
-              state.draftGoal = goal;
-              state.rightQuickGoal = "";
-              persistDraft();
-              startNewRelay(quickTpl, goal, cwd, activeId);
+              const previousGoal = state.draftGoal;
+              startNewRelay(quickTpl, goal, cwd, activeId, () => {
+                if (state.rightQuickGoal.trim() !== goal) return;
+                if (state.draftGoal === previousGoal) state.draftGoal = goal;
+                state.rightQuickGoal = "";
+                persistDraft();
+              });
             },
           }, [makeSvg(doc, PLAY_ICON, 12), isLive ? "已有接力运行中" : "开始接力"]),
           el(doc, "button", {

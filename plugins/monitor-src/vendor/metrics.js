@@ -1,10 +1,36 @@
 'use strict';
 
-const MIN_SPEED_DURATION_MS = 100;
+const MIN_SPEED_DURATION_MS = 50;
 
 function toNonNegativeInteger(value) {
   const number = Number(value);
   return Number.isFinite(number) && number > 0 ? Math.floor(number) : 0;
+}
+
+/* ---------- 外部名称（模型 / 代理 / 会话 id）作键的安全字典读写 ---------- */
+
+function hasOwnKey(object, key) {
+  return object != null && Object.hasOwn(object, key);
+}
+
+function getOwnKey(object, key) {
+  return hasOwnKey(object, key) ? object[key] : undefined;
+}
+
+// 普通对象上的 '__proto__' 赋值会走 Object.prototype 的 setter 改原型而非建自有键；
+// 用 defineProperty 保证无论目标是 {} 还是 Object.create(null) 都落为自有数据属性。
+function setOwnKey(object, key, value) {
+  if (key === '__proto__') {
+    Object.defineProperty(object, key, {
+      value,
+      writable: true,
+      enumerable: true,
+      configurable: true
+    });
+  } else {
+    object[key] = value;
+  }
+  return value;
 }
 
 function firstDefined(source, keys) {
@@ -92,7 +118,10 @@ function modelKeyOf(model, modelAlias = '') {
  *  （mergeModelUsage 的 mapKey / modelKeyOf）。 */
 function addModelUsage(models, model, usage) {
   const key = typeof model === 'string' && model.trim() ? model.trim() : '';
-  const bucket = models[key] || (models[key] = { ...emptyUsageBucket(), records: 0 });
+  let bucket = getOwnKey(models, key);
+  if (!bucket || typeof bucket !== 'object') {
+    bucket = setOwnKey(models, key, { ...emptyUsageBucket(), records: 0 });
+  }
   addUsageToBucket(bucket, usage);
   bucket.records += 1;
   return key;
@@ -103,7 +132,10 @@ function addModelUsage(models, model, usage) {
 function mergeModelUsage(target, source, mapKey = null) {
   for (const [model, bucket] of Object.entries(source || {})) {
     const key = mapKey ? mapKey(model) : model;
-    const into = target[key] || (target[key] = { ...emptyUsageBucket(), records: 0 });
+    let into = getOwnKey(target, key);
+    if (!into || typeof into !== 'object') {
+      into = setOwnKey(target, key, { ...emptyUsageBucket(), records: 0 });
+    }
     into.input += toNonNegativeInteger(bucket?.input);
     into.output += toNonNegativeInteger(bucket?.output);
     into.cacheRead += toNonNegativeInteger(bucket?.cacheRead);
@@ -156,7 +188,7 @@ function formatPercentage(value, decimals = 1) {
 // 用本地时区而非 UTC：「今日消耗」以用户本地午夜为界，东八区清晨的用量不再算进昨天。
 function usageDayKey(date = new Date()) {
   const d = date instanceof Date ? date : new Date(date);
-  const year = d.getFullYear();
+  const year = String(d.getFullYear()).padStart(4, '0');
   const month = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
@@ -175,7 +207,7 @@ function pruneHourlyUsage(hourly, keepDays = 2, now = new Date()) {
   const cutoffKey = `${usageDayKey(cutoff)}T00`;
   const next = {};
   for (const [key, bucket] of Object.entries(hourly || {})) {
-    if (key >= cutoffKey) next[key] = bucket;
+    if (key >= cutoffKey) setOwnKey(next, key, bucket);
   }
   return next;
 }
@@ -187,7 +219,7 @@ function pruneDailyUsage(daily, keepDays = 90, now = new Date()) {
   const cutoffKey = usageDayKey(cutoff);
   const next = {};
   for (const [key, bucket] of Object.entries(daily || {})) {
-    if (key >= cutoffKey) next[key] = bucket;
+    if (key >= cutoffKey) setOwnKey(next, key, bucket);
   }
   return next;
 }
@@ -207,16 +239,52 @@ function sumUsageBetween(daily, startKey, endKey) {
   return total;
 }
 
-// 枚举范围内的每个本地日 key（含端点），无记录的日期也会列出，供图表补零
+// 单次按天枚举的最大跨度（含端点）：覆盖完整闰年，超出即拒绝，
+// 避免 '0001-01-01'..'9999-12-31' 这类极端范围逐日推进卡死页面
+const MAX_DAY_RANGE = 366;
+const DAY_KEY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const MS_PER_DAY = 86_400_000;
+
+// 构造公历日对应的 UTC 零点：setUTCFullYear 避免 Date.UTC 把 1–99 年映射到 1901–1999；
+// 全程用 UTC 分量运算，不受本地时区 DST 或整日日界线跳变（如 Pacific/Apia 2011-12-30）影响。
+function makeCivilDate(year, month, day) {
+  const date = new Date(0);
+  date.setUTCHours(0, 0, 0, 0);
+  date.setUTCFullYear(year, month - 1, day);
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) {
+    return null;
+  }
+  return date;
+}
+
+function formatCivilDate(date) {
+  const year = String(date.getUTCFullYear()).padStart(4, '0');
+  const month = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(date.getUTCDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+// 严格解析公历日 'YYYY-MM-DD'：拒绝非补零格式与 2 月 30 日等不存在的日期
+function parseDayKey(key) {
+  if (typeof key !== 'string') return null;
+  const match = DAY_KEY_RE.exec(key);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  return makeCivilDate(year, month, day);
+}
+
+// 枚举范围内的每个公历日 key（含端点），无记录的日期也会列出，供图表补零。
+// 非法格式、不存在的日期、start > end 或跨度超过 MAX_DAY_RANGE 时返回空数组。
 function listDayKeysBetween(startKey, endKey) {
-  const parse = (key) => {
-    const [y, m, d] = String(key).split('-').map(Number);
-    return new Date(y, (m || 1) - 1, d || 1);
-  };
+  const start = parseDayKey(startKey);
+  const end = parseDayKey(endKey);
+  if (!start || !end || end.getTime() - start.getTime() >= MAX_DAY_RANGE * MS_PER_DAY) return [];
   const keys = [];
-  const end = parse(endKey);
-  for (let d = parse(startKey); d <= end; d.setDate(d.getDate() + 1)) {
-    keys.push(usageDayKey(d));
+  for (let ms = start.getTime(); ms <= end.getTime(); ms += MS_PER_DAY) {
+    keys.push(formatCivilDate(new Date(ms)));
   }
   return keys;
 }
@@ -225,20 +293,25 @@ function listDayKeysBetween(startKey, endKey) {
 // 只依赖按天桶的 input/output，旧格式桶缺失字段按 0 处理。
 function buildHeatmapData(daily, endKey, dayCount = 90) {
   const source = daily && typeof daily === 'object' ? daily : {};
-  const count = Math.max(1, Math.floor(Number(dayCount)) || 90);
-  const [y, m, d] = String(endKey).split('-').map(Number);
-  const end = new Date(y, (m || 1) - 1, d || 1);
+  const requested = Number(dayCount);
+  const count = Number.isFinite(requested) && requested > 0
+    ? Math.min(MAX_DAY_RANGE, Math.floor(requested))
+    : (requested === 0 ? 0 : 90);
+  const end = parseDayKey(endKey);
+  if (!end || count === 0) {
+    return { weeks: [], maxTotal: 0, thresholds: [0, 0, 0, 0] };
+  }
+  const endMs = end.getTime();
   const cells = [];
   let maxTotal = 0;
   for (let i = count - 1; i >= 0; i -= 1) {
-    const date = new Date(end);
-    date.setDate(date.getDate() - i);
-    const key = usageDayKey(date);
-    const bucket = source[key];
+    const date = new Date(endMs - i * MS_PER_DAY);
+    const key = formatCivilDate(date);
+    const bucket = getOwnKey(source, key);
     const total = toNonNegativeInteger(bucket?.input) + toNonNegativeInteger(bucket?.output);
     if (total > maxTotal) maxTotal = total;
-    // getDay()：0=周日 … 6=周六；换算成周一起头的列内序号（周一=0）
-    cells.push({ key, total, weekIndex: (date.getDay() + 6) % 7 });
+    // getUTCDay()：0=周日 … 6=周六；换算成周一起头的列内序号（周一=0）
+    cells.push({ key, total, weekIndex: (date.getUTCDay() + 6) % 7 });
   }
   const thresholds = maxTotal > 0
     ? [0.2, 0.4, 0.6, 0.8].map((fraction) => maxTotal * fraction)
@@ -267,30 +340,16 @@ function formatTokenCount(value) {
   return String(number);
 }
 
-function decodeSpeed(outputTokens, durationMs) {
+function streamTokensPerSecond(outputTokens, durationMs) {
   const output = toNonNegativeInteger(outputTokens);
   const duration = Number(durationMs);
   if (!Number.isFinite(duration) || duration < MIN_SPEED_DURATION_MS || output === 0) return null;
-  return Math.round(output / (duration / 1_000));
+  return output / (duration / 1_000);
 }
 
-// 面板速度大数字：最近若干步的聚合速度（总输出 ÷ 总流式时长）。
-// 单步时长过短的离群点（缓存秒回/高速模型）不会把显示值顶到不可能的高度
-function aggregateSpeed(samples, maxSamples = 10, minDurationMs = MIN_SPEED_DURATION_MS) {
-  let totalOut = 0;
-  let totalMs = 0;
-  let counted = 0;
-  for (let i = samples.length - 1; i >= 0 && counted < maxSamples; i -= 1) {
-    const sample = samples[i];
-    const ms = Number(sample?.outMs);
-    const output = Number(sample?.output);
-    if (Number.isFinite(ms) && ms >= minDurationMs && Number.isFinite(output) && output > 0) {
-      totalOut += output;
-      totalMs += ms;
-      counted += 1;
-    }
-  }
-  return totalMs > 0 ? Math.round(totalOut / (totalMs / 1_000)) : 0;
+function decodeSpeed(outputTokens, durationMs) {
+  const rate = streamTokensPerSecond(outputTokens, durationMs);
+  return rate == null ? null : Math.round(rate);
 }
 
 function boosterBalanceYuan(wallet) {
@@ -326,10 +385,9 @@ function statusAppearance(status) {
 }
 
 // 模块 id 即排序默认值；header 是标题行（固定整宽，高度与其他模块不同）
-// 注：quotaMonth（本月额度）暂时下线——web token 方案不理想，找到更干净的通路前隐藏
 const WIDGET_MODULE_IDS = [
   'header', 'input', 'cache', 'output', 'speed', 'duration',
-  'quota5h', 'quotaWeek', 'usageChart', 'pet', 'agents', 'external'
+  'quota5h', 'quotaMonth', 'usageChart', 'pet', 'agents', 'external'
 ];
 const WIDGET_SHOW_STATES = ['full', 'mini', 'hidden'];
 const CHART_RANGES = ['day', 'week', 'month'];
@@ -340,26 +398,28 @@ const BALL_LINKS = ['none', 'console', 'subscription'];
 const DATA_LINKS = ['none', 'console', 'subscription'];
 // 额度重置时间：countdown 倒计时（3d5h）/ absolute 具体时间（08-05 15:00）
 const QUOTA_RESET_FORMATS = ['countdown', 'absolute'];
+// 上轮耗时口径：ttft 首 token 延迟（默认）/ total 上轮总耗时
+const DURATION_FORMATS = ['ttft', 'total'];
 
 function defaultWidgetConfig() {
   return {
-    version: 3,
+    version: 6,
     modules: {
       header: { show: 'hidden', span: 2, stat: 'balance', dataLink: 'subscription' },
       input: { show: 'full', span: 1 },
       cache: { show: 'full', span: 1 },
       output: { show: 'full', span: 1 },
-      speed: { show: 'full', span: 1 },
-      duration: { show: 'hidden', span: 1 },
+      speed: { show: 'full', span: 1, durationFormat: 'ttft' },
+      duration: { show: 'hidden', span: 1, durationFormat: 'ttft' },
       quota5h: { show: 'mini', span: 1, pace: true, resetFormat: 'countdown' },
-      quotaWeek: { show: 'mini', span: 1, pace: true, resetFormat: 'countdown' },
+      quotaMonth: { show: 'mini', span: 1, pace: true, resetFormat: 'countdown' },
       usageChart: { show: 'full', span: 2, chartRange: 'week' },
       pet: { show: 'mini', span: 2, stat: 'daily', sidebarTidy: true, ballLink: 'none', cacheHint: false },
       agents: { show: 'hidden', span: 2, hiddenAgents: [] },
       external: { show: 'hidden', span: 1, hiddenAccounts: [] }
     },
     orderFull: ['input', 'cache', 'output', 'speed', 'usageChart'],
-    orderMini: ['pet', 'quota5h', 'quotaWeek'],
+    orderMini: ['pet', 'quota5h', 'quotaMonth'],
     orderHidden: ['header', 'duration', 'external', 'agents']
   };
 }
@@ -380,13 +440,16 @@ function normalizeWidgetConfig(raw) {
       dataLink: legacy.balanceLink || legacy.dataLink
     };
   }
-  // v2 → v3：宠物默认从半宽改为全宽（仅迁移一次，之后的手动调整不受影响）
-  if ((!Number.isFinite(Number(source.version)) || Number(source.version) < 3) && rawModules.pet) {
-    rawModules.pet = { ...rawModules.pet, span: 2 };
-  }
+  // v4 之前没有月额度，保留所有已有模块的显式宽度。
+  const rawVersion = Number(source.version);
+  const preMonthConfig = !Number.isFinite(rawVersion) || rawVersion < 4;
 
   const modules = {};
   for (const id of WIDGET_MODULE_IDS) {
+    if (id === 'quotaMonth' && preMonthConfig) {
+      modules[id] = { ...defaults.modules.quotaMonth };
+      continue;
+    }
     const fallback = defaults.modules[id];
     const entry = rawModules[id] && typeof rawModules[id] === 'object' ? rawModules[id] : {};
     const normalized = {
@@ -420,6 +483,11 @@ function normalizeWidgetConfig(raw) {
         : fallback.sidebarTidy;
       normalized.ballLink = BALL_LINKS.includes(entry.ballLink) ? entry.ballLink : fallback.ballLink;
       normalized.cacheHint = typeof entry.cacheHint === 'boolean' ? entry.cacheHint : fallback.cacheHint;
+    }
+    if (id === 'speed' || id === 'duration') {
+      normalized.durationFormat = DURATION_FORMATS.includes(entry.durationFormat)
+        ? entry.durationFormat
+        : fallback.durationFormat;
     }
     if (id.startsWith('quota')) {
       normalized.pace = typeof entry.pace === 'boolean' ? entry.pace : fallback.pace;
@@ -455,11 +523,20 @@ function normalizeWidgetConfig(raw) {
     return stored;
   };
 
+  const orderMini = reconcile(source.orderMini, 'mini', defaults.orderMini)
+    .filter((id) => !preMonthConfig || id !== 'quotaMonth');
+  if (preMonthConfig) orderMini.push('quotaMonth');
+  // 仅迁移旧版固定区末尾的额度组。自定义位置、隐藏状态及升级后手调的宽度保持原样。
+  if ((!Number.isFinite(rawVersion) || rawVersion < 6)
+      && orderMini.at(-2) === 'quota5h' && orderMini.at(-1) === 'quotaMonth') {
+    modules.quota5h.span = 1;
+    modules.quotaMonth.span = 1;
+  }
   return {
-    version: 3,
+    version: 6,
     modules,
     orderFull: reconcile(source.orderFull, 'full', defaults.orderFull),
-    orderMini: reconcile(source.orderMini, 'mini', defaults.orderMini),
+    orderMini,
     orderHidden: reconcile(source.orderHidden, 'hidden', defaults.orderHidden)
   };
 }
@@ -482,13 +559,16 @@ export {
   buildHeatmapData,
   cacheReadPercentage,
   CHART_RANGES,
-  aggregateSpeed,
   decodeSpeed,
+  streamTokensPerSecond,
   defaultWidgetConfig,
   emptyUsageBucket,
   formatTokenCount,
   formatPercentage,
+  getOwnKey,
+  hasOwnKey,
   listDayKeysBetween,
+  MAX_DAY_RANGE,
   mergeModelUsage,
   modelKeyOf,
   modelRows,
@@ -498,6 +578,7 @@ export {
   pruneHourlyUsage,
   quotaPercentage,
   SECONDARY_MODEL_PLACEHOLDER,
+  setOwnKey,
   statusAppearance,
   sumModelBuckets,
   sumUsageBetween,

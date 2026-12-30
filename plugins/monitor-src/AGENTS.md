@@ -1,6 +1,6 @@
 # Monitor 构建源树
 
-`kimicode-plus.monitor` 1.1.11 使用 `apiVersion: 1` 和默认 `inline` 模式，是四个默认内嵌官方插件之一，支持独立签名热更新。发布包见 [Monitor](../monitor/AGENTS.md)。本目录与发布包由 Monitor 所有者维护，目录元数据和内容摘要由核心所有者同步。详见[插件改版的五项同步](../AGENTS.md#插件改版的五项同步)。
+`kimicode-plus.monitor` 1.1.12 使用 `apiVersion: 1` 和默认 `inline` 模式，是四个默认内嵌官方插件之一，支持独立签名热更新。发布包见 [Monitor](../monitor/AGENTS.md)。本目录与发布包由 Monitor 所有者维护，目录元数据和内容摘要由核心所有者同步。详见[插件改版的五项同步](../AGENTS.md#插件改版的五项同步)。
 
 ## 代码入口
 
@@ -12,7 +12,7 @@
 | `src/state/widget-config.js` | 渲染端与设置端共用存储键、字段合并、CAS 和变更通知 |
 | `src/model/status.js` | 将工作状态与额度观测映射为面板文字和灯色 |
 | `src/ui/` 与 `src/styles/` | 模块菜单键盘交互、宿主共享整理总线的所有权声明及作用域样式 |
-| `vendor/` 与 `vendor.lock` | 锁定上游 v3.8.1 的源码、样式与 Rive 资源；`patches` 字段锁定适配补丁的 SHA-256 |
+| `vendor/` 与 `vendor.lock` | 锁定上游 v4.0.2 的源码（含 `refresh.js`）、样式与 Rive 资源；`patches` 字段锁定适配补丁的 SHA-256 |
 
 ## 运行契约
 
@@ -20,6 +20,7 @@
 - 声明能力为 `metrics:read`、`ui:sidebar`、`ui:settings`、`storage`。核心动作是 `cache.summary`、`cache.history`、`cache.turns`、`quota.balances`。历史响应携带 `timeBasis=local` 时，小时桶使用本地日历字段。旧核心的无标记小时桶按 UTC 转换，显式偏移输入按实际时间转换。
 - `activity` 只累积到所属会话。侧栏焦点跟随 `ekd:active-session`，账号切换由 `ekd:account-switched` 驱动，并作废在途快照和桥内会话缓存。侧栏用 `visibilitychange` 暂停周期与补查，用挂载点可见性和模块需求控制余额。`ekd:official-config-changed` 请求重新读取可见的供应商余额。
 - 设置与侧栏通过 `ekdp-monitor-storage-changed` 同步 `kimi-statusbar.config` 和 `kimi-statusbar.mini`，优先用 SDK CAS 合并所属字段。浏览器适配只持久化 `kimi-statusbar.` 和 `kcm.` 前缀，在具备原生 Chrome 对象的宿主中以私有依赖接入。旧嵌入面按原始属性描述符管理兼容桥；清除操作只清本插件键。保留语言、宠物位置与旧日用量键以兼容迁移。
+- v6 布局沿用原 `quotaWeek` 的顺序、可见性、进度和重置格式。第二个额度条依次取月总额、代码月额、周额度，按实际窗口显示标签和进度。仅在旧布局固定区末尾的成对额度条自动改为半宽。
 - 官方旧版迁移继续通过 `internal/monitormigration` 的固定插件 ID 避免重复挂载。
 
 ## 构建与补丁

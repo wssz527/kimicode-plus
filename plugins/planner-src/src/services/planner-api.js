@@ -2,10 +2,13 @@ import { planOptions } from '../model/plan.js';
 
 export function normalizeModelItems(result) {
   return (Array.isArray(result) ? result : [])
-    .map(item => ({
-      id: String(item?.id || ""),
-      name: String(item?.name || item?.id || ""),
-    }))
+    .map(item => {
+      const id = String(item?.id || "");
+      const name = String(item?.name || item?.id || "");
+      const raw = item?.support_efforts ?? item?.supportEfforts;
+      const efforts = Array.isArray(raw) ? [...new Set(raw.filter(v => typeof v === "string").map(v => v.trim()).filter(Boolean))] : [];
+      return efforts.length ? { id, name, support_efforts: efforts } : { id, name };
+    })
     .filter(item => item.id);
 }
 
@@ -97,14 +100,21 @@ export async function renamePlannerThread(apis, threadId, title) {
  * What the plugin actually sends for a local turn. Exported so tests can
  * assert the create/configure payload without a browser. */
 export async function sendPlanMessage(api, input) {
-  const options = planOptions(input.preset, input.custom);
+  const options = planOptions(input.preset, input.custom, input.effort);
   let thread = input.thread || null;
   if (!thread) {
     thread = await api.create({ model: input.model, options });
   } else {
     thread = await api.configure(thread.id, { model: input.model, options });
   }
-  return api.send(thread.id, input.text);
+  if (!options.effort) return api.send(thread.id, input.text);
+  const id = input.thread ? input.thread.id : thread?.id;
+  const unconfirmed = new Error("核心未确认规划思考程度，草稿已保留");
+  if (typeof id !== "string" || !id.trim() || thread?.id !== id) throw unconfirmed;
+  const confirmed = () => thread?.id === id && thread.model === input.model && thread.options?.effort === options.effort && Number.isSafeInteger(thread.revision) && thread.revision > 0;
+  if (!confirmed() && api.get) thread = await api.get(id);
+  if (!confirmed()) throw unconfirmed;
+  return api.send(id, input.text, input.sourceSessionId, thread.revision);
 }
 
 export async function approvePlan(api, threadId, approvalId, allow) {

@@ -2,7 +2,7 @@
 
 | 项目 | 当前值 |
 | --- | --- |
-| 标识和版本 | `kimicode-plus.monitor` · `Monitor`（状态监控）· `1.1.11` |
+| 标识和版本 | `kimicode-plus.monitor` · `Monitor`（状态监控）· `1.1.12` |
 | 最低核心 | `minCoreVersion: 0.2.30`（宿主 `ctx.assets` 懒加载接口落地版本；核心侧更新门禁拦截更低核心） |
 | 发行 | 四个默认内嵌官方插件之一，支持独立签名热更新 |
 | API 和执行模式 | `apiVersion: 1`，默认 `inline` |

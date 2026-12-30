@@ -16,13 +16,16 @@ import {
   renderChart,
   renderPetStats,
   dataLinkOptions,
+  durationFormatOptions,
   statMenuOptions,
   updateBalance,
   updateProgress,
   updateResetText,
+  renderMonthlyQuota,
   sparkResizeObserver
 } from './render.js';
 import { petStart, petHandleToggle, petSyncRendering } from './pet-panel.js';
+import { syncCacheHint } from './cache-hint.js';
 import { start as startWalkthrough } from './walkthrough.js';
 import { t } from '../i18n.js';
 
@@ -33,9 +36,8 @@ export const CONFIG_STORAGE_KEY = 'kimi-statusbar.config';
 const MODULE_LABELS = {
   header: '标题行',
   input: '输入', cache: '缓存命中', output: '输出', speed: '速度', duration: '上轮耗时',
-  quota5h: '5h 额度', quotaWeek: '本周额度', usageChart: '消耗量', pet: '宠物', agents: '子代理',
+  quota5h: '5h 额度', quotaMonth: '本月额度', usageChart: '消耗量', pet: '宠物', agents: '子代理',
   external: '外部账户'
-  // quotaMonth: '本月额度' —— 暂时下线，见 metrics.js WIDGET_MODULE_IDS 注释
 };
 
 // 编辑模式 / 拖拽状态
@@ -98,19 +100,18 @@ const MODULE_HTML = {
     <svg class="ksb-spark ksb-spark-output" id="ksb-output-spark" viewBox="0 0 100 28" preserveAspectRatio="none"></svg>`,
   speed: () => `
     <div class="ksb-stat">
-      <span class="ksb-stat-label">${t('速度')}<span class="ksb-stat-sub" id="ksb-duration-sub" hidden><span class="ksb-duration-word">${t('上轮')}</span><span id="ksb-duration-val"></span></span></span>
+      <span class="ksb-stat-label">${t('速度')}<span class="ksb-stat-sub" id="ksb-duration-sub" hidden><span class="ksb-duration-word" id="ksb-duration-word">TTFT</span><span id="ksb-duration-val"></span></span></span>
       <span class="ksb-stat-value" id="ksb-speed-val">--</span>
     </div>
     <svg class="ksb-spark ksb-spark-speed" id="ksb-speed-spark" viewBox="0 0 100 28" preserveAspectRatio="none"></svg>`,
   duration: () => `
     <div class="ksb-stat">
-      <span class="ksb-stat-label">${t('上轮耗时')}</span>
+      <span class="ksb-stat-label" id="ksb-duration-label">${t('最近 TTFT')}</span>
       <span class="ksb-stat-value" id="ksb-duration-value">--</span>
     </div>
     <svg class="ksb-spark ksb-spark-duration" id="ksb-duration-spark" viewBox="0 0 100 28" preserveAspectRatio="none"></svg>`,
   quota5h: () => quotaModuleHTML('5h', '5h'),
-  quotaWeek: () => quotaModuleHTML('week', t('本周')),
-  // quotaMonth: quotaModuleHTML('month', '本月'), —— 暂时下线，见 metrics.js 注释
+  quotaMonth: () => quotaModuleHTML('month', t('本月')),
   pet: () => `
     <div class="ksb-pet">
       <div class="ksb-pet-clip"><canvas class="ksb-pet-canvas" id="ksb-pet-canvas" width="112" height="112"></canvas></div>
@@ -273,13 +274,15 @@ export function renderWidgetStructure() {
   applySidebarTidy();
   renderAll();
   updateBalance(panel.lastWallet);
-  for (const prefix of ['5h', 'week', 'month']) {
+  for (const prefix of ['5h']) {
     if (panel.lastQuotaPct[prefix] != null) updateProgress(prefix, panel.lastQuotaPct[prefix]);
     updateResetText(prefix, panel.quotaResetAt[prefix]);
   }
+  renderMonthlyQuota();
   renderChart();
   renderPetStats();
   petStart();
+  syncCacheHint();
 }
 
 // 配置入口：归一化后重建结构；persist 时写入 chrome.storage 供跨页面同步
@@ -305,7 +308,12 @@ export async function loadWidgetConfig() {
   if (deps.isDisposed()) return;
   try {
     const stored = await chrome.storage.local.get(CONFIG_STORAGE_KEY);
-    applyWidgetConfig(stored[CONFIG_STORAGE_KEY]);
+    const raw = stored[CONFIG_STORAGE_KEY];
+    // 旧版本归一化（含 v4/v5→v6 月卡半宽迁移）立即落盘 version: 6，
+    // 避免用户之后手动改回全宽又被下次启动的迁移回改。
+    const rawVersion = Number(raw?.version);
+    const migrated = Boolean(raw) && (!Number.isFinite(rawVersion) || rawVersion < 6);
+    applyWidgetConfig(raw, { persist: migrated });
   } catch (error) {
     console.warn('[Kimi Status] 读取面板配置失败', error);
   }
@@ -399,7 +407,9 @@ function cacheElements() {
     cachePct: byId('ksb-cache-pct'),
     speedVal: byId('ksb-speed-val'),
     durationSub: byId('ksb-duration-sub'),
+    durationWord: byId('ksb-duration-word'),
     durationVal: byId('ksb-duration-val'),
+    durationLabel: byId('ksb-duration-label'),
     durationValue: byId('ksb-duration-value'),
     agentStatus: byId('ksb-agent-status'),
     chartLabel: byId('ksb-chart-label'),
@@ -432,7 +442,6 @@ function cacheElements() {
     },
     quota: {
       '5h': { fill: byId('ksb-5h-fill'), pace: byId('ksb-5h-pace'), pct: byId('ksb-5h-pct'), reset: byId('ksb-5h-reset') },
-      week: { label: byId('ksb-week-label'), fill: byId('ksb-week-fill'), pace: byId('ksb-week-pace'), pct: byId('ksb-week-pct'), reset: byId('ksb-week-reset') },
       month: { fill: byId('ksb-month-fill'), pace: byId('ksb-month-pace'), pct: byId('ksb-month-pct'), reset: byId('ksb-month-reset') }
     }
   };
@@ -624,7 +633,7 @@ function moduleMenuHTML(id) {
     `;
   }
   const mod = panel.widgetConfig.modules[id];
-  const moduleLabel = id === 'quotaWeek' && panel.quotaPeriod === 'month' ? '本月额度' : MODULE_LABELS[id];
+  const moduleLabel = MODULE_LABELS[id];
   // 子代理列表模块内容是多行列表，不提供半宽；外部账户提供（半宽显示首个选中账户）
   const widthRow = id === 'agents'
     ? ''
@@ -638,6 +647,9 @@ function moduleMenuHTML(id) {
     : '';
   const rangeRow = id === 'usageChart'
     ? `<div class="ksb-menu-label">${t('统计范围')}</div>${menuOpts('chartRange', [['day', '24h'], ['week', '7d'], ['month', '30d']], mod.chartRange)}`
+    : '';
+  const durationFormatRow = id === 'speed' || id === 'duration'
+    ? `<div class="ksb-menu-label">${t('耗时口径')}</div>${menuOpts('durationFormat', durationFormatOptions(), mod.durationFormat || 'ttft')}`
     : '';
   const paceRow = id.startsWith('quota')
     ? `<div class="ksb-menu-label">${t('匀速参照线')}</div>${menuOpts('pace', [[true, t('显示')], [false, t('隐藏')]], mod.pace)}
@@ -658,6 +670,7 @@ function moduleMenuHTML(id) {
     : '';
   return `
     ${widthRow}
+    ${durationFormatRow}
     ${agentsRow}
     ${externalRow}
     ${statRow}
@@ -760,6 +773,10 @@ function applyMenuOption(id, kind, value) {
     next.modules[id].cacheHint = value === 'true';
   } else if (kind === 'chartRange') {
     next.modules[id].chartRange = value;
+  } else if (kind === 'durationFormat') {
+    const format = value === 'total' ? 'total' : 'ttft';
+    next.modules.speed.durationFormat = format;
+    next.modules.duration.durationFormat = format;
   } else if (kind === 'agentToggle') {
     const hidden = Array.isArray(next.modules.agents.hiddenAgents)
       ? [...next.modules.agents.hiddenAgents]

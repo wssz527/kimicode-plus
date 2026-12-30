@@ -1,4 +1,5 @@
 import { deliveryIdentity, extractBaseline, extractStageOutcome, matchQueuedDelivery, newBaselineSnapshot } from "../model/attribution.js";
+import { validateStageEffort } from "../model/model-match.js";
 import { errorText, truncateText, uid } from "../model/text.js";
 import { viewIsUsable } from "./sessions.js";
 
@@ -34,19 +35,26 @@ function assertActive(controller) {
   if (controller.aborted) throw new Error("阶段已停止追踪");
 }
 
-export function createDelivery({ ctx, state, persistRun, fetchSessionView, fetchSessionPrompts, appendRunLog }) {
+export function createDelivery({ ctx, state, refreshEnvironment, persistRun, fetchSessionView, fetchSessionPrompts, appendRunLog }) {
   async function dispatchStage(run, stageIndex, prompt, prevSessionId, controller, retrySessionId = "") {
     const stage = run.stages[stageIndex];
+    if (stage.effort && !validateStageEffort(stage, state.models, stageIndex).valid) {
+      await refreshEnvironment?.();
+      assertActive(controller);
+    }
+    const { effort, valid, message, model: resolvedModel } = validateStageEffort(stage, state.models, stageIndex);
+    if (!valid) throw new Error(message);
     const title = truncateText(`[接力 ${stageIndex + 1}/${run.stages.length}] ${stage.name}`, 100);
     const choice = { title, ...(run.cwd ? { cwd: run.cwd } : {}) };
-    const model = stage.model ? { model: stage.model } : {};
+    const model = effort ? { model: resolvedModel, thinking: effort } : stage.model ? { model: stage.model } : {};
     let sessionId = retrySessionId || (stage.target === "current_session" ? prevSessionId || run.baseSessionId : "");
     const atomicHandoff = stage.target === "new_session" && !retrySessionId && typeof ctx.handoff?.commit === "function";
     let fresh = Boolean(atomicHandoff);
     let observed = null;
     assertActive(controller);
     if (!sessionId && !atomicHandoff) {
-      const created = await ctx.core.request("sessions.create", choice);
+      const createInput = effort ? { ...choice, ...model } : choice;
+      const created = await ctx.core.request("sessions.create", createInput);
       sessionId = String(created?.id || created?.sessionId || created?.session_id || "").trim();
       if (!sessionId) throw new Error("宿主创建了对话但没有返回可用的会话 ID，本步未发送。" );
       fresh = true;
@@ -93,6 +101,11 @@ export function createDelivery({ ctx, state, persistRun, fetchSessionView, fetch
       sessionId ||= String(result?.sessionId || result?.session_id || result?.id || "").trim();
       if (!sessionId) throw new Error("宿主未返回目标会话 ID" );
     } catch (error) {
+      if (effort && error?.code === "SESSION_EFFORT_NOT_SENT") {
+        Object.assign(stage, { status: "failed", dispatchToken: "", dispatchedAtMs: 0, promptSignature: "", promptPrefixSignature: "", sentPrompt: "", deliveryUncertain: false });
+        void refreshEnvironment?.();
+        throw error;
+      }
       throw new DeliveryUncertainError(`宿主未确认收到这次投递：${errorText(error)}。请先核对目标对话。`);
     }
     if (state.disposed) return { sessionId, baseline };

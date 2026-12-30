@@ -839,8 +839,22 @@ func (s *NativeService) Action(ctx context.Context, action string, payload json.
 		}
 		return map[string]any{"items": models, "total": len(models)}, nil
 	case "sessions.create":
+		if effort := stringInput(input, "thinking"); effort != "" {
+			if err := s.checkSessionModel(ctx, stringInput(input, "model"), effort); err != nil {
+				return nil, sessionEffortNotSent(err.Error())
+			}
+		}
 		return s.createSession(ctx, input)
 	case "sessions.send":
+		if effort := stringInput(input, "thinking"); effort != "" {
+			model := stringInput(input, "model")
+			if err := s.checkSessionModel(ctx, model, effort); err != nil {
+				return nil, sessionEffortNotSent(err.Error())
+			}
+			if err := s.confirmSessionEffort(ctx, stringInput(input, "id"), model, effort); err != nil {
+				return nil, sessionEffortNotSent("无法确认所选模型和思考程度")
+			}
+		}
 		value, err := s.sendPrompt(ctx, input)
 		res := map[string]any{"sessionId": stringInput(input, "id")}
 		if ids, ok := value.(map[string]any); ok && err == nil {
@@ -3962,12 +3976,95 @@ func applyTaskFrameToCache(cache *cachedSession, frame NativeFrame) NativeFrame 
 	return frame
 }
 
+func sessionEffortNotSent(reason string) error {
+	return &NativeError{Status: http.StatusUnprocessableEntity, Code: "SESSION_EFFORT_NOT_SENT", Message: reason + "，本次未发送"}
+}
+
+func (s *NativeService) checkSessionModel(ctx context.Context, model, effort string) error {
+	if model == "" {
+		if effort != "" {
+			return errors.New("请先选择支持该思考程度的模型")
+		}
+		return nil
+	}
+	catalog, err := s.kap.Models(ctx)
+	if err != nil {
+		return errors.New("无法核对模型列表，请稍后重试")
+	}
+	for _, item := range catalog {
+		if item.ID == model {
+			if effort != "" && !slices.Contains(item.SupportEfforts, effort) {
+				return errors.New("所选模型不支持该思考程度，请重新选择")
+			}
+			return nil
+		}
+	}
+	return errors.New("交接模型不在可用模型列表中")
+}
+
+func (s *NativeService) confirmSessionEffort(ctx context.Context, id, model, effort string) error {
+	if id == "" || id == "." || id == ".." || strings.ContainsAny(id, "/?#\\") {
+		return errors.New("缺少有效的目标会话 ID")
+	}
+	path := "/sessions/" + url.PathEscape(id)
+	read := func() (NativeSession, error) {
+		raw, err := s.kap.Request(ctx, http.MethodGet, path, nil)
+		if err != nil {
+			return NativeSession{}, err
+		}
+		session, err := mapNativeSession(raw)
+		if err != nil || session.ID != id {
+			return NativeSession{}, errors.New("无法确认目标会话")
+		}
+		return session, nil
+	}
+	matches := func(session NativeSession) bool {
+		return session.Model == model && session.AgentConfig != nil && session.AgentConfig.Thinking == effort
+	}
+	session, err := read()
+	if err != nil || matches(session) {
+		return err
+	}
+	raw, err := s.kap.Request(ctx, http.MethodPost, path+"/profile", map[string]any{
+		"agent_config": map[string]string{"model": model, "thinking": effort},
+	})
+	if err != nil {
+		return err
+	}
+	var profile struct {
+		Session *NativeSession     `json:"session"`
+		Agent   *NativeAgentConfig `json:"agent"`
+	}
+	unconfirmed := errors.New("目标会话未确认所选模型和思考程度，本次未发送")
+	if len(raw) > 0 && json.Unmarshal(raw, &profile) != nil || profile.Session != nil && profile.Session.ID != id {
+		return unconfirmed
+	}
+	if profile.Agent != nil && (profile.Session == nil || profile.Agent.Model != model || profile.Agent.Thinking != effort) {
+		return unconfirmed
+	}
+	session, err = read()
+	if err != nil {
+		return err
+	}
+	// KAP 2.10 only returns the applied agent settings in the profile response.
+	if session.AgentConfig == nil && session.Model == "" && profile.Agent != nil {
+		return nil
+	}
+	if !matches(session) {
+		return unconfirmed
+	}
+	return nil
+}
+
 func (s *NativeService) createSession(ctx context.Context, input map[string]any) (NativeSession, error) {
 	cwd := stringInput(input, "cwd")
 	if cwd == "" {
 		cwd = s.cwd
 	}
 	body := map[string]any{"metadata": map[string]any{"cwd": cwd}}
+	if effort := stringInput(input, "thinking"); effort != "" {
+		body["agent_config"] = map[string]string{"model": stringInput(input, "model"), "thinking": effort}
+	}
 	if title := stringInput(input, "title"); title != "" {
 		body["title"] = title
 	}
@@ -4478,33 +4575,31 @@ func (s *NativeService) handoff(ctx context.Context, input map[string]any) (map[
 	default:
 		return nil, errors.New("交接模式无效")
 	}
-	// The new session's working directory, model and title are chosen by the
-	// caller. They only apply when this handoff creates the session: handing off
-	// into an existing conversation must not silently move it to another
-	// directory or switch its model out from under the user. `model` is validated
-	// here and applied through the prompt below, which is where the official
-	// client reads it.
-	cwd, _, title, err := s.handoffNewSession(ctx, input)
-	if err != nil {
-		return nil, err
-	}
-	created := false
-	if id == "" {
-		session, createErr := s.createSession(ctx, map[string]any{"title": title, "cwd": cwd})
-		if createErr != nil {
-			return nil, createErr
+	created := id == ""
+	if created {
+		effort := stringInput(input, "thinking")
+		cwd, model, title, err := s.handoffNewSession(ctx, input)
+		if err != nil {
+			if effort != "" {
+				return nil, sessionEffortNotSent(err.Error())
+			}
+			return nil, err
+		}
+		session, err := s.createSession(ctx, map[string]any{"title": title, "cwd": cwd, "model": model, "thinking": effort})
+		if err != nil {
+			return nil, err
 		}
 		id = session.ID
-		created = true
+		if effort != "" {
+			if err := s.confirmSessionEffort(ctx, id, model, effort); err != nil {
+				return nil, sessionEffortNotSent("无法确认所选模型和思考程度")
+			}
+		}
+	} else {
+		delete(input, "model")
+		delete(input, "thinking")
 	}
 	input["id"] = id
-	// A model in the prompt body is only meaningful for a session this call just
-	// created; an existing target keeps whatever model it already uses. It is
-	// applied on the first turn because that is where the official client reads
-	// it, and it is dropped for an existing session for the same reason.
-	if !created {
-		delete(input, "model")
-	}
 	sent := map[string]any{"sessionId": id, "created": created}
 	if sendValue, sendErr := s.sendPrompt(ctx, input); sendErr != nil {
 		return nil, sendErr
@@ -4544,21 +4639,8 @@ func (s *NativeService) handoffNewSession(ctx context.Context, input map[string]
 		}
 		cwd = filepath.Clean(cwd)
 	}
-	if model != "" {
-		catalog, catalogErr := s.kap.Models(ctx)
-		if catalogErr != nil {
-			return "", "", "", errors.New("无法核对模型列表，请稍后重试")
-		}
-		known := false
-		for _, item := range catalog {
-			if item.ID == model {
-				known = true
-				break
-			}
-		}
-		if !known {
-			return "", "", "", errors.New("交接模型不在可用模型列表中")
-		}
+	if err := s.checkSessionModel(ctx, model, stringInput(input, "thinking")); err != nil {
+		return "", "", "", err
 	}
 	if title == "" {
 		title = "规划交接"

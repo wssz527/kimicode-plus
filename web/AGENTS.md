@@ -14,7 +14,7 @@
 
 `src/host/plugin-host.ts` 对清单、令牌和入口资源的短暂不可用退避重试。原生 HUD 的加载/超时/重试状态机与 `releasingForRetry` 同窗自关抑制也归 `src/host/plugin-host.ts` 一处维护，经 `PluginHostController.hud` 暴露只读视图供 `index.ts` 订阅渲染提示条。`src/plugin-runtime/` 区分事件通道故障与插件回调错误，按核心每批最多 32 个作用域轮询。只有主窗确认更新或上报致命故障。切换实例时按注册句柄释放，右栏容器短暂消失时保留选择。相关回归见 `tests/plugin-stage2.test.ts`、`tests/runtime-sharing.test.ts` 和 `tests/native-host.test.ts`。
 
-`src/lib/featureNotices.ts` 统一右上角分项已读与旧浏览器扩展提示的兼容。`src/host/slot-engine.ts` 等待插件标签和面板就绪后交给 `PluginSettings.tsx` 定位插件。没有分段标签时以可见面板为准。跳转失败单独提示，保留其他未读项。`src/plugin-runtime/bridge.ts` 和 SDK 使用独立的 `sessions:media` 权限，`bridge-client.ts` 只对插件的两种媒体读取请求使用 `acceptMediaJSON`，兼容旧桥 `bodyBase64`。实测按需插件需先完成本地授权并启用，见 `tests/context-images-plugin.test.ts` 与 `tests/host-ux.test.ts`。
+`src/lib/featureNotices.ts` 统一右上角分项已读与旧浏览器扩展提示的兼容。`src/host/slot-engine.ts` 从 0.2.38 起只计最近一期未读，打开目录后按所选功能记已读，往期未读折叠保留。跳转时等待插件标签和面板就绪后交给 `PluginSettings.tsx` 定位插件。没有分段标签时以可见面板为准。跳转失败单独提示，保留其他未读项。`src/plugin-runtime/bridge.ts` 和 SDK 使用独立的 `sessions:media` 权限，`bridge-client.ts` 只对插件的两种媒体读取请求使用 `acceptMediaJSON`，兼容旧桥 `bodyBase64`。实测按需插件需先完成本地授权并启用，见 `tests/context-images-plugin.test.ts` 与 `tests/host-ux.test.ts`。
 
 ### 退役边界与回归位置
 

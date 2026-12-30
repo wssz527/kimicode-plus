@@ -16,6 +16,7 @@ type PlannerModelOptions struct {
 	Thinking         string
 	AdaptiveThinking bool
 	DefaultEffort    string
+	Effort           string
 	SupportEfforts   []string
 	OffEffort        string
 	MaxOutput        int64
@@ -30,7 +31,30 @@ type PlannerContext struct {
 	Blocks   []json.RawMessage `json:"blocks"`
 }
 
+func (o PlannerModelOptions) ValidateEffort(protocol, model string) error {
+	if o.Effort == "" {
+		return nil
+	}
+	if !slices.Contains(o.SupportEfforts, o.Effort) || o.Thinking == "none" || strings.TrimSpace(o.Effort) != o.Effort {
+		return errors.New("规划模型不支持所选思考程度，请重新选择")
+	}
+	if o.explicitlyOff() && (o.Thinking == "always" || protocol == "anthropic" || protocol == "gemini") {
+		return errors.New("该规划模型无法按所选级别关闭思考")
+	}
+	if protocol == "anthropic" && !o.AdaptiveThinking || protocol == "gemini" && !strings.HasPrefix(model, "gemini-3") {
+		return errors.New("该规划模型只接受思考预算，无法确认所选级别")
+	}
+	return nil
+}
+
+func (o PlannerModelOptions) explicitlyOff() bool {
+	return o.Effort != "" && (o.Effort == "none" || o.Effort == "no" || o.Effort == o.OffEffort)
+}
+
 func (o PlannerModelOptions) effort() string {
+	if o.Effort != "" {
+		return o.Effort
+	}
 	valid := func(e string) bool { return e != "" && e != "none" && e != "no" && e != o.OffEffort }
 	if valid(o.DefaultEffort) && (len(o.SupportEfforts) == 0 || slices.Contains(o.SupportEfforts, o.DefaultEffort)) {
 		return o.DefaultEffort
@@ -55,6 +79,9 @@ func (o PlannerModelOptions) thinking() bool {
 }
 
 func (c *Client) StreamPlanner(ctx context.Context, cfg Config, model string, options PlannerModelOptions, messages []Message, tools []map[string]any, emit func(StreamEvent) error) error {
+	if err := options.ValidateEffort(cfg.Protocol, model); err != nil {
+		return err
+	}
 	if cfg.Protocol == "openai" {
 		return c.OpenStream(ctx, cfg, model, plannerOpenAIRequest(cfg, model, options, messages, tools), emit, nil)
 	}
@@ -109,8 +136,7 @@ func kimiThinkingAPIHost(cfg Config) bool {
 //     its 8192 default are verified behavior and stay.
 //   - `thinking` is Kimi/Moonshot-private and never leaves those endpoints;
 //     other reasoning suppliers are served by reasoning_effort.
-//   - reasoning_effort is sent only for an effort the model config declares
-//     (defaultEffort within supportEfforts, or a declared single effort).
+//   - reasoning_effort uses a validated explicit level or the model's configured default.
 func plannerOpenAIRequest(cfg Config, model string, options PlannerModelOptions, messages []Message, tools []map[string]any) map[string]any {
 	kimi := kimiThinkingAPIHost(cfg)
 	body := map[string]any{"model": model, "messages": messages}
@@ -121,7 +147,9 @@ func plannerOpenAIRequest(cfg Config, model string, options PlannerModelOptions,
 	if limit > 0 {
 		body["max_tokens"] = limit
 	}
-	if kimi && (options.Thinking == "toggle" || options.AdaptiveThinking && options.Thinking != "none") {
+	if kimi && options.explicitlyOff() {
+		body["thinking"] = map[string]string{"type": "disabled"}
+	} else if kimi && (options.Thinking == "toggle" || options.AdaptiveThinking && options.Thinking != "none") {
 		body["thinking"] = map[string]string{"type": "enabled"}
 	}
 	if effort := options.effort(); effort != "" && options.Thinking != "none" {
@@ -190,8 +218,7 @@ func plannerNativeRequest(cfg Config, model string, options PlannerModelOptions,
 		if options.thinking() {
 			if options.AdaptiveThinking {
 				body["thinking"] = map[string]string{"type": "adaptive"}
-				switch effort := options.effort(); effort {
-				case "low", "medium", "high", "xhigh", "max":
+				if effort := options.effort(); options.Effort != "" || slices.Contains([]string{"low", "medium", "high", "xhigh", "max"}, effort) {
 					body["output_config"] = map[string]string{"effort": effort}
 				}
 			} else if options.output() > 1024 {
@@ -217,7 +244,9 @@ func plannerNativeRequest(cfg Config, model string, options PlannerModelOptions,
 		generation := map[string]any{"maxOutputTokens": options.output()}
 		if options.thinking() {
 			thinking := map[string]any{"includeThoughts": true}
-			if strings.HasPrefix(model, "gemini-3") {
+			if options.Effort != "" {
+				thinking["thinkingLevel"] = strings.ToUpper(options.Effort)
+			} else if strings.HasPrefix(model, "gemini-3") {
 				switch effort := options.effort(); effort {
 				case "low", "high":
 					thinking["thinkingLevel"] = strings.ToUpper(effort)

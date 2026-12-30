@@ -460,6 +460,11 @@ html[data-color-scheme="dark"] #ksb-widget .ksb-title {
   grid-column: 1 / -1;
 }
 
+/* 前一个自定义模块可能只占一格，末尾两条半宽额度始终另起一行。 */
+.ksb-region-mini > [data-module="quota5h"]:not(.ksb-span-2):has(+ [data-module="quotaMonth"]:not(.ksb-span-2):last-child) {
+  grid-column: 1;
+}
+
 .ksb-quota-group {
   display: flex;
   flex-direction: column;
@@ -1037,7 +1042,23 @@ html[data-color-scheme="dark"] #ksb-widget .ksb-title {
 .ksb-external-list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 5px;
+}
+
+/* 一个账户 = 上行（名称 + 额度）+ 下行（各额度窗口的重置时间） */
+.ksb-external-item {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.ksb-external-reset {
+  font-size: 9px;
+  color: var(--ksb-text-quaternary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .ksb-external-row {

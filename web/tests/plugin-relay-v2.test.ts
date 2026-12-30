@@ -12,6 +12,8 @@ type Options = {
   active?: string;
   handoff?: boolean;
   noReceipt?: boolean;
+  rejectDelivery?: string;
+  right?: FakeElement;
   createWithHistory?: boolean;
   outcomes?: Array<{ text?: string; failed?: boolean; running?: boolean }>;
   onSet?(key: string, value: any): void | Promise<void>;
@@ -154,14 +156,20 @@ async function start(t: TestContext, options: Options = {}) {
     models: { async list() { return options.models ?? catalog; } },
     sessions: { activeId: () => options.active || "", async open(id: string) { opens.push(id); }, async watch(id: string) { watched.add(id); }, async unwatch(id: string) { watched.delete(id); } },
     events: { subscribe(scope: string, listener: (event: Row) => void) { listeners.set(scope, listener); return { dispose() { listeners.delete(scope); } }; } },
-    handoff: options.handoff ? { async commit(input: Row) { calls.push({ method: "handoff.commit", input }); return send(makeTarget(), input); } } : undefined,
+    handoff: options.handoff ? { async commit(input: Row) {
+      calls.push({ method: "handoff.commit", input });
+      if (options.rejectDelivery) throw Object.assign(new Error("preflight"), { code: options.rejectDelivery });
+      return send(makeTarget(), input);
+    } } : undefined,
     core: {
       async request(method: string, input: Row) {
         calls.push({ method, input });
         switch (method) {
           case "sessions.list": return { items: lists };
           case "sessions.create": return { id: makeTarget(options.createWithHistory) };
-          case "sessions.send": return send(String(input.id), input);
+          case "sessions.send":
+            if (options.rejectDelivery) throw Object.assign(new Error("preflight"), { code: options.rejectDelivery });
+            return send(String(input.id), input);
           case "sessions.view": return views.get(String(input.id)) || snapshot(String(input.id));
           case "sessions.prompts": return { active: null, queued: [], items: [] };
           case "sessions.wait": return { session: { id: input.id, status: "idle" } };
@@ -172,6 +180,10 @@ async function start(t: TestContext, options: Options = {}) {
     ui: { theme: () => ({ scheme: "light" }), onThemeChange: () => ({ dispose() {} }) },
     sidebarNav: { add(entry: { open(): void }) { opener = entry.open; } },
     mainArea: { mount({ render }: { render(node: FakeElement): () => void }) { clean = render(root); return { dispose: () => clean?.() }; } },
+    rightPanel: options.right && { mount({ render }: { render(node: FakeElement): () => void }) {
+      const dispose = render(options.right!);
+      return { dispose };
+    } },
     log(_level: string, message: string) { logs.push(message); },
   });
   t.after(() => handle.dispose());
@@ -360,7 +372,89 @@ test("single-model preview explains benefits and an explicit host-default choice
   control(multi.root, "开始任务接力").click();
   await multi.waitStatus("completed");
   assert.equal(multi.sends[0].model, undefined);
+  assert.ok(multi.sends.every(send => !("thinking" in send)));
+  assert.ok((await multi.waitStatus("completed")).stages.every((s: Row) => !("effort" in s)));
   assert.ok(multi.sends[1].model);
+});
+
+for (const handoff of [true, false]) {
+  test(`first delivery keeps each stage's effort through reset and storage (handoff=${handoff})`, async t => {
+    const storage = draft([stage(0, { model: "same", effort: "deep" }), stage(1, { model: "same" })]);
+    const models = [{ id: "same", support_efforts: ["deep", "rapid", "rapid"] }, { id: "other", adaptive_thinking: true }];
+    const h = await start(t, { storage, models, handoff });
+    const effort = () => field(h.root, "effort-step-0");
+    assert.deepEqual(effort().children.map(option => option.getAttribute("value")), ["", "deep", "rapid"]);
+    edit(field(h.root, "model-step-0"), "other", "change");
+    assert.equal(effort().value, "deep");
+    assert.equal((control(h.root, "开始任务接力") as Field).disabled, true);
+    control(h.root, "开始任务接力").click();
+    assert.equal(h.sends.length, 0);
+    assert.equal(field(h.root, "goal").value, "测试一个发布流程");
+    edit(field(h.root, "model-step-0"), "same", "change");
+    edit(field(h.root, "effort-step-1"), "rapid", "change");
+    control(h.root, "开始任务接力").click();
+    const complete = await h.waitStatus("completed");
+    assert.deepEqual(complete.stages.map((item: Row) => item.effort), ["deep", "rapid"]);
+    assert.deepEqual(h.sends.map(input => [input.model, input.thinking]), [["same", "deep"], ["same", "rapid"]]);
+    assert.equal(new Set(h.sends.map(input => input.dispatchToken)).size, 2);
+    const deliveries = h.calls.filter(call => ["sessions.create", "sessions.send", "handoff.commit"].includes(call.method));
+    assert.deepEqual(deliveries.map(call => [call.method, call.input.thinking]), ["deep", "rapid"].flatMap(level =>
+      (handoff ? ["handoff.commit"] : ["sessions.create", "sessions.send"]).map(method => [method, level])));
+  });
+}
+
+for (const handoff of [true, false]) {
+  for (const rejected of [true, false]) {
+    test(`effort dispatch distinguishes pre-submit rejection from lost receipt (handoff=${handoff}, rejected=${rejected})`, async t => {
+      const storage = draft([stage(0, { model: "reasoner", effort: "high" })]);
+      const h = await start(t, { storage, handoff, rejectDelivery: rejected ? "SESSION_EFFORT_NOT_SENT" : "PLUGIN_ACTION_FAILED" });
+      control(h.root, "开始任务接力").click();
+      const run = await h.waitStatus("waiting_gate");
+      assert.equal(run.gateReason, rejected ? "error_blocked" : "delivery_unverified");
+      assert.equal(run.stages[0].status, rejected ? "failed" : "delivery_unverified");
+      assert.equal(Boolean(run.stages[0].deliveryUncertain), !rejected);
+      assert.equal(Boolean(run.stages[0].dispatchToken), !rejected);
+      assert.equal(run.stages[0].effort, "high");
+      assert.equal(run.goal, "测试一个发布流程");
+      assert.equal(h.sends.length, 0);
+      assert.equal(h.calls.filter(c => c.method === (handoff ? "handoff.commit" : "sessions.send")).length, 1);
+    });
+  }
+}
+
+test("right panel only clears the goal after accepted delivery", async t => {
+  for (const rejected of [true, false]) {
+    const doc = new RelayDocument();
+    const right = doc.createElement("div");
+    doc.body.append(right);
+    const storage = draft([stage(0, { model: "reasoner", effort: "high" }), stage(1)]);
+    storage.get("relay:draft:v1").rightQuickTemplateId = "test-flow";
+    const h = await start(t, { storage, handoff: true, right, rejectDelivery: rejected ? "SESSION_EFFORT_NOT_SENT" : undefined });
+    edit(field(right, "quick-goal"), "保留目标");
+    control(right, "开始接力").click();
+    await h.waitStatus(rejected ? "waiting_gate" : "completed");
+    assert.equal(field(right, "quick-goal").value, rejected ? "保留目标" : "");
+    assert.equal(h.sends.length, rejected ? 0 : 2);
+    control(h.root, "发起接力").click();
+    assert.equal(field(h.root, "goal").value, rejected ? "测试一个发布流程" : "保留目标");
+  }
+});
+
+test("model or account changes invalidate relay effort without losing the goal", async t => {
+  const prior = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const win = new EventTarget();
+  Object.defineProperty(globalThis, "window", { configurable: true, value: win });
+  const models = [{ id: "reasoner", support_efforts: ["high"] }];
+  const h = await start(t, { models, storage: draft([stage(0, { model: "reasoner", effort: "high" })]) });
+  t.after(() => { if (prior) Object.defineProperty(globalThis, "window", prior); else Reflect.deleteProperty(globalThis, "window"); });
+  for (const name of ["ekd:official-config-changed", "ekd:config-saved", "ekd:account-switched"]) {
+    models[0].support_efforts = ["other-" + name];
+    win.dispatchEvent(new Event(name));
+    await until(() => field(h.root, "effort-step-0").children.some(option => option.getAttribute("value") === "other-" + name));
+    assert.equal((control(h.root, "开始任务接力") as Field).disabled, true);
+    assert.equal(field(h.root, "goal").value, "测试一个发布流程");
+    assert.equal(h.sends.length, 0);
+  }
 });
 
 test("on error the retry uses the last successful session, with its failed attempt kept visible", async t => {
@@ -407,7 +501,7 @@ for (const decision of ["confirm", "resend", "found", "unknown-target"] as const
     const baselineAt = Date.now() - 1000;
     const wanted = `第 1 步\n${goal}\n（无关联前序会话）\n（暂无上一阶段产出）`;
     const targeted = decision !== "unknown-target";
-    const run = legacyRun("second-run", [stage(0, { status: "dispatching", sessionId: targeted ? "existing" : "", dispatchedAtMs: baselineAt, sentPrompt: wanted, promptSignature: relay.promptSignatureOf(wanted), dispatchToken: "d-legacy", deliveryUncertain: true, freshSession: decision === "unknown-target" }), stage(1, { status: "pending", target: "current_session" })], { status: "dispatching" });
+    const run = legacyRun("second-run", [stage(0, { model: "reasoner", effort: "high", status: "dispatching", sessionId: targeted ? "existing" : "", dispatchedAtMs: baselineAt, sentPrompt: wanted, promptSignature: relay.promptSignatureOf(wanted), dispatchToken: "d-legacy", deliveryUncertain: true, freshSession: decision === "unknown-target" }), stage(1, { status: "pending", target: "current_session" })], { status: "dispatching" });
     const other = legacyRun("first-run", [stage(0, { status: "running", sessionId: "base" }), stage(1, { status: "pending" })]);
     remember(saved, other, run);
     const h = await start(t, { storage: saved });
@@ -431,6 +525,8 @@ for (const decision of ["confirm", "resend", "found", "unknown-target"] as const
     const complete = await h.waitStatus("completed");
     assert.equal(h.sends.length, decision === "resend" ? 2 : 1);
     assert.equal(complete.stages[0].sessionId, "existing");
+    assert.equal(complete.stages[0].effort, "high");
+    assert.deepEqual(h.sends.map(input => input.thinking), decision === "resend" ? ["high", undefined] : [undefined]);
     assert.equal(complete.stages[0].trackedTurnId, decision === "resend" ? "turn-1" : "existing-turn");
   });
 }

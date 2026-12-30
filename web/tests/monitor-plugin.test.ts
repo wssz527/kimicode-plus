@@ -92,37 +92,29 @@ test("the panel asks for the activity scope, not the session transcript scope", 
   assert.doesNotMatch(source, /["']session:[^"']*["']/);
 });
 
-test("a monthly KFC plan switches the quota bar to the month window via upstream selectQuotaPeriod", async () => {
-  // quota-plans 依赖 ./metrics.js：把两个文件一起拷进临时目录再导入
+test("monthlyTotalQuota reads monthTotal only while monthlyQuota keeps monthCode fallback and ignores week placeholders", async () => {
   const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const { pathToFileURL } = await import("node:url");
   const dir = mkdtempSync(join(tmpdir(), "quota-plans-test-"));
   try {
-    for (const name of ["quota-plans.js", "metrics.js"]) {
-      writeFileSync(join(dir, name), readFileSync(`../plugins/monitor-src/vendor/${name}`, "utf8"));
-    }
+    writeFileSync(join(dir, "quota-plans.js"), readFileSync("../plugins/monitor-src/vendor/quota-plans.js", "utf8"));
     const quotaPlans = await import(pathToFileURL(join(dir, "quota-plans.js")).href);
-    const { selectQuotaPeriod, isMonthlyPlan, monthlyQuota } = quotaPlans;
-    // 月度套餐：只有 monthTotal（datasource 把 limitMonth 映射成上游认识的键）
-    const monthOnly = { monthTotal: { usedRatio: 0.37, resetAt: "2026-12-31T00:00:00Z" } };
-    assert.ok(isMonthlyPlan(monthOnly));
-    assert.equal(monthlyQuota(monthOnly)?.usedRatio, 0.37);
-    const period = selectQuotaPeriod(monthOnly);
-    assert.equal(period?.period, "month");
-    assert.equal(period?.usedRatio, 0.37);
+    const { monthlyTotalQuota, monthlyQuota } = quotaPlans;
+    const monthTotal = { usedRatio: 0.37, resetAt: "2026-12-31T00:00:00Z" };
+    const monthCode = { usedRatio: 0.82, resetAt: "2026-12-31T00:00:00Z" };
 
-    // 周套餐不应被误判成月度
-    const weekOnly = { limit7d: { usedRatio: 0.5, resetAt: "" } };
-    assert.ok(!isMonthlyPlan(weekOnly));
-    assert.equal(selectQuotaPeriod(weekOnly)?.period, "week");
+    assert.deepEqual(monthlyTotalQuota({ monthTotal, monthCode }), monthTotal);
+    assert.equal(monthlyTotalQuota({ monthCode }), null, "月总额条不把子额度当月总额");
+    assert.deepEqual(monthlyQuota({ monthCode }), monthCode, "monthlyQuota 保留子额度回退供兼容");
+    assert.equal(monthlyTotalQuota({ limit7d: { usedRatio: 0.5, resetAt: "" }, usage: { used: 50, limit: 100 } }), null, "旧周窗口与 usage 占位不作为月额度");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("a monthly-only quota payload drives the bridge into month mode and relabels the bar", async () => {
+test("a monthly quota payload drives the dedicated month bar with no week placeholder", async () => {
   const harness = installMiniDomHarness(runtime);
   try {
     const mod = await import(`${moduleUrl}#monthly-plan`);
@@ -151,16 +143,20 @@ test("a monthly-only quota payload drives the bridge into month mode and relabel
         onDispose(fn: () => void) { disposers.push(fn); },
         activeSessionId: () => "",
       });
-      // 月度套餐：面板只认 monthTotal 形状（datasource 的映射产物）
+      // 月度套餐：面板独立月卡只认 monthTotal 形状，不再渲染周额度占位
       runtime.__kcm?.push({
         v: 1,
         type: "quota",
-        quota: { monthTotal: { usedRatio: 0.37, resetAt: new Date(Date.now() + 8 * 86400_000).toISOString() } },
+        quota: {
+          limit7d: { usedRatio: 0.9, resetAt: new Date(Date.now() + 2 * 86400_000).toISOString() },
+          monthTotal: { usedRatio: 0.37, resetAt: new Date(Date.now() + 8 * 86400_000).toISOString() },
+        },
       });
-      assert.equal(runtime.document.querySelector("#ksb-week-pct")?.textContent, "37%");
-      assert.equal(runtime.document.querySelector("#ksb-week-label")?.textContent, "本月");
+      assert.equal(runtime.document.querySelector("#ksb-week-pct"), null, "不再渲染旧周额度占位");
+      assert.equal(runtime.document.querySelector("#ksb-month-pct")?.textContent, "37%");
+      assert.equal(runtime.document.querySelector("#ksb-month-label")?.textContent, "本月");
       // reset 文本给出月尺度的倒计时（天数）
-      assert.match(runtime.document.querySelector("#ksb-week-reset")?.textContent || "", /\d+d/);
+      assert.match(runtime.document.querySelector("#ksb-month-reset")?.textContent || "", /\d+d/);
     } finally {
       for (const fn of disposers.reverse()) fn();
     }
@@ -262,12 +258,16 @@ test("external account clicks go through the safe URL gate and reject non-http p
         copyVendor("content/render.js");
         copyVendor("panel-app/status-copy.js");
         copyVendor("content/widget-structure.js");
-        // pet-panel 与 walkthrough 是纯浏览器交互层：给最小替身，避免把
-        // 真实的 Rive 时钟定时器带进测试进程（它会钉住事件循环）
+        // pet-panel、cache-hint 与 walkthrough 是纯浏览器交互层：给最小替身，避免把
+        // 真实的定时器带进测试进程（它会钉住事件循环）
         writeFileSync(join(vendorDir, "content", "pet-panel.js"), [
           "export const petStart = () => {};",
           "export const petHandleToggle = () => {};",
           "export const petSyncRendering = () => {};",
+          "",
+        ].join("\n"));
+        writeFileSync(join(vendorDir, "content", "cache-hint.js"), [
+          "export const syncCacheHint = () => {};",
           "",
         ].join("\n"));
         writeFileSync(join(vendorDir, "content", "walkthrough.js"), [
@@ -351,7 +351,7 @@ test("the shipped default layout keeps the pet and both quota bars in the mini z
   // 布局是 JS 对象字面量（键无引号），不要当 JSON 解析：用 normalizeWidgetConfig
   // 的默认值验证形状，它由 metrics.js 的 defaultWidgetConfig 给出，两者必须一致。
   const layout = JSON.parse(JSON.stringify(defaults()));
-  assert.deepEqual(layout.orderMini, ["pet", "quota5h", "quotaWeek"]);
+  assert.deepEqual(layout.orderMini, ["pet", "quota5h", "quotaMonth"]);
   assert.equal(layout.modules.pet.show, "mini");
   assert.equal(layout.modules.external.show, "hidden");
   // 上游网页端默认开启侧栏改造；桌面装配层把它改成默认关闭，这一条在
@@ -364,7 +364,7 @@ test("the desktop default turns the sidebar tidy off", () => {
   const body = /PANEL_WIDGET_CONFIG = \{([\s\S]*?)\n\};/.exec(monitorSource("src/main.js"))?.[1] ?? "";
   assert.ok(body, "layout literal is in the renderer entry");
   assert.match(body, /sidebarTidy: false/);
-  assert.match(body, /orderMini: \["pet", "quota5h", "quotaWeek"\]/);
+  assert.match(body, /orderMini: \["pet", "quota5h", "quotaMonth"\]/);
 });
 
 test("a stored layout from the widget wins over the default one", async () => {
@@ -842,8 +842,7 @@ test("cache.summary month windows also split monthTotal from monthCode", async (
   }
 });
 
-test("a monthCode-only plan still drives the month window through the fallback", async () => {
-  // 上游 monthlyQuota 读 monthTotal ?? monthCode：只有子额度时也要显示月窗口
+test("the quota bar labels code-only and weekly plans and ignores week placeholders for monthly plans", async () => {
   const harness = installMiniDomHarness(runtime);
   try {
     const mod = await import(`${moduleUrl}#month-code-only`);
@@ -856,9 +855,21 @@ test("a monthCode-only plan still drives the month window through the fallback",
         type: "quota",
         quota: { monthCode: { usedRatio: 0.64, resetAt: new Date(Date.now() + 8 * 86400_000).toISOString() } },
       });
-      assert.equal(runtime.document.querySelector("#ksb-week-pct")?.textContent, "64%");
-      assert.equal(runtime.document.querySelector("#ksb-week-label")?.textContent, "本月");
-      assert.match(runtime.document.querySelector("#ksb-week-reset")?.textContent || "", /\d+d/);
+      const text = (field: string) => runtime.document.querySelector(`#ksb-month-${field}`)?.textContent;
+      assert.equal(text("pct"), "64%");
+      assert.equal(text("label"), "代码月额");
+      assert.match(text("reset") || "", /\d+d/);
+      const resetAt = new Date(Date.now() + 3 * 86400_000).toISOString();
+      runtime.__kcm?.push({ v: 1, type: "quota", quota: { limit7d: { usedRatio: 0.25, resetAt } } });
+      assert.equal(text("label"), "本周");
+      assert.equal(text("pct"), "25%");
+      assert.match(text("reset") || "", /\d+d/);
+      runtime.__kcm?.push({ v: 1, type: "quota", quota: { limit_7d: { used_ratio: "0.52", reset_time: resetAt } } });
+      assert.equal(text("pct"), "52%");
+      assert.match(text("reset") || "", /\d+d/);
+      runtime.__kcm?.push({ v: 1, type: "quota", quota: { limit7d: { usedRatio: 0 }, monthTotal: { usedRatio: 0.37, resetAt } } });
+      assert.equal(text("label"), "本月");
+      assert.equal(text("pct"), "37%");
     } finally {
       for (const fn of disposers.reverse()) fn();
     }
@@ -883,8 +894,8 @@ test("when monthTotal and monthCode coexist the panel shows the total, not the s
           monthCode: { usedRatio: 0.82, resetAt: new Date(Date.now() + 8 * 86400_000).toISOString() },
         },
       });
-      assert.equal(runtime.document.querySelector("#ksb-week-pct")?.textContent, "37%", "展示总额 37% 而不是子额度 82%");
-      assert.equal(runtime.document.querySelector("#ksb-week-label")?.textContent, "本月");
+      assert.equal(runtime.document.querySelector("#ksb-month-pct")?.textContent, "37%", "展示总额 37% 而不是子额度 82%");
+      assert.equal(runtime.document.querySelector("#ksb-month-label")?.textContent, "本月");
     } finally {
       for (const fn of disposers.reverse()) fn();
     }
@@ -1008,7 +1019,7 @@ test("datasource skips cache.sessions seeding and schedules cooldown follow-up a
   }
 });
 
-test("quota.balances flows through datasource -> bridge -> render.js into DOM (5h/week, wallet balance, external rows & mini polling)", async () => {
+test("quota.balances flows through datasource -> bridge -> render.js into DOM (5h/month, wallet balance, external rows & mini polling)", async () => {
   type MiniNode = {
     tag: string;
     attrs: Record<string, string>;
@@ -1257,7 +1268,7 @@ test("quota.balances flows through datasource -> bridge -> render.js into DOM (5
   };
 
   const reset5h = new Date(Date.now() + 2 * 3600_000 + 30 * 60_000).toISOString();
-  const resetWeek = new Date(Date.now() + 3 * 24 * 3600_000 + 5 * 3600_000).toISOString();
+  const resetMonth = new Date(Date.now() + 3 * 24 * 3600_000 + 5 * 3600_000).toISOString();
   const observedAt = "2026-11-18T08:00:00Z";
   const quotaPayload = {
     schemaVersion: 1,
@@ -1278,7 +1289,7 @@ test("quota.balances flows through datasource -> bridge -> render.js into DOM (5
         status: "ok",
         observedAt,
         consoleUrl: "https://bigmodel.cn/usercenter/apikeys",
-        records: [{ kind: "coding_plan", windowLabel: "5h", used: 35, limit: 100 }],
+        records: [{ kind: "coding_plan", windowLabel: "5h", used: 35, limit: 100, resetAt: reset5h }],
       },
     ],
     kimiCode: {
@@ -1286,7 +1297,7 @@ test("quota.balances flows through datasource -> bridge -> render.js into DOM (5
       observedAt,
       windows: [
         { key: "limit_5h", usedRatio: 0.44, resetAt: reset5h },
-        { key: "limit_7d", usedRatio: 0.25, resetAt: resetWeek },
+        { key: "limit_month_total", usedRatio: 0.25, resetAt: resetMonth },
       ],
       wallet: { balanceCents: 1975, totalCents: 2500, currency: "CNY" },
     },
@@ -1295,7 +1306,7 @@ test("quota.balances flows through datasource -> bridge -> render.js into DOM (5
   try {
     const mod = await import(`${moduleUrl}#e2e-quota`);
 
-    // 1) Full mode: pet.stat=balance + external=full -> renders 5h/week, ¥19.75, DeepSeek & BigModel rows with data-url
+    // 1) Full mode: pet.stat=balance + external=full -> renders 5h/month, ¥19.75, DeepSeek & BigModel rows with data-url
     const mountFull = makeNode("div");
     docRoot.replaceChildren(mountFull);
     const fullStore = new Map<string, unknown>([
@@ -1340,9 +1351,9 @@ test("quota.balances flows through datasource -> bridge -> render.js into DOM (5
 
       assert.ok(fullActions.includes("quota.balances"), "full mode polls quota.balances");
       assert.equal(docRoot.querySelector("#ksb-5h-pct")?.textContent, "44%");
-      assert.equal(docRoot.querySelector("#ksb-week-pct")?.textContent, "25%");
+      assert.equal(docRoot.querySelector("#ksb-month-pct")?.textContent, "25%");
       assert.match(docRoot.querySelector("#ksb-5h-reset")?.textContent || "", /\d+h/);
-      assert.match(docRoot.querySelector("#ksb-week-reset")?.textContent || "", /\d+d/);
+      assert.match(docRoot.querySelector("#ksb-month-reset")?.textContent || "", /\d+d/);
       assert.equal(docRoot.querySelector("#ksb-pet-total-text")?.textContent, "¥19.75");
 
       const extHtml = docRoot.querySelector("#ksb-external-list")?.innerHTML || "";
@@ -1351,6 +1362,7 @@ test("quota.balances flows through datasource -> bridge -> render.js into DOM (5
       assert.match(extHtml, /data-url="https:\/\/platform\.deepseek\.com\/top_up"/);
       assert.match(extHtml, /智谱 BigModel/);
       assert.match(extHtml, /35\.0%/);
+      assert.match(extHtml, /ksb-external-reset/);
       assert.match(extHtml, /data-url="https:\/\/bigmodel\.cn\/usercenter\/apikeys"/);
     } finally {
       for (const fn of fullDisposers.reverse()) fn();

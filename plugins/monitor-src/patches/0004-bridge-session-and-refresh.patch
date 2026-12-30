@@ -1,37 +1,38 @@
+diff --git a/vendor/panel-app/bridge.js b/vendor/panel-app/bridge.js
+index 2647572..7f290a0 100644
 --- a/vendor/panel-app/bridge.js
 +++ b/vendor/panel-app/bridge.js
-@@ -29,7 +29,8 @@
- import { normalizeUsage, toNonNegativeInteger, totalInputTokens, usageHourKey } from '../metrics.js';
+@@ -1,4 +1,4 @@
+-import { REFRESH, visibleInterval } from '../refresh.js';
++import { REFRESH } from '../refresh.js';
+ /**
+  * 面板数据总线（window.__kcm.push 队列 + 消息分发）
+  *
+@@ -39,8 +39,9 @@ import {
+   usageHourKey
+ } from '../metrics.js';
  import { stepEventKey } from '../transcript.js';
- import { selectQuotaPeriod } from '../quota-plans.js';
+-import { monthlyTotalQuota } from '../quota-plans.js';
 -import { noteStepUsage, mergeDaily, hasAccumulated, accumulatedRevision } from './accumulate.js';
++import { monthlyQuota, monthlyTotalQuota } from '../quota-plans.js';
 +import { exposeGlobal } from '../../src/services/globals.js';
 +import { noteStepUsage, mergeDaily, hasAccumulated, accumulatedRevision, resetAccumulatedCache } from './accumulate.js';
  import { summarizeStatus, STATUS_LONG } from './status-copy.js';
  import { t } from '../i18n.js';
- import { cacheHintSeed, cacheHintTouch } from '../content/cache-hint.js';
-@@ -45,6 +46,9 @@
+ import { cacheHintSeed, cacheHintTouch, syncCacheHint } from '../content/cache-hint.js';
+@@ -58,6 +59,8 @@ import {
  } from '../content/panel-state.js';
  import {
    setAgentStatus,
 +  resetAgentStatusThrottle,
-+  clearQuotaWindow,
 +  clearMonitorQuota,
    renderAll,
    renderAgents,
    renderChart,
-@@ -56,6 +59,7 @@
- } from '../content/render.js';
- import {
-   petBeginTurn,
-+  petCancelTurn,
-   petCompleteTurn,
-   petClockTick,
-   getPetStatusSince,
-@@ -67,15 +71,10 @@
+@@ -84,15 +87,10 @@ import { parseResetTime, PET_ANSWER_STATUSES } from '../content/utils.js';
  const TOOL_STATUS_MIN_MS = 1_500;
  const DEFAULT_SESSION_ID = 'panel';
- 
+
 -// 整体状态 → 面板状态灯口径（与 WS 事件的显示状态对齐）
 -const STATUS_MAP = {
 -  idle: 'idle',
@@ -46,58 +47,92 @@
 +let releaseBridgeGlobal = () => {};
  // 已消费到的事件序号（断线补发/重放去重用，切会话归零）
  let lastUsageSeq = 0;
- const completedStepIds = new Set();
-@@ -167,7 +166,7 @@
-   }
+ let lastTurnSeq = -1;
+@@ -215,7 +213,7 @@ function turnDedupInfo(message, payload, agentId) {
+   return { alreadyRecorded, turnKey, hasSeq, seq };
  }
- 
+
 -function handleStepCompleted(payload, agentId) {
 +function handleStepCompleted(payload, agentId, { skipDailyAccumulate = false } = {}) {
    const key = stepEventKey(payload, agentId);
-   if (key && completedStepIds.has(key)) return;
-   const usage = normalizeUsage(payload.usage || payload.token_usage);
-@@ -177,7 +176,8 @@
+   if (hasCompletedStep(key)) {
+     if (updateStepSampleTiming(payload, agentId)) renderAll();
+@@ -228,7 +226,8 @@ function handleStepCompleted(payload, agentId) {
    panel.metrics.cacheCreationTokens += usage.cacheCreationTokens;
- 
+
    // 按天自积累（补丁模式无看门狗时长期统计的兜底，详见 accumulate.js）
 -  noteStepUsage(usage, agentId !== 'main');
 +  // 桌面数据源重放的 cache.turns 已经落在核心缓存里，再写一份会双算
 +  if (!skipDailyAccumulate && !panel.standaloneMode) noteStepUsage(usage, agentId !== 'main');
- 
+
    // 落进「代理 × 模型」：事件自带模型名就用它（主代理中途换过模型时各归各行），
    // 不带就记到该代理的当前模型；代理合计同步累加，两者不会各记一份
-@@ -238,7 +238,7 @@
+@@ -293,7 +292,7 @@ function handleEvent(message) {
            pushStepSample(payload, replayAgent);
          }
-       } else if ((!hasSeq || seq > lastUsageSeq) && !completedStepIds.has(stepEventKey(payload, replayAgent))) {
+       } else if ((!hasSeq || seq > lastUsageSeq) && !hasCompletedStep(stepEventKey(payload, replayAgent))) {
 -        handleStepCompleted(payload, replayAgent);
 +        handleStepCompleted(payload, replayAgent, { skipDailyAccumulate: message.kcmSkipDaily === true });
        }
        if (hasSeq) lastUsageSeq = Math.max(lastUsageSeq, seq);
-     } else if (message.type === 'turn.ended' || message.type === 'turn.completed') {
-@@ -340,14 +341,21 @@
+     } else if (message.type === 'turn.step.timing') {
+@@ -400,6 +399,13 @@ function handleEvent(message) {
+     }
+     case 'event.session.work_changed': {
+       const busy = Boolean(payload.busy || payload.main_turn_active);
++      if (!busy && payload.force === true) {
++        clearToolStatus();
++        petCancelTurn();
++        resetAgentStatusThrottle();
++        setAgentStatus('idle');
++        break;
++      }
+       if (busy && !panel.petTurnActive) break;
+       if (!busy && (panel.petTurnActive || activeToolCalls > 0)) break;
+       setAgentWorkStatus(busy ? 'thinking' : 'idle');
+@@ -422,13 +428,14 @@ let liveBalanceAt = 0;
+
+ const QUOTA_USAGE_KEYS = [
+   'limit5h', 'limit_5h', '5h',
+-  'monthTotal', 'limit_month_total', 'monthCode', 'limit_month_code'
++  'monthTotal', 'limit_month_total', 'monthCode', 'limit_month_code', 'limit7d', 'limit_7d'
+ ];
+
  function handleQuota(msg) {
    const quota = msg.quota || {};
 +  const clearWindows = msg.clearWindows === true;
-   const fiveHour = quota.limit5h || quota['5h'];
-   if (fiveHour) {
-     const ratio = Number(fiveHour.usedRatio);
-     if (Number.isFinite(ratio)) updateProgress('5h', ratio * 100);
-     updateResetText('5h', parseResetTime(fiveHour.resetAt));
-+  } else if (clearWindows || quota.limit5h === null || quota['5h'] === null) {
-+    clearQuotaWindow('5h');
+   // loader 的 wallet.js 快照只带 quota.wallet：不动额度窗口，避免周期清成 --。
+-  if (QUOTA_USAGE_KEYS.some((key) => key in quota)) {
++  if (clearWindows || QUOTA_USAGE_KEYS.some((key) => key in quota)) {
+     const hasFiveHourKey = 'limit5h' in quota || 'limit_5h' in quota || '5h' in quota;
+     const fiveHour = quota.limit5h || quota.limit_5h || quota['5h'];
+     if (fiveHour && typeof fiveHour === 'object') {
+@@ -437,13 +444,21 @@ function handleQuota(msg) {
+       if (Number.isFinite(ratio)) {
+         updateProgress('5h', ratio * 100);
+         updateResetText('5h', parseResetTime(fiveHour.resetAt ?? fiveHour.reset_time ?? fiveHour.resetTime));
+-      } else if (hasFiveHourKey) {
++      } else if (clearWindows || hasFiveHourKey) {
+         clearProgress('5h');
+       }
+-    } else if (hasFiveHourKey) {
++    } else if (clearWindows || hasFiveHourKey) {
+       clearProgress('5h');
+     }
+-    panel.lastMonthQuota = monthlyTotalQuota(quota);
++    const total = monthlyTotalQuota(quota);
++    const code = total ? null : monthlyQuota(quota);
++    const week = quota.limit7d ?? quota.limit_7d;
++    const rawRatio = week?.usedRatio ?? week?.used_ratio;
++    const ratio = rawRatio == null || rawRatio === '' ? NaN : Number(rawRatio);
++    panel.lastMonthQuota = total ?? (code ? { ...code, period: 'code' }
++      : Number.isFinite(ratio) && ratio >= 0 ? {
++        usedRatio: ratio, resetAt: week.resetAt ?? week.reset_time ?? week.resetTime ?? null, period: 'week'
++      } : null);
+     renderMonthlyQuota();
    }
-   const period = selectQuotaPeriod(quota);
-   if (period) {
-     panel.quotaPeriod = period.period;
-     updateProgress('week', period.usedRatio * 100);
-     updateResetText('week', parseResetTime(period.resetAt));
-+  } else if (clearWindows || quota.limit7d === null || quota.monthTotal === null || quota.monthCode === null) {
-+    panel.quotaPeriod = 'week';
-+    clearQuotaWindow('week');
-+    clearQuotaWindow('month');
-   }
-@@ -367,7 +376,10 @@
+   /* 余额双源（两边形状不同，boosterBalanceYuan 都认）：
+@@ -462,7 +477,10 @@ function handleQuota(msg) {
      updateBalance(msg.extraUsage);
      return;
    }
@@ -109,28 +144,64 @@
      const snapshotAt = Date.parse(msg.walletFetchedAt || '') || 0;
      if (!liveBalanceAt || snapshotAt > liveBalanceAt) {
        updateBalance(quota.wallet, msg.walletFetchedAt);
-@@ -378,10 +381,17 @@
- // 看门狗文件（wire.jsonl 全量扫描）的原始日数据：与页内积累分开存，
- // 每次合并都是「文件 ∪ 积累」按天取大（accumulate.js）
+@@ -471,12 +489,14 @@ function handleQuota(msg) {
+ }
+
+ // 页内增量磁盘扫描结果到达后接管图表；全局 auth 立即回退，无新结果产出的连续 degraded/error
+-// 达到阈值（3 轮）才回退到静态快照（globalThis.__kcmUsageScannerActive 复位后 loader 的 30s 轮询自动恢复）。
++// 达到阈值（3 轮）才回退到静态快照。
+ // 带 partial:true 的 degraded 是「局部失败但已推送合并结果」，不计入回退失败次数。
+ let scannerDailyActive = false;
+ const SCANNER_FALLBACK_FAILURES = 3;
+ let scannerFailureStreak = 0;
  let lastFileDaily = {};
 +// daily 由核心缓存页（30d）给出、已含页内积累时置真：refreshDailyChart 直接采用
 +let authoritativeDaily = false;
- 
- function handleUsageDaily(msg) {
--  lastFileDaily = msg.daily && typeof msg.daily === 'object' ? msg.daily : {};
--  panel.usageHourlyCache = msg.hourly && typeof msg.hourly === 'object' ? msg.hourly : {};
-+  if (msg.daily && typeof msg.daily === 'object') {
-+    lastFileDaily = msg.daily;
-+    authoritativeDaily = msg.authoritative === true;
-+  }
-+  if (msg.hourly && typeof msg.hourly === 'object') {
-+    panel.usageHourlyCache = msg.hourly;
-+  }
-   // 按会话（代理 × 模型）汇总：切会话时的本地底数。技能重扫后文件内容变化，
-   // 下一轮轮询就会把新汇总推上来
-   panel.cliSessionSummary = msg.sessions && typeof msg.sessions === 'object' ? msg.sessions : {};
-@@ -389,7 +399,7 @@
-   panel.cliUsageConnected = msg.connected !== false;
+ let lastFileHourly = {};
+ let lastFileSessions = {};
+ let lastFileSecondaryModel = '';
+@@ -485,11 +505,6 @@ let scannerDailyCache = null;
+
+ function setScannerActive(active) {
+   scannerDailyActive = active;
+-  try {
+-    globalThis.__kcmUsageScannerActive = active;
+-  } catch {
+-    // 忽略
+-  }
+ }
+
+ function deactivateScanner() {
+@@ -543,11 +558,22 @@ function handleUsageDaily(msg) {
+     panel.cliUsageConnected = scannerDailyCache.connected;
+     panel.secondaryModelName = panel.cliUsageConnected ? scannerDailyCache.secondaryModel : '';
+   } else {
+-    // 静态快照始终记录为回退底数；扫描接管期间不覆盖当前图表
+-    lastFileDaily = msg.daily && typeof msg.daily === 'object' ? msg.daily : {};
+-    lastFileHourly = msg.hourly && typeof msg.hourly === 'object' ? msg.hourly : {};
+-    lastFileSessions = msg.sessions && typeof msg.sessions === 'object' ? msg.sessions : {};
+-    lastFileSecondaryModel = typeof msg.secondaryModel === 'string' ? msg.secondaryModel : '';
++    // 静态快照或桌面核心权威历史：支持仅更新 daily 或仅更新 hourly；扫描接管期间不覆盖当前图表
++    if (msg.daily && typeof msg.daily === 'object') {
++      lastFileDaily = msg.daily;
++      authoritativeDaily = msg.authoritative === true;
++    }
++    if (msg.hourly && typeof msg.hourly === 'object') {
++      lastFileHourly = msg.hourly;
++    }
++    if (msg.sessions && typeof msg.sessions === 'object') {
++      lastFileSessions = msg.sessions;
++    } else if (msg.sessions !== undefined) {
++      lastFileSessions = {};
++    }
++    if (typeof msg.secondaryModel === 'string') {
++      lastFileSecondaryModel = msg.secondaryModel;
++    }
+     lastLegacyConnected = msg.connected !== false;
+     if (scannerDailyActive) return;
+     panel.usageHourlyCache = lastFileHourly;
+@@ -557,7 +583,7 @@ function handleUsageDaily(msg) {
+   }
    // loader 的状态行读这个标记区分「文件已载入」与「已进渲染层」
    try {
 -    globalThis.__kcmDebug = { ...globalThis.__kcmDebug, usageDailyOk: true };
@@ -138,46 +209,55 @@
    } catch (error) {
      // 忽略
    }
-@@ -431,30 +441,30 @@
+@@ -599,38 +625,37 @@ function applySessionSeed(sid, { agentsOnly = false } = {}) {
  }
- 
+
  let lastChartFileDaily = null;
 +let lastChartHourly = null;
+ let lastChartScannerActive = false;
  let lastChartAccumulatedRevision = -1;
  let lastChartHour = '';
- 
+
 -/** 文件、页内积累或当前小时变化时才合并重绘；整点变化用于滚动 24h 窗口。 */
 +/** 文件、页内积累或当前小时变化时才合并重绘；整点变化用于滚动 24h 窗口。
 + *  桌面数据源的 30d 缓存页覆盖了看门狗文件的角色：daily 带 authoritative 标记
 + *  时直接采用，不再与页内积累合并（否则已落盘的桶会被重放步骤双算）。 */
  export function refreshDailyChart() {
 -  const revision = accumulatedRevision();
-+  const revision = authoritativeDaily ? -1 : accumulatedRevision();
++  const bypassAccumulate = scannerDailyActive || authoritativeDaily;
++  const revision = bypassAccumulate ? -1 : accumulatedRevision();
    const hour = usageHourKey(new Date());
-   if (lastChartFileDaily === lastFileDaily
+   const sourceDaily = scannerDailyActive && scannerDailyCache ? scannerDailyCache.daily : lastFileDaily;
+   if (lastChartFileDaily === sourceDaily
 +    && lastChartHourly === panel.usageHourlyCache
+     && lastChartScannerActive === scannerDailyActive
      && lastChartAccumulatedRevision === revision
      && lastChartHour === hour) return;
--  const merged = mergeDaily(lastFileDaily);
-+  const merged = authoritativeDaily ? lastFileDaily : mergeDaily(lastFileDaily);
+-  const merged = scannerDailyActive ? sourceDaily : mergeDaily(sourceDaily);
++  const merged = bypassAccumulate ? sourceDaily : mergeDaily(sourceDaily);
    panel.usageDailyCache = merged;
    if (Object.keys(merged).length > 0) panel.cliUsageConnected = true;
    renderChart();
    renderAgents();
    renderStatSlots();
-   lastChartFileDaily = lastFileDaily;
+   lastChartFileDaily = sourceDaily;
 +  lastChartHourly = panel.usageHourlyCache;
+   lastChartScannerActive = scannerDailyActive;
    lastChartAccumulatedRevision = revision;
    lastChartHour = hour;
--}
--
+ }
+
 -function handleStatus(msg) {
 -  if (typeof msg.sessionId === 'string' && msg.sessionId) currentSessionId = msg.sessionId;
--  setAgentStatus(STATUS_MAP[msg.status] || 'idle');
- }
- 
+-  const status = getOwnKey(STATUS_MAP, msg.status) || 'idle';
+-  if (status === 'idle' && (panel.petTurnActive || activeToolCalls > 0)) return;
+-  setAgentStatus(status);
+-}
+-
  /** 服务器快照的 usage 是否可用：全零一律当「没拿到」。
-@@ -473,8 +483,11 @@
+  *  kap 的 /api/v1/sessions/<id> 目前恒返回全零 usage（2026-09-21 实测：连
+  *  busy 且 last_seq 在推进的会话也是 0），拿它当底数等于把面板清零。
+@@ -647,8 +672,9 @@ function usableSnapshotUsage(snapshot) {
  /** 切走时存档当前会话的面板状态（重复访问移到最新，超出上限淘汰最久未访问的） */
  function cachePanelState(sid) {
    if (!sid || sid === DEFAULT_SESSION_ID) return;
@@ -186,13 +266,11 @@
 +  const key = JSON.stringify([accountScope, sid]);
 +  panelSessionCache.delete(key);
 +  panelSessionCache.set(key, {
-+    seenSteps: [...completedStepIds],
-+    lastUsageSeq,
      inputTokens: metrics.inputTokens,
      outputTokens: metrics.outputTokens,
      cacheReadTokens: metrics.cacheReadTokens,
-@@ -498,10 +511,13 @@
- 
+@@ -685,10 +711,11 @@ function copyOwnKeys(target, source) {
+
  /** 切回时恢复该会话的面板状态；没有存过返回 false */
  function restorePanelState(sid) {
 -  const cached = panelSessionCache.get(sid);
@@ -202,30 +280,57 @@
 -  panelSessionCache.delete(sid);
 -  panelSessionCache.set(sid, cached); // 移到最新
 +  panelSessionCache.delete(key);
-+  panelSessionCache.set(key, cached);
-+  lastUsageSeq = cached.lastUsageSeq;
-+  for (const step of cached.seenSteps) rememberStep(step); // 移到最新
++  panelSessionCache.set(key, cached); // 移到最新
    metrics.inputTokens = cached.inputTokens;
    metrics.outputTokens = cached.outputTokens;
    metrics.cacheReadTokens = cached.cacheReadTokens;
-@@ -582,6 +598,8 @@
-   // 缓存计时跟着会话走：快照的 updated_at 是切进来时唯一可用的历史时间
-   cacheHintSeed(Date.parse(msg.snapshot?.updatedAt || '') || 0);
+@@ -760,7 +787,7 @@ function handleSessionSwitch(msg) {
+     if (updatedAt && !panel.cacheHint.lastTouchAt) cacheHintSeed(updatedAt);
+     if (msg.snapshot?.busy === false && !panel.petTurnActive && activeToolCalls === 0) setAgentStatus('idle');
+     else if (msg.snapshot?.busy === true && !panel.petTurnActive) setAgentStatus('thinking');
+-    syncCacheHint();
++    if (panel.widgetConfig.modules.pet?.cacheHint === true) syncCacheHint();
+     return;
+   }
+
+@@ -768,7 +795,7 @@ function handleSessionSwitch(msg) {
+   //    按代理拆分、宠物计时都能接着上，不用等任何人给数据）
+   cachePanelState(currentSessionId);
+   currentSessionId = sid;
+-  const cachedState = panelSessionCache.get(sid);
++  const cachedState = panelSessionCache.get(JSON.stringify([accountScope, sid]));
+   lastUsageSeq = cachedState?.lastUsageSeq || 0;
+   lastTurnSeq = Number.isFinite(cachedState?.lastTurnSeq) ? cachedState.lastTurnSeq : -1;
+   completedStepIds.clear();
+@@ -776,9 +803,10 @@ function handleSessionSwitch(msg) {
+   completedTurnIds.clear();
+   for (const key of cachedState?.completedTurnIds || []) completedTurnIds.add(key);
    clearToolStatus();
 +  petCancelTurn();
 +  resetAgentStatusThrottle();
    resetMetrics();
+   panel.activeSubagents.clear();
+-  petCancelTurn();
    const restored = restorePanelState(sid);
- 
-@@ -602,6 +620,7 @@
-   const status = typeof msg.snapshot?.busy === 'boolean'
-     ? (msg.snapshot.busy ? 'thinking' : 'idle')
-     : (restored ? panel.metrics.agentStatus : 'idle');
-+  if (msg.snapshot?.busy === true) petBeginTurn();
+   historyReplaySkipSamples = Boolean(restored && sessionSamples.length > 0);
+   // 缓存计时跟着会话走：优先恢复该会话的缓存时间，快照 updated_at 只在无本地记录时兜底
+@@ -809,13 +837,14 @@ function handleSessionSwitch(msg) {
+   if (msg.snapshot?.busy === false && (panel.petTurnActive || activeToolCalls > 0)) {
+     status = PET_ANSWER_STATUSES.includes(cachedStatus) ? cachedStatus : 'thinking';
+   }
++  if (msg.snapshot?.busy === true && !panel.petTurnActive) petBeginTurn();
    setAgentStatus(status);
    // 恢复宠物计时起点：状态切换会重置它，所以必须放在 setAgentStatus 之后
    if (restored && PET_ANSWER_STATUSES.includes(status)) {
-@@ -632,7 +651,6 @@
+     setPetStatusSince(restoredPetStatusSince);
+     petClockTick();
+   }
+-  syncCacheHint();
++  if (panel.widgetConfig.modules.pet?.cacheHint === true) syncCacheHint();
+
+   renderAll();
+   renderStatSlots();
+@@ -840,7 +869,6 @@ function dispatch(msg) {
      console.warn('[Kimi Status] 忽略未知版本的推送消息', msg);
      return;
    }
@@ -233,9 +338,9 @@
    switch (msg.type) {
      case 'quota':
        handleQuota(msg);
-@@ -643,8 +661,13 @@
-     case 'usageDaily':
-       handleUsageDaily(msg);
+@@ -854,8 +882,13 @@ function dispatch(msg) {
+     case 'usageScannerState':
+       handleUsageScannerState(msg);
        break;
 -    case 'status':
 -      handleStatus(msg);
@@ -249,7 +354,7 @@
        break;
      case 'external':
        handleExternal(msg);
-@@ -668,8 +691,8 @@
+@@ -879,8 +912,8 @@ function safeDispatch(msg) {
    } catch (error) {
      console.error('[Kimi Status] 推送消息处理失败', msg?.type, error);
      try {
@@ -260,10 +365,10 @@
          dispatchError: `${msg?.type}: ${error?.message || error}`
        };
      } catch (e) {
-@@ -681,16 +704,23 @@
+@@ -892,16 +925,23 @@ function safeDispatch(msg) {
  let bridgeReady = false;
  const pendingMessages = [];
- 
+
 +export function pushBridge(msg) {
 +  if (!bridgeReady) pendingMessages.push(msg);
 +  else safeDispatch(msg);
@@ -290,9 +395,9 @@
 +    });
 +  }
  }
- 
+
  // 面板装配完成：补发排队期间到达的消息，之后 push 直达
-@@ -709,7 +739,8 @@
+@@ -920,7 +960,8 @@ let lastStatusText = '';
  // 数据未就绪期间每秒检查，只有节点或文案变化时才写 DOM：更新锁位状态句（人话）并把等级挂到 panel 上
  // 供渲染层窄位（吉祥物旁 / 图表汇总位）取短词。诊断技术串由 loader 写。
  function tickStatusSentence() {
@@ -302,10 +407,10 @@
    const wsState = String(d.wsState || '');
    const disconnected = d.kapKnown === false
      || wsState.startsWith('closed')
-@@ -738,7 +769,77 @@
+@@ -949,7 +990,88 @@ function tickStatusSentence() {
    }
  }
- 
+
 +let statusTickerTimer = null;
 +let statusTickerPaused = false;
 +
@@ -314,9 +419,8 @@
 +  statusTickerTimer = null;
 +  if (statusTickerPaused) return;
    tickStatusSentence();
--  setInterval(tickStatusSentence, 1_000);
--}
-+  statusTickerTimer = setInterval(tickStatusSentence, 1_000);
+-  visibleInterval(tickStatusSentence, REFRESH.settle);
++  statusTickerTimer = setInterval(tickStatusSentence, REFRESH.settle);
 +}
 +
 +export function setStatusTickerPaused(hidden) {
@@ -344,15 +448,26 @@
 +  petCancelTurn();
 +  resetAgentStatusThrottle();
 +  completedStepIds.clear();
++  completedTurnIds.clear();
 +  panelSessionCache.clear();
 +  lastUsageSeq = 0;
++  lastTurnSeq = -1;
++  historyReplaySkipSamples = false;
 +  currentSessionId = DEFAULT_SESSION_ID;
 +  restoredPetStatusSince = 0;
 +  bridgeDebug = {};
++  scannerDailyActive = false;
++  scannerFailureStreak = 0;
++  scannerDailyCache = null;
 +  lastFileDaily = {};
++  lastFileHourly = {};
++  lastFileSessions = {};
++  lastFileSecondaryModel = '';
++  lastLegacyConnected = false;
 +  authoritativeDaily = panel.standaloneMode;
 +  lastChartFileDaily = null;
 +  lastChartHourly = null;
++  lastChartScannerActive = false;
 +  lastChartAccumulatedRevision = -1;
 +  lastChartHour = '';
 +  panel.usageDailyCache = {};
@@ -364,9 +479,9 @@
 +  panel.externalUnsupported = [];
 +  panel.lastWallet = null;
 +  panel.lastWalletFetchedAt = '';
-+  panel.lastQuotaPct = { '5h': null, week: null, month: null };
-+  panel.quotaResetAt = { '5h': null, week: null, month: null };
-+  panel.quotaPeriod = 'week';
++  panel.lastQuotaPct = { '5h': null, month: null };
++  panel.quotaResetAt = { '5h': null, month: null };
++  panel.lastMonthQuota = null;
 +  resetAccumulatedCache();
 +  resetMetrics();
 +}
@@ -381,4 +496,4 @@
 +  resetBridgeState();
 +  releaseBridgeGlobal();
 +  releaseBridgeGlobal = () => {};
-+}
+ }

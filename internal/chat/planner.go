@@ -20,10 +20,11 @@ import (
 )
 
 type PlannerOptions struct {
-	Context  bool `json:"context"`
-	Skills   bool `json:"skills"`
-	Tools    bool `json:"tools"`
-	ReadOnly bool `json:"readOnly"`
+	Context  bool   `json:"context"`
+	Skills   bool   `json:"skills"`
+	Tools    bool   `json:"tools"`
+	ReadOnly bool   `json:"readOnly"`
+	Effort   string `json:"effort,omitempty"`
 }
 
 type PlannerApproval struct {
@@ -68,7 +69,8 @@ func (t PlannerThread) EventByteSize() int {
 }
 
 type PlannerGenerator interface {
-	Stream(context.Context, string, []provider.Message, []map[string]any, string, func(provider.StreamEvent) error) error
+	ValidateEffort(ctx context.Context, model, effort string) error
+	Stream(ctx context.Context, model, effort string, messages []provider.Message, tools []map[string]any, sessionID string, emit func(provider.StreamEvent) error) error
 }
 
 type plannerState struct {
@@ -230,13 +232,13 @@ func (p *PlannerService) PlannerAction(ctx context.Context, action string, paylo
 	case "planner.get":
 		return p.snapshot(state), nil
 	case "planner.configure":
-		return p.configure(state, input.Model, input.Preset, input.Options)
+		return p.configure(ctx, state, input.Model, input.Preset, input.Options)
 	case "planner.rename":
 		return p.rename(state, input.Title)
 	case "planner.send":
-		return p.send(ctx, state, input.Text, input.SourceSessionID)
+		return p.send(ctx, state, input.Text, input.SourceSessionID, input.Revision)
 	case "planner.retry":
-		return p.retry(state, input.Revision)
+		return p.retry(ctx, state, input.Revision)
 	case "planner.stop":
 		return p.stop(ctx, state)
 	case "planner.approve":
@@ -301,7 +303,7 @@ func validatePlannerModel(model string) error {
 }
 
 func (p *PlannerService) create(ctx context.Context, title, model, owner, sourceSessionID, preset string, options PlannerOptions) (PlannerThread, error) {
-	if err := validatePlannerModel(model); err != nil {
+	if err := p.validatePlannerOptions(ctx, model, options); err != nil {
 		return PlannerThread{}, err
 	}
 	title = strings.TrimSpace(title)
@@ -418,8 +420,18 @@ func (p *PlannerService) rename(state *plannerState, title string) (PlannerThrea
 	return p.snapshot(state), err
 }
 
-func (p *PlannerService) configure(state *plannerState, model, preset string, options PlannerOptions) (PlannerThread, error) {
+func (p *PlannerService) validatePlannerOptions(ctx context.Context, model string, options PlannerOptions) error {
 	if err := validatePlannerModel(model); err != nil {
+		return err
+	}
+	if options.Effort != "" {
+		return p.generator.ValidateEffort(ctx, strings.TrimSpace(model), options.Effort)
+	}
+	return nil
+}
+
+func (p *PlannerService) configure(ctx context.Context, state *plannerState, model, preset string, options PlannerOptions) (PlannerThread, error) {
+	if err := p.validatePlannerOptions(ctx, model, options); err != nil {
 		return PlannerThread{}, err
 	}
 	state.mu.Lock()
@@ -441,14 +453,21 @@ func (p *PlannerService) configure(state *plannerState, model, preset string, op
 	return p.publishLocked(state), nil
 }
 
-func (p *PlannerService) send(ctx context.Context, state *plannerState, text, sourceSessionID string) (PlannerThread, error) {
+func (p *PlannerService) send(ctx context.Context, state *plannerState, text, sourceSessionID string, revision uint64) (PlannerThread, error) {
 	text = strings.TrimSpace(text)
 	if text == "" || len(text) > 32000 {
 		return PlannerThread{}, errors.New("消息为空或超过 32000 字节")
 	}
 	state.mu.Lock()
-	workspace := state.thread.Workspace
+	current := state.thread
 	state.mu.Unlock()
+	if (revision != 0 || current.Options.Effort != "") && revision != current.Revision {
+		return PlannerThread{}, errors.New("规划配置已变更，请重新确认后发送")
+	}
+	if err := p.validatePlannerOptions(ctx, current.Model, current.Options); err != nil {
+		return PlannerThread{}, err
+	}
+	workspace := current.Workspace
 	if workspace == "" {
 		var err error
 		workspace, err = p.resolveWorkspace(ctx, sourceSessionID)
@@ -463,9 +482,9 @@ func (p *PlannerService) send(ctx context.Context, state *plannerState, text, so
 		state.mu.Unlock()
 		return PlannerThread{}, errors.New("请先停止当前生成或解除额度等待")
 	}
-	if err := validatePlannerModel(state.thread.Model); err != nil {
+	if state.thread.Revision != current.Revision {
 		state.mu.Unlock()
-		return PlannerThread{}, err
+		return PlannerThread{}, errors.New("规划配置已变更，请重新确认后发送")
 	}
 	if state.thread.Workspace != "" && state.thread.Workspace != workspace {
 		state.mu.Unlock()
@@ -499,8 +518,16 @@ func (p *PlannerService) resolveWorkspace(ctx context.Context, sourceSessionID s
 	return workspace, nil
 }
 
-func (p *PlannerService) retry(state *plannerState, revision uint64) (PlannerThread, error) {
+func (p *PlannerService) retry(ctx context.Context, state *plannerState, revision uint64) (PlannerThread, error) {
 	state.mu.Lock()
+	current := state.thread
+	if current.Options.Effort != "" && current.Revision == revision {
+		state.mu.Unlock()
+		if err := p.validatePlannerOptions(ctx, current.Model, current.Options); err != nil {
+			return PlannerThread{}, err
+		}
+		state.mu.Lock()
+	}
 	if state.cancel != nil || !(state.thread.CanContinue || state.thread.Status == "quota" || state.thread.Status == "error") {
 		state.mu.Unlock()
 		return PlannerThread{}, errors.New("规划线程没有待继续的请求")
@@ -743,7 +770,7 @@ func (p *PlannerService) runPlannerStep(ctx context.Context, state *plannerState
 	var nativeContext *provider.PlannerContext
 	lastFlush := time.Now()
 	var answer, reasoning strings.Builder
-	err = p.generator.Stream(ctx, thread.Model, request, plannerToolDefinitions(thread.Options), thread.ID, func(event provider.StreamEvent) error {
+	err = p.generator.Stream(ctx, thread.Model, thread.Options.Effort, request, plannerToolDefinitions(thread.Options), thread.ID, func(event provider.StreamEvent) error {
 		collectToolCalls(calls, event.ToolCalls)
 		if event.PlannerContext != nil {
 			nativeContext = event.PlannerContext

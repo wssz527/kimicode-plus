@@ -79,6 +79,7 @@
 .ekd-composer textarea{width:100%;min-height:64px;max-height:34vh;resize:vertical;border:1px solid var(--ekdp-line);border-radius:8px;padding:8px 10px;background:var(--ekdp-bg);line-height:1.5}
 .ekd-foot{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
 .ekd-foot select{min-height:26px;max-width:46%;padding:2px 6px;min-width:0}
+.ekd-foot select.is-invalid{border-color:var(--ekdp-danger);color:var(--ekdp-danger)}
 .ekd-foot .ekd-spacer{flex:1 1 auto}
 .ekd-chip{font-size:11px;padding:1px 7px;border-radius:999px;background:var(--color-hover,rgba(0,0,0,.05));color:var(--ekdp-text-secondary);white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .ekd-outline{border:1px solid var(--ekdp-line)!important;padding:3px 9px!important}

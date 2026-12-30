@@ -468,15 +468,20 @@ func readIncremental(path string, state *fileState) ([]Step, bool, error) {
 
 // SessionMeta is the subset of state.json this package uses.
 type SessionMeta struct {
-	ID        string `json:"id"`
-	CWD       string `json:"cwd"`
-	Archived  bool   `json:"archived"`
-	Title     string `json:"title"`
-	CreatedAt int64  `json:"createdAt"`
-	UpdatedAt int64  `json:"updatedAt"`
-	Agents    map[string]struct {
+	keepAliveFork bool
+	ID            string `json:"id"`
+	CWD           string `json:"cwd"`
+	Archived      bool   `json:"archived"`
+	Title         string `json:"title"`
+	CreatedAt     int64  `json:"createdAt"`
+	UpdatedAt     int64  `json:"updatedAt"`
+	Agents        map[string]struct {
 		Type string `json:"type"`
 	} `json:"agents"`
+}
+
+func KeepAliveForkTitle(intentID string) string {
+	return "缓存保活 · " + intentID
 }
 
 func readSessionMeta(path string) (SessionMeta, error) {
@@ -493,8 +498,23 @@ func readSessionMeta(path string) (SessionMeta, error) {
 	if len(data) > 1<<20 {
 		return meta, errors.New("state.json 超出预期大小")
 	}
-	if err = json.Unmarshal(data, &meta); err != nil {
+	var decoded struct {
+		*SessionMeta
+		ForkedFrom json.RawMessage `json:"forkedFrom"`
+		Custom     json.RawMessage `json:"custom"`
+	}
+	decoded.SessionMeta = &meta
+	if err = json.Unmarshal(data, &decoded); err != nil {
 		return meta, errors.New("state.json 无法解析")
+	}
+	var parent string
+	if len(decoded.ForkedFrom) != 0 && json.Unmarshal(decoded.ForkedFrom, &parent) == nil && parent != "" {
+		var marker struct {
+			Probe string `json:"ekdKeepAliveProbe"`
+		}
+		if json.Unmarshal(decoded.Custom, &marker) == nil && marker.Probe != "" && meta.Title == KeepAliveForkTitle(marker.Probe) {
+			meta.keepAliveFork = true
+		}
 	}
 	return meta, nil
 }
@@ -593,6 +613,9 @@ func discover(home string) ([]sessionDir, bool, error) {
 			meta, metaErr := readSessionMeta(filepath.Join(dir, "state.json"))
 			if metaErr != nil && !os.IsNotExist(metaErr) {
 				incomplete = true
+				continue
+			}
+			if meta.keepAliveFork {
 				continue
 			}
 			if meta.ID == "" {

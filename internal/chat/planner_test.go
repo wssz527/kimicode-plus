@@ -22,7 +22,9 @@ import (
 
 type plannerGeneratorFunc func(context.Context, string, []provider.Message, []map[string]any, string, func(provider.StreamEvent) error) error
 
-func (f plannerGeneratorFunc) Stream(ctx context.Context, model string, messages []provider.Message, tools []map[string]any, session string, emit func(provider.StreamEvent) error) error {
+func (f plannerGeneratorFunc) ValidateEffort(context.Context, string, string) error { return nil }
+
+func (f plannerGeneratorFunc) Stream(ctx context.Context, model, effort string, messages []provider.Message, tools []map[string]any, session string, emit func(provider.StreamEvent) error) error {
 	return f(ctx, model, messages, tools, session, emit)
 }
 
@@ -263,6 +265,43 @@ func mustPlannerState(t *testing.T, planner *PlannerService, id string) *planner
 		t.Fatal(err)
 	}
 	return state
+}
+
+type revocablePlannerGenerator struct {
+	plannerGeneratorFunc
+	withdrawn atomic.Bool
+}
+
+func (g *revocablePlannerGenerator) ValidateEffort(context.Context, string, string) error {
+	if g.withdrawn.Load() {
+		return context.Canceled
+	}
+	return nil
+}
+
+func TestPlannerRetryChecksEffortBeforeChangingHistory(t *testing.T) {
+	var calls atomic.Int32
+	generator := &revocablePlannerGenerator{plannerGeneratorFunc: func(context.Context, string, []provider.Message, []map[string]any, string, func(provider.StreamEvent) error) error {
+		calls.Add(1)
+		return &provider.StatusError{Status: http.StatusTooManyRequests}
+	}}
+	planner, _, _ := newTestPlanner(t, generator)
+	id := createPlannerThread(t, planner, PlannerOptions{Effort: "deep"})
+	act := func(action string, revision uint64) error {
+		_, err := planner.PlannerAction(context.Background(), action, []byte(mustPlannerJSON(map[string]any{"id": id, "text": "start", "revision": revision})))
+		return err
+	}
+	if err := act("planner.send", plannerThread(t, planner, id).Revision); err != nil {
+		t.Fatal(err)
+	}
+	failed := waitPlanner(t, planner, id, func(thread PlannerThread) bool { return thread.Status == "quota" })
+	generator.withdrawn.Store(true)
+	if err := act("planner.retry", failed.Revision); err == nil {
+		t.Fatal("retry started with a withdrawn effort")
+	}
+	if got := plannerThread(t, planner, id); calls.Load() != 1 || mustPlannerJSON(got) != mustPlannerJSON(failed) {
+		t.Fatalf("rejected retry changed the thread: %+v", got)
+	}
 }
 
 func TestPlannerRetryPreservesFailureWithoutDuplicateUserMessage(t *testing.T) {

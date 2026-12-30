@@ -1,3 +1,4 @@
+import { normalizeStageEffort } from "./model-match.js";
 import { STORAGE_BUDGET, jsonByteLength } from "./storage-budget.js";
 import { uid, utf8Length } from "./text.js";
 
@@ -282,11 +283,13 @@ export function normalizeStage(raw = {}, index = 0) {
   const validGate = GATE_MODES.some(g => g.value === raw.gate) ? raw.gate : "auto_on_clean";
   const validTarget = TARGET_MODES.some(t => t.value === raw.target) ? raw.target : "new_session";
   const validMode = HANDOFF_MODES.some(m => m.value === raw.handoffMode) ? raw.handoffMode : "normal";
+  const effort = normalizeStageEffort(raw.effort);
   return {
     id: typeof raw.id === "string" && raw.id.trim() ? raw.id.trim() : uid(`st${index + 1}`),
     name: typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : `阶段 ${index + 1}`,
     model: typeof raw.model === "string" ? raw.model.trim() : "",
     modelPicked: raw.modelPicked === true,
+    ...(effort ? { effort } : {}),
     target: validTarget,
     handoffMode: validMode,
     gate: validGate,

@@ -32,7 +32,7 @@ const (
 // EmbeddedHostUIVersion is the version of the four Host UI files compiled into
 // the core. It is independent of the core release version: a core release may
 // ship unchanged UI assets. Update it whenever those embedded files change.
-const EmbeddedHostUIVersion = "0.2.41"
+const EmbeddedHostUIVersion = "0.2.43"
 
 // HostUIFiles is shared by the packager and desktop validator. Return a new
 // slice so a caller cannot change the accepted files for other clients.

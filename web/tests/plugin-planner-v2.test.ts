@@ -51,12 +51,13 @@ class PanelElement extends FakeElement {
 }
 
 class PanelDocument extends FakeDocument {
+  windowEvents = new EventTarget();
   frames = new Map<number, () => void>();
   created = 0;
   private frame = 0;
   defaultView = {
-    addEventListener() {},
-    removeEventListener() {},
+    addEventListener: (name: string, listener: EventListener) => this.windowEvents.addEventListener(name, listener),
+    removeEventListener: (name: string, listener: EventListener) => this.windowEvents.removeEventListener(name, listener),
     requestAnimationFrame: (fn: () => void) => {
       this.frames.set(++this.frame, fn);
       return this.frame;
@@ -266,6 +267,124 @@ test("P0-02: a queued read-only setting wins and send waits for confirmation", a
   } finally { h.dispose(); }
 });
 
+test("quota wait can be stopped after account and model changes invalidate effort", async () => {
+  const h = host(thread({ status: "quota", options: { ...thread().options, effort: "deep" } }));
+  const doc = new PanelDocument();
+  h.values.set("planner.source", "local");
+  let levels = ["deep"], stops = 0, retries = 0;
+  h.ctx.models.list = async () => [{ id: "model-1", name: "Model 1", support_efforts: levels }];
+  h.plannerApi.stop = async () => { stops++; return thread({ status: "stopped", revision: 2 }); };
+  h.plannerApi.retry = async () => { retries++; return thread(); };
+  await planner.activate(h.ctx);
+  try {
+    const { root } = h.mount(doc);
+    await chooseThread(root);
+    const effort = control(root, 'select[aria-label="思考程度"]');
+    assert.equal(effort.value, "deep");
+    for (const name of ["ekd:official-config-changed", "ekd:config-saved", "ekd:account-switched"]) {
+      levels = ["quick-" + name];
+      doc.windowEvents.dispatchEvent(new Event(name));
+      await settled();
+      assert.equal(effort.value, "deep");
+      assert.ok(effort.children.some(item => (item as PanelElement).value === levels[0]));
+      assert.equal(button(root, "解除等待后继续").disabled, true);
+    }
+    button(root, "解除额度等待").click();
+    await settled();
+    assert.equal(stops, 1);
+    assert.equal(retries, 0);
+    assert.equal(effort.disabled, false);
+    assert.equal(button(root, "发送").disabled, true);
+  } finally { h.dispose(); }
+});
+
+for (const mode of ["confirmed", "readback", "refresh", "rejected", "missing", "stale", "unsupported", "legacy", "clear"] as const) {
+  test(`local effort before first send with no options in create response (${mode})`, async () => {
+    const h = host();
+    h.values.set("planner.source", "local");
+    h.values.set("planner.settings", { model: "model-1", preset: "review", ...(mode === "legacy" ? {} : { effort: "intensive" }) });
+    h.ctx.models.list = async () => [
+      { id: "model-1", name: "Model 1", support_efforts: ["intensive", "brief", "brief"] },
+      { id: "other", name: "Model 2", adaptive_thinking: true },
+    ];
+    const sends: unknown[][] = [];
+    const writes: string[] = [];
+    const expected = mode === "legacy" || mode === "clear" ? undefined : "intensive";
+    const noOptions = thread({ options: undefined });
+    Object.assign(h.plannerApi, { async create(input: PlannerThread) {
+      writes.push("create");
+      assert.equal(input.options?.effort, expected);
+      assert.equal(Object.hasOwn(input.options!, "effort"), expected !== undefined);
+      return noOptions;
+    } });
+    h.plannerApi.get = async () => noOptions;
+    h.plannerApi.configure = async (_id, input) => {
+      writes.push("configure");
+      assert.equal(input.options?.effort, "intensive");
+      if (mode === "rejected") throw new Error("rejected");
+      if (mode === "missing") return noOptions;
+      if (mode === "readback") {
+        h.plannerApi.get = async () => thread({ ...input, revision: 7 });
+        return thread({ ...input, revision: 0 });
+      }
+      return thread({ ...input, revision: mode === "stale" ? 0 : 7 });
+    };
+    h.plannerApi.send = async (...args) => {
+      sends.push(args);
+      return thread({ status: "running", revision: 8 });
+    };
+    await planner.activate(h.ctx);
+    try {
+      const doc = new PanelDocument();
+      const { root } = h.mount(doc);
+      await settled();
+      const effort = control(root, 'select[aria-label="思考程度"]');
+      assert.deepEqual(effort.children.map(option => (option as PanelElement).value), ["", "intensive", "brief"]);
+      assert.equal(effort.value, mode === "legacy" ? "" : "intensive");
+      const input = control(root, 'textarea[aria-label="规划内容"]');
+      input.value = "first prompt";
+      input.fire("input");
+      if (mode === "refresh") {
+        const list = h.ctx.models.list;
+        h.ctx.models.list = async () => { throw new Error("offline"); };
+        doc.windowEvents.dispatchEvent(new Event("ekd:account-switched"));
+        await settled();
+        button(root, "发送").click();
+        await settled();
+        assert.deepEqual(writes, []);
+        assert.deepEqual(sends, []);
+        assert.equal(input.value, "first prompt");
+        assert.equal(effort.value, "intensive");
+        assert.equal(effort.getAttribute("aria-invalid"), "false");
+        assert.equal(button(root, "发送").disabled, false);
+        h.ctx.models.list = list;
+      } else if (mode === "unsupported") {
+        const model = control(root, 'select[aria-label="规划模型"]');
+        model.value = "other";
+        model.fire("change");
+        assert.equal(effort.value, "intensive");
+        assert.equal(button(root, "发送").disabled, true);
+      } else if (mode === "clear") {
+        effort.value = "";
+        effort.fire("change");
+      }
+      button(root, "发送").click();
+      await settled();
+      if (mode === "confirmed" || mode === "readback" || mode === "refresh") {
+        assert.deepEqual(writes, ["create", "configure"]);
+        assert.deepEqual(sends, [["thread-1", "first prompt", "", 7]]);
+      } else if (mode === "legacy" || mode === "clear") {
+        assert.deepEqual(sends, [["thread-1", "first prompt", ""]]);
+        assert.equal(Object.hasOwn(h.values.get("planner.settings") as object, "effort"), false);
+      } else {
+        if (mode === "unsupported") assert.deepEqual(writes, []);
+        assert.deepEqual(sends, []);
+        assert.equal(input.value, "first prompt");
+      }
+    } finally { h.dispose(); }
+  });
+}
+
 test("P0-02: conflicting planner readback blocks sending and keeps the draft", async () => {
   const h = host();
   const doc = new PanelDocument();
@@ -367,7 +486,10 @@ test("P1-02: summaries favor live events and preserve success after cleanup fail
   const plan = "## 验收\n核对测试输出";
   const result = planner.runWebSummarization({
     planner: {
-      async create() { return thread(); },
+      async create(input: PlannerThread) {
+        assert.equal(Object.hasOwn(input.options ?? {}, "effort"), false);
+        return thread();
+      },
       async send() { return thread({ status: "running", revision: 2 }); },
       async get() { read++; throw new Error("unexpected poll"); },
       async remove() { throw new Error("cleanup offline"); },
@@ -375,7 +497,7 @@ test("P1-02: summaries favor live events and preserve success after cleanup fail
     events: { on(_topic: string, accept: typeof listener) { listener = accept; return { dispose() {} }; } },
     onCleanupError(_label: string, error: Error) { issues.push(error.message); },
     wait: { initial: 500, timeout: 2_000 },
-  }, { model: "model-1", text: "从网页整理规划" });
+  }, { model: "model-1", text: "从网页整理规划", effort: "intensive" });
   await settled();
   listener(thread({ revision: 3, messages: [{ id: "reply", role: "assistant", text: plan }] }));
   assert.equal(await result, plan);

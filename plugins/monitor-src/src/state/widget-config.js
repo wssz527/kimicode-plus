@@ -18,13 +18,22 @@ export function hydrateSettings(raw) {
   next.modules = {
     ...modules,
     usageChart: { chartRange: "week", ...modules.usageChart },
-    pet: { sidebarTidy: false, ...modules.pet }
+    pet: { sidebarTidy: false, ...modules.pet },
+    speed: { durationFormat: "ttft", ...modules.speed },
+    duration: { durationFormat: "ttft", ...modules.duration }
   };
   return next;
 }
 
 export function withDesktopDefaults(raw, defaults) {
-  const source = isObject(raw) ? raw : {};
+  const source = isObject(raw) ? { ...raw } : {};
+  if (isObject(source.modules?.quotaWeek) && !source.modules.quotaMonth) {
+    source.version = Math.max(4, Number(source.version) || 0);
+    source.modules = { ...source.modules, quotaMonth: source.modules.quotaWeek };
+    for (const key of ["orderMini", "orderFull", "orderHidden"]) {
+      if (Array.isArray(source[key])) source[key] = source[key].map(id => id === "quotaWeek" ? "quotaMonth" : id);
+    }
+  }
   return {
     ...defaults,
     ...source,

@@ -104,6 +104,56 @@ func TestPlannerNativeProtocolsContinueSignedToolTurn(t *testing.T) {
 //   - the Kimi-private `thinking` parameter never leaves Kimi/Moonshot hosts,
 //     decided by endpoint identity, not by model ID.
 //   - reasoning_effort is sent only for an effort the model config declares.
+func TestPlannerExplicitOffCannotEnableThinking(t *testing.T) {
+	for _, level := range []string{"none", "no", "off-level"} {
+		options := PlannerModelOptions{Thinking: "toggle", AdaptiveThinking: true, SupportEfforts: []string{level}, Effort: level, OffEffort: "off-level"}
+		if options.ValidateEffort("anthropic", "m") == nil || options.ValidateEffort("gemini", "gemini-3-pro") == nil {
+			t.Fatal("cannot use an off value as an enabled level")
+		}
+		if err := options.ValidateEffort("openai", "m"); err != nil {
+			t.Fatal(err)
+		}
+		body := plannerOpenAIRequest(Config{BaseURL: "https://api.moonshot.cn/v1"}, "m", options, nil, nil)
+		if body["reasoning_effort"] != level || body["thinking"].(map[string]string)["type"] != "disabled" {
+			t.Fatal(body)
+		}
+		options.Thinking = "always"
+		if options.ValidateEffort("responses", "m") == nil {
+			t.Fatal("accepted off for always-thinking model")
+		}
+	}
+}
+
+func TestPlannerExplicitEffortUsesProviderField(t *testing.T) {
+	options := PlannerModelOptions{AdaptiveThinking: true, Effort: "thorough", DefaultEffort: "fast", SupportEfforts: []string{"fast", "thorough"}}
+	for _, tc := range []struct{ protocol, model, key, want string }{
+		{"responses", "m", "reasoning", "thorough"},
+		{"anthropic", "m", "output_config", "thorough"},
+		{"gemini", "gemini-3-pro", "generationConfig", "THOROUGH"},
+	} {
+		if err := options.ValidateEffort(tc.protocol, tc.model); err != nil {
+			t.Fatal(err)
+		}
+		_, body, err := plannerNativeRequest(Config{Protocol: tc.protocol}, tc.model, options, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var effort any
+		if tc.protocol == "gemini" {
+			effort = body[tc.key].(map[string]any)["thinkingConfig"].(map[string]any)["thinkingLevel"]
+		} else {
+			effort = body[tc.key].(map[string]string)["effort"]
+		}
+		if effort != tc.want {
+			t.Fatalf("%s effort = %v, want %s", tc.protocol, effort, tc.want)
+		}
+	}
+	options.AdaptiveThinking = false
+	if options.ValidateEffort("anthropic", "m") == nil || options.ValidateEffort("gemini", "gemini-2") == nil {
+		t.Fatal("budget-only models cannot confirm explicit levels")
+	}
+}
+
 func TestPlannerOpenAIRequestOnlySendsVerifiedCapabilities(t *testing.T) {
 	messages := []Message{{Role: "user", Content: "检查"}}
 	tools := []map[string]any{{"type": "function", "function": map[string]any{"name": "read_file", "parameters": map[string]any{"type": "object"}}}}

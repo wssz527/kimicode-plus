@@ -40,20 +40,30 @@ func newPlannerGenerator(gw *gateway.Gateway, native *desktop.NativeService, dis
 	return &nativePlannerGenerator{gateway: gw, native: native, dispatch: dispatch}
 }
 
+func (g *nativePlannerGenerator) ValidateEffort(ctx context.Context, model, effort string) error {
+	if g.native == nil {
+		return errors.New("无法确认规划模型的思考程度")
+	}
+	return g.native.ValidatePlannerEffort(ctx, model, effort)
+}
+
 func (g *nativePlannerGenerator) Stream(
 	ctx context.Context,
-	model string,
+	model, effort string,
 	messages []provider.Message,
 	tools []map[string]any,
 	sessionID string,
 	emit func(provider.StreamEvent) error,
 ) error {
-	preferKAP := strings.Contains(model, "/")
+	preferKAP := effort != "" || strings.Contains(model, "/")
 	if preferKAP && g.native != nil {
-		handled, err := g.streamKAP(ctx, model, messages, tools, emit)
-		if handled {
+		handled, err := g.streamKAP(ctx, model, effort, messages, tools, emit)
+		if handled || err != nil {
 			return err
 		}
+	}
+	if effort != "" {
+		return errors.New("无法核对指定思考程度的规划模型路由")
 	}
 	if g.gateway != nil {
 		err := g.gateway.Stream(ctx, model, messages, tools, sessionID, emit)
@@ -62,7 +72,7 @@ func (g *nativePlannerGenerator) Stream(
 		}
 	}
 	if g.native != nil && !preferKAP {
-		if handled, err := g.streamKAP(ctx, model, messages, tools, emit); handled {
+		if handled, err := g.streamKAP(ctx, model, effort, messages, tools, emit); handled {
 			return err
 		}
 	}
@@ -71,18 +81,18 @@ func (g *nativePlannerGenerator) Stream(
 
 func (g *nativePlannerGenerator) streamKAP(
 	ctx context.Context,
-	model string,
+	model, effort string,
 	messages []provider.Message,
 	tools []map[string]any,
 	emit func(provider.StreamEvent) error,
 ) (bool, error) {
 	if g.dispatch == nil {
-		return g.native.StreamKAPModel(ctx, model, messages, tools, emit)
+		return g.native.StreamKAPModel(ctx, model, effort, messages, tools, emit)
 	}
 	handled := false
 	err := g.dispatch(func() error {
 		var innerErr error
-		handled, innerErr = g.native.StreamKAPModel(ctx, model, messages, tools, emit)
+		handled, innerErr = g.native.StreamKAPModel(ctx, model, effort, messages, tools, emit)
 		return innerErr
 	})
 	if !handled && err != nil {

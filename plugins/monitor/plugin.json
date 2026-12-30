@@ -1,18 +1,28 @@
 {
   "id": "kimicode-plus.monitor",
   "name": "Monitor",
-  "version": "1.1.11",
+  "version": "1.1.12",
   "apiVersion": 1,
   "minCoreVersion": "0.2.30",
-  "description": "在左侧栏底部常驻显示 5 小时/每周额度、每日用量和外部余额。",
+  "description": "在左侧栏底部常驻显示 5 小时/本月额度、每日用量和外部余额。",
   "author": "KimiCode+",
   "license": "MIT",
-  "hostVersions": ["1.*"],
-  "entry": { "renderer": "renderer.js", "settings": "settings.js" },
-  "capabilities": ["metrics:read", "ui:sidebar", "ui:settings", "storage"],
+  "hostVersions": [
+    "1.*"
+  ],
+  "entry": {
+    "renderer": "renderer.js",
+    "settings": "settings.js"
+  },
+  "capabilities": [
+    "metrics:read",
+    "ui:sidebar",
+    "ui:settings",
+    "storage"
+  ],
   "upstream": {
     "repo": "bfjnbvf/kimi-code-monitor",
-    "commit": "570c6860ca869970e6eb003c1060c0e0653647e0",
+    "commit": "2e255b42421f5ceaf83afe11e8f1cfd26647587f",
     "license": "MIT"
   }
 }

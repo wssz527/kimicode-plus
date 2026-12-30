@@ -1,5 +1,5 @@
 import { loadPlannerModels, normalizeModelItems, errorText, renamePlannerThread } from '../services/planner-api.js';
-import { planOptions, plannerSettings } from '../model/plan.js';
+import { planOptions, plannerSettings, effortSelectionState } from '../model/plan.js';
 
 export function localRunLocked(local) {
   return Boolean(local.operation || local.stopping || local.thread?.status === "running");
@@ -12,11 +12,13 @@ export function threadCanContinue(thread) {
 
 function sameSettings(a, b) {
   return Boolean(a && b && a.model === b.model && a.preset === b.preset &&
-    Object.keys(b.options).every(key => a.options?.[key] === b.options[key]));
+    (a.options?.effort ?? "") === (b.options?.effort ?? "") &&
+    Object.keys(b.options).every(key => key === "effort" || a.options?.[key] === b.options[key]));
 }
 
 function confirmsSettings(thread, input) {
-  return sameSettings(thread && { ...thread, preset: thread.preset || plannerSettings(thread).preset }, input);
+  return (!input.options?.effort || (Number.isSafeInteger(thread?.revision) && thread.revision > 0)) &&
+    sameSettings(thread && { ...thread, preset: thread.preset || plannerSettings(thread).preset }, input);
 }
 
 export function createPlannerConfigQueue(apply, accept) {
@@ -61,23 +63,40 @@ export function createThreadState(app) {
   const { actions } = app;
   const local = state.local;
   let configurationSnapshot = null;
+  let configurationUncertain = false;
   const configuration = createPlannerConfigQueue(async (id, input) => {
     if (mount.disposed || local.thread?.id !== id) throw new Error("规划线程已切换");
     const known = configurationSnapshot?.id === id && configurationSnapshot.revision >= local.thread.revision
       ? configurationSnapshot : local.thread;
-    if (confirmsSettings(known, input)) return known;
+    if (!configurationUncertain && confirmsSettings(known, input)) return known;
+    configurationUncertain = true;
     let result = await planner.configure(id, input);
     if (result?.id !== id || !confirmsSettings(result, input)) result = await planner.get(id);
-    configurationSnapshot = result;
+    if (mount.disposed || local.thread?.id !== id) throw new Error("规划线程已切换");
     if (result?.id !== id || !confirmsSettings(result, input)) throw new Error("核心未确认最新规划配置，草稿已保留");
+    configurationSnapshot = result;
+    configurationUncertain = false;
     return result;
   }, acceptThread);
-  async function loadModels() {
-    if (state.local.models.length) return state.local.models;
-    const list = await loadPlannerModels({ planner, models: modelsApi });
-    state.local.models = list;
-    if (!state.local.model) state.local.model = list[0]?.id || "";
-    return list;
+  let loadingModels;
+  function invalidateModels() {
+    loadingModels = null;
+    local.models = [];
+    local.modelsLoaded = false;
+  }
+  async function loadModels({ force = false } = {}) {
+    if (force) invalidateModels();
+    if (loadingModels) return loadingModels;
+    if (local.models.length) return local.models;
+    const request = loadPlannerModels({ planner, models: modelsApi }).then(list => {
+      if (mount.disposed || loadingModels !== request) return local.models;
+      local.models = list;
+      local.modelsLoaded = true;
+      if (!local.model) local.model = list[0]?.id || "";
+      return list;
+    }).finally(() => { if (loadingModels === request) loadingModels = null; });
+    loadingModels = request;
+    return request;
   }
 
   async function loadHandoffModels() {
@@ -118,9 +137,13 @@ export function createThreadState(app) {
 
   async function changePlannerSettings() {
     const { persist, renderThread, setStatus } = actions;
-    const { model, preset, custom, thread } = local;
-    void persist(STORAGE_KEYS.settings, { model, preset, custom: { ...custom } });
+    const { model, preset, custom, thread, effort } = local;
+    void persist(STORAGE_KEYS.settings, { model, preset, custom: { ...custom }, ...(effort ? { effort } : {}) });
     renderThread();
+    if (effortSelectionState(local).invalid) {
+      configuration.reset();
+      return;
+    }
     if (!thread) return;
     const ticket = configuration.submit(thread.id, currentPlannerInput());
     try {
@@ -132,13 +155,21 @@ export function createThreadState(app) {
 
   function currentPlannerInput() {
     const { model, preset, custom } = local;
-    return { model, preset, options: planOptions(preset, custom) };
+    return { model, preset, options: planOptions(preset, custom, local.effort) };
+  }
+
+  function checkEffort() {
+    if (local.effort && !local.modelsLoaded) throw new Error("模型列表待核对，请稍后重试");
+    const check = effortSelectionState(local);
+    if (check.invalid) throw new Error(check.message);
   }
 
   async function confirmCurrentSettings() {
     const id = local.thread.id;
     const input = currentPlannerInput();
+    checkEffort();
     await configuration.confirm(id, input);
+    checkEffort();
     if (local.thread?.id !== id || !confirmsSettings(local.thread, currentPlannerInput())) {
       throw new Error("核心未确认最新规划配置，草稿已保留");
     }
@@ -162,6 +193,8 @@ export function createThreadState(app) {
     renderThread();
     try {
       await loadModels();
+      if (mount.disposed) return;
+      checkEffort();
       if (!local.model) {
         setStatus("没有可用模型。请先配置模型，草稿已保留。", true);
         return;
@@ -173,16 +206,20 @@ export function createThreadState(app) {
         if (!thread?.id) throw new Error("核心没有返回已创建的规划线程");
         local.thread = thread;
         subscribeThread(thread.id);
-        // Creation applies its explicit options atomically. Older adapters may
-        // return only the ID and model, so verify when configuration is echoed.
-        if (thread.options || !sameSettings(input, currentPlannerInput())) {
+        if (input.options.effort || thread.options || !sameSettings(input, currentPlannerInput())) {
           await confirmCurrentSettings();
         }
       } else {
         await confirmCurrentSettings();
       }
       if (mount.disposed) return;
-      const sent = await planner.send(local.thread.id, text, local.sourceSessionId);
+      const { id, revision } = local.thread;
+      if (local.effort && (!Number.isSafeInteger(revision) || revision < 1 || !confirmsSettings(local.thread, currentPlannerInput()))) {
+        throw new Error("核心未确认规划配置版本，草稿已保留");
+      }
+      const sent = local.effort
+        ? await planner.send(id, text, local.sourceSessionId, revision)
+        : await planner.send(id, text, local.sourceSessionId);
       acceptThread(sent);
       if (mount.disposed) return;
       if (local.draftRevision === draftRevision) {
@@ -202,7 +239,7 @@ export function createThreadState(app) {
   async function stopLocal() {
     const { renderThread, setStatus } = actions;
     const thread = local.thread;
-    if (local.stopping || thread?.status !== "running") return;
+    if (local.stopping || !["running", "quota"].includes(thread?.status) || (thread.status === "quota" && local.operation)) return;
     local.stopping = true;
     renderThread();
     try {
@@ -222,6 +259,7 @@ export function createThreadState(app) {
     local.operation = "retry";
     renderThread();
     try {
+      if (local.effort) await loadModels();
       await confirmCurrentSettings();
       if (mount.disposed) return;
       acceptThread(await planner.retry(thread.id, local.thread.revision));
@@ -237,6 +275,7 @@ export function createThreadState(app) {
   function resetThread() {
     configuration.reset();
     configurationSnapshot = null;
+    configurationUncertain = false;
     local.selectionGeneration++;
     local.thread = null;
     local.sourceSessionId = ctx.activeSessionId?.() || "";
@@ -276,6 +315,7 @@ export function createThreadState(app) {
       if (localRunLocked(local) || mount.disposed || generation !== local.selectionGeneration) return;
       configuration.reset();
       configurationSnapshot = null;
+      configurationUncertain = false;
       state.local.thread = thread;
       Object.assign(state.local, plannerSettings(thread));
       state.local.sourceSessionId = sourceSessionId;
@@ -331,5 +371,5 @@ export function createThreadState(app) {
     }
   }
 
-  return { loadModels, loadHandoffModels, acceptThread, subscribeThread, changePlannerSettings, resetThread, sendLocal, stopLocal, retryLocal, approveLocal, loadThreads, openThread, deleteThread, renameThread };
+  return { loadModels, invalidateModels, loadHandoffModels, acceptThread, subscribeThread, changePlannerSettings, resetThread, sendLocal, stopLocal, retryLocal, approveLocal, loadThreads, openThread, deleteThread, renameThread };
 }

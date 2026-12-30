@@ -164,6 +164,7 @@ type SessionKeepAliveView struct {
 }
 
 type idleInFlightState struct {
+	Fork          bool
 	IntentID      string
 	LeaseID       string
 	PreLastTurnID string
@@ -946,7 +947,7 @@ func (s *NativeService) matchInFlightKeepAliveProbe(sessionID, turnID string) *N
 	s.idleMu.Lock()
 	defer s.idleMu.Unlock()
 	info, ok := s.idleInFlight[sessionID]
-	if !ok {
+	if !ok || info.Fork {
 		return nil
 	}
 	if info.TurnID != "" && info.TurnID != turnID {
@@ -972,7 +973,7 @@ func (s *NativeService) inFlightKeepAliveProbeOrigin(sessionID, turnID string) *
 	s.idleMu.Lock()
 	defer s.idleMu.Unlock()
 	info, ok := s.idleInFlight[sessionID]
-	if !ok {
+	if !ok || info.Fork {
 		return nil
 	}
 	if info.TurnID == turnID || (info.TurnID == "" && info.PreLastTurnID != "" && info.PreLastTurnID != turnID) {
@@ -1638,7 +1639,8 @@ func (s *NativeService) observeRealStep(ctx context.Context, record *sessionKeep
 			return
 		}
 	}
-	if (record.LastPrompt != "" || record.UsedCount > 0) && !step.At.Before(parseSortableOrRFC3339(record.LastKeepAliveAt)) {
+	previous, _ := s.keepAliveReceiptForPrompt(ctx, record.SessionID, record.LastPrompt)
+	if !previous.ForkProbe && previous.ProbeSessionID == "" && (record.LastPrompt != "" || record.UsedCount > 0) && !step.At.Before(parseSortableOrRFC3339(record.LastKeepAliveAt)) {
 		// After a lost ACK or a restart, a timestamp alone cannot distinguish
 		// our probe from the user's next request.
 		turns, err := s.nativeTurns(ctx, record.SessionID, 20)
@@ -1774,6 +1776,7 @@ func (s *NativeService) isIdleKeepAliveProtectingWithPrefetch(ctx context.Contex
 const idleKeepAliveRetryDelay = 30 * time.Second
 
 type idleKeepAliveJob struct {
+	useFork       bool
 	intentID      string
 	leaseID       string
 	sessionID     string
@@ -1791,18 +1794,18 @@ type idleKeepAliveJob struct {
 	binding       PrincipalBinding
 }
 
-func (s *NativeService) hasUnresolvedAutomationIntent(ctx context.Context, sessionID, leaseID, mode string) bool {
+func (s *NativeService) hasUnresolvedAutomationIntent(ctx context.Context, sessionID, leaseID, mode string, step cache.Step) bool {
 	if s == nil || s.db == nil || strings.TrimSpace(sessionID) == "" {
 		return false
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT kind,state,result,guard_json FROM automation_intents WHERE session_id=? AND state IN ('pending','acknowledged','sent','unknown','unconfirmed') ORDER BY created_at DESC,rowid DESC LIMIT 50`, sessionID)
+	rows, err := s.db.QueryContext(ctx, `SELECT kind,state,result,guard_json,created_at FROM automation_intents WHERE session_id=? AND state IN ('pending','acknowledged','sent','unknown','unconfirmed') ORDER BY created_at DESC,rowid DESC LIMIT 50`, sessionID)
 	if err != nil {
 		return true // fail closed on DB error
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var kind, state, resultRaw, guardRaw string
-		if rows.Scan(&kind, &state, &resultRaw, &guardRaw) != nil {
+		var kind, state, resultRaw, guardRaw, createdAt string
+		if rows.Scan(&kind, &state, &resultRaw, &guardRaw, &createdAt) != nil {
 			return true
 		}
 		if state == "pending" || state == "acknowledged" || state == "sent" {
@@ -1814,6 +1817,11 @@ func (s *NativeService) hasUnresolvedAutomationIntent(ctx context.Context, sessi
 		receipt, _ := parseAutomationIntentReceipt(resultRaw)
 		var guard automationIntentGuard
 		_ = json.Unmarshal([]byte(guardRaw), &guard)
+		if guard.ForkAnchorTurnID != "" && step.TurnID != "" && step.TurnID != guard.ForkAnchorTurnID {
+			if created := parseSortableOrRFC3339(createdAt); !created.IsZero() && step.At.After(created) {
+				continue
+			}
+		}
 		intentLease := firstNonEmpty(receipt.LeaseID, guard.LeaseID)
 		if mode != IdleModeCount || strings.TrimSpace(leaseID) == "" || intentLease == "" || intentLease == leaseID {
 			return true
@@ -1866,7 +1874,7 @@ func (s *NativeService) authorizeSingleAutoKeepAliveLease(
 	} else if sessionContextTokens(snapshot.session, step) < minCtx {
 		return record, false
 	}
-	if s.hasUnresolvedAutomationIntent(ctx, id, record.LeaseID, record.Mode) {
+	if s.hasUnresolvedAutomationIntent(ctx, id, record.LeaseID, record.Mode, step) {
 		return record, false
 	}
 	if !isPinned && len(s.activeAutoKeepAliveLeaseIDs(ctx, now)) >= maxSessions {
@@ -2185,7 +2193,7 @@ func (s *NativeService) runIdleKeepAliveOnceWithPrefetch(ctx context.Context, se
 	nextAt = now.Add(automationScanInterval)
 
 	// Prepare phase (NO automationMu, NO automationCommitWG).
-	if s.sessionAutomationHeld(ctx, id) || s.hasUnresolvedAutomationIntent(ctx, id, record.LeaseID, record.Mode) {
+	if s.sessionAutomationHeld(ctx, id) || s.hasUnresolvedAutomationIntent(ctx, id, record.LeaseID, record.Mode, step) {
 		return
 	}
 	loaded, err := s.readSession(ctx, id)
@@ -2231,6 +2239,15 @@ func (s *NativeService) runIdleKeepAliveOnceWithPrefetch(ctx context.Context, se
 		strings.EqualFold(lastTurn.Status, "failed") || strings.EqualFold(lastTurn.Status, "error") ||
 		strings.EqualFold(fresh.session.LastTurnReason, "failed") {
 		return
+	}
+	useFork := policy.Model == flashKeepAliveModel || step.Model == flashKeepAliveModel || fresh.session.Model == flashKeepAliveModel || fresh.sessionModel == flashKeepAliveModel
+	forkAnchor := ""
+	if useFork {
+		if policy.Model != flashKeepAliveModel || policy.Provider != defaultManagedProviderID || step.Model != flashKeepAliveModel || step.TurnID == "" || lastTurn.TurnID == "" || (fresh.session.Model != "" && fresh.session.Model != flashKeepAliveModel) || (fresh.sessionModel != "" && fresh.sessionModel != flashKeepAliveModel) {
+			s.deferIdleKeepAlive(ctx, record, "会话模型与最近请求不一致，暂缓保活", now)
+			return now.Add(idleKeepAliveRetryDelay)
+		}
+		forkAnchor = step.TurnID
 	}
 	freshCapOK, _, _, freshCapReason := checkKeepAliveCapacityMargin(fresh.session, step, s.cachedOfficialConfig(ctx, now), policy.Model, leaseBinding)
 	if !freshCapOK {
@@ -2297,7 +2314,7 @@ func (s *NativeService) runIdleKeepAliveOnceWithPrefetch(ctx context.Context, se
 	s.automationMu.Lock()
 	freshSettings, settingsErr := s.automationSettings(ctx)
 	stillEnabled, _ := effectiveIdleConfig(freshSettings, record)
-	if settingsErr != nil || !stillEnabled || s.isSafe() || s.isAutomationPausedForSwitch() || s.isSessionRecoveryOwned(freshSettings, id) || s.hasUnresolvedAutomationIntent(ctx, id, record.LeaseID, record.Mode) || (fresh.goalEpoch != 0 && !s.liveGoalAllowsIdleKeepAlive(id, fresh.goalEpoch)) {
+	if settingsErr != nil || !stillEnabled || s.isSafe() || s.isAutomationPausedForSwitch() || s.isSessionRecoveryOwned(freshSettings, id) || s.hasUnresolvedAutomationIntent(ctx, id, record.LeaseID, record.Mode, step) || (fresh.goalEpoch != 0 && !s.liveGoalAllowsIdleKeepAlive(id, fresh.goalEpoch)) {
 		s.automationMu.Unlock()
 		releaseConsume()
 		leaveCommit()
@@ -2305,6 +2322,7 @@ func (s *NativeService) runIdleKeepAliveOnceWithPrefetch(ctx context.Context, se
 	}
 	guardBytes, _ := json.Marshal(automationIntentGuard{
 		Principal:        liveBinding,
+		ForkAnchorTurnID: forkAnchor,
 		LeaseID:          record.LeaseID,
 		ExpectedTurnID:   lastTurn.TurnID,
 		ExpectedRevision: contextRevision(fresh),
@@ -2313,6 +2331,7 @@ func (s *NativeService) runIdleKeepAliveOnceWithPrefetch(ctx context.Context, se
 		OriginKind:       "keepalive_probe",
 	})
 	intent, inserted, err := s.beginAutomationWithGuard(ctx, "idle_keepalive", id, contextRevision(fresh), string(guardBytes), automationIntentReceipt{
+		ForkProbe: useFork,
 		LeaseID:   record.LeaseID,
 		Origin:    "keepalive_probe",
 		State:     "pending",
@@ -2345,11 +2364,13 @@ func (s *NativeService) runIdleKeepAliveOnceWithPrefetch(ctx context.Context, se
 	s.automationMu.Unlock()
 
 	s.setIdleInFlight(id, idleInFlightState{
+		Fork:          useFork,
 		IntentID:      intent.ID,
 		LeaseID:       record.LeaseID,
 		PreLastTurnID: lastTurn.TurnID,
 	})
 	job := idleKeepAliveJob{
+		useFork:  useFork,
 		intentID: intent.ID, leaseID: record.LeaseID, sessionID: id,
 		preLastTurnID: lastTurn.TurnID,
 		message:       message, cwd: fresh.session.CWD, priorStep: step,
@@ -2460,6 +2481,16 @@ func (s *NativeService) sendIdleKeepAlive(job idleKeepAliveJob, leaveCommit, rel
 	if err != nil {
 		cancel()
 		s.finishIdleKeepAlive(job, "", "cancelled", firstNonEmpty(err.Error(), "会话已暂停自动操作或接管状态不可核实"), "", false, true)
+		return
+	}
+	if job.useFork {
+		cancel()
+		s.sendForkKeepAlive(job, latest.session.UpdatedAt, func() {
+			if releaseSession != nil {
+				releaseSession()
+			}
+			releaseCommit()
+		})
 		return
 	}
 	body := map[string]any{"content": []any{map[string]string{"type": "text", "text": job.message}}}
@@ -2881,6 +2912,14 @@ func (s *NativeService) reconcilePendingProbeUsage(ctx context.Context, now time
 		if receipt.Usage != nil {
 			continue
 		}
+		var guard automationIntentGuard
+		_ = json.Unmarshal([]byte(c.guardRaw), &guard)
+		if guard.ForkAnchorTurnID != "" || receipt.ProbeSessionID != "" {
+			if receipt.AnomalyReason == "restart_unconfirmed" {
+				s.reconcileRestartedFork(ctx, now, c.sessionID, c.id, guard, receipt)
+			}
+			continue
+		}
 		if receipt.TurnID == "" {
 			s.mu.Lock()
 			cachedTurns := append([]NativeTurn(nil), s.cache[c.sessionID].turns...)
@@ -2914,8 +2953,6 @@ func (s *NativeService) reconcilePendingProbeUsage(ctx context.Context, now time
 		if stepErr != nil || len(steps) == 0 {
 			continue
 		}
-		var guard automationIntentGuard
-		_ = json.Unmarshal([]byte(c.guardRaw), &guard)
 		attributable := steps
 		reportsCache := false
 		if model := strings.TrimSpace(attributable[0].Model); model != "" && model != cache.ModelUnknown {
@@ -3077,6 +3114,9 @@ func (s *NativeService) turnOriginForSessionTurn(sessionID, turnID, userMessageI
 			continue
 		}
 		receipt, _ := parseAutomationIntentReceipt(resultRaw)
+		if receipt.ForkProbe || receipt.ProbeSessionID != "" {
+			continue
+		}
 		if (turnID != "" && strings.TrimSpace(receipt.TurnID) == turnID) ||
 			(userMessageID != "" && strings.TrimSpace(receipt.UserMessageID) == userMessageID) {
 			return buildTurnOriginFromIntent(id, rowState, resultRaw, guardRaw, nil)
@@ -3109,6 +3149,9 @@ func (s *NativeService) loadSessionTurnOrigins(sessionID string, turns []NativeT
 			continue
 		}
 		r.receipt, _ = parseAutomationIntentReceipt(r.resultRaw)
+		if r.receipt.ForkProbe || r.receipt.ProbeSessionID != "" {
+			continue
+		}
 		_ = json.Unmarshal([]byte(r.guardRaw), &r.guard)
 		intents = append(intents, &r)
 	}

@@ -291,13 +291,18 @@ func (s *NativeService) isKeepAliveProbeTurn(ctx context.Context, sessionID, tur
 	if origin := s.turnOriginForSessionTurn(sessionID, turnID, userMessageID); origin != nil && origin.Kind == "keepalive_probe" {
 		return true
 	}
-	if intentID, ok := extractKeepAliveIntentToken(userText); ok && s.db != nil && sessionID != "" {
-		var count int
-		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM automation_intents WHERE id=? AND kind='idle_keepalive' AND session_id=?`, intentID, sessionID).Scan(&count); err == nil && count == 1 {
-			return true
-		}
+	receipt, found := s.keepAliveReceiptForPrompt(ctx, sessionID, userText)
+	return found && !receipt.ForkProbe && receipt.ProbeSessionID == ""
+}
+
+func (s *NativeService) keepAliveReceiptForPrompt(ctx context.Context, sessionID, prompt string) (automationIntentReceipt, bool) {
+	id, ok := extractKeepAliveIntentToken(prompt)
+	var raw string
+	if !ok || s.db == nil || sessionID == "" || s.db.QueryRowContext(ctx, `SELECT result FROM automation_intents WHERE id=? AND kind='idle_keepalive' AND session_id=?`, id, sessionID).Scan(&raw) != nil {
+		return automationIntentReceipt{}, false
 	}
-	return false
+	receipt, _ := parseAutomationIntentReceipt(raw)
+	return receipt, true
 }
 
 func (s *NativeService) classifySessionRateLimit(ctx context.Context, snap automationSnapshot, cfg map[string]any) RateLimitAttribution {

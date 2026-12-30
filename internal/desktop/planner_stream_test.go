@@ -12,6 +12,21 @@ import (
 	"enhancedkimi/internal/provider"
 )
 
+func TestPlannerExplicitEffortUsesModelProtocol(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{{"openai_responses", "responses"}, {"google-genai", "gemini"}, {"openai", "openai"}, {"", "anthropic"}} {
+		var model modelConfig
+		if err := json.Unmarshal([]byte(`{"protocol":"`+tc.raw+`"}`), &model); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := plannerProtocol(model, "anthropic", "deep"); err != nil || got != tc.want {
+			t.Fatalf("%q: got %s, %v", tc.raw, got, err)
+		}
+		if got, err := plannerProtocol(model, "anthropic", ""); err != nil || got != "anthropic" {
+			t.Fatalf("legacy request: %s, %v", got, err)
+		}
+	}
+}
+
 func TestStreamKAPModelStreamsOfficialCatalogModelWithoutPersistingSecret(t *testing.T) {
 	var seenAuth, seenModel, seenProvider, seenOverride string
 	var seenOptions map[string]any
@@ -68,6 +83,7 @@ func TestStreamKAPModelStreamsOfficialCatalogModelWithoutPersistingSecret(t *tes
 	handled, err := service.StreamKAPModel(
 		context.Background(),
 		"synthetic_official/synthetic-fast",
+		"",
 		[]provider.Message{{Role: "user", Content: "请归纳这段规划对话"}},
 		nil,
 		func(ev provider.StreamEvent) error {
@@ -100,6 +116,7 @@ func TestStreamKAPModelStreamsOfficialCatalogModelWithoutPersistingSecret(t *tes
 	unknownHandled, unknownErr := service.StreamKAPModel(
 		context.Background(),
 		"unknown-bare-model",
+		"",
 		[]provider.Message{{Role: "user", Content: "hi"}},
 		nil,
 		func(provider.StreamEvent) error { return nil },
@@ -153,6 +170,7 @@ func TestStreamKAPModelRoutesAliasedKeyToExplicitProvider(t *testing.T) {
 	handled, err := service.StreamKAPModel(
 		context.Background(),
 		"magpie/group/glm-5-3-flash",
+		"",
 		[]provider.Message{{Role: "user", Content: "ping"}},
 		nil,
 		func(provider.StreamEvent) error { return nil },

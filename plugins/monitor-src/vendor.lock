@@ -1,43 +1,11 @@
 {
   "upstream": {
     "repo": "bfjnbvf/kimi-code-monitor",
-    "tag": "v3.8.1",
-    "commit": "570c6860ca869970e6eb003c1060c0e0653647e0",
+    "tag": "v4.0.2",
+    "commit": "2e255b42421f5ceaf83afe11e8f1cfd26647587f",
     "license": "MIT",
     "licenseSha256": "f48404c0d29090a150b529e9dc6ba2ebce3d666653bce906531be7b9a27eb951"
   },
-  "vendoredAt": "2026-12-02",
-  "files": {
-    "vendor/cache-hint-rules.js": "650332d209868ea389a8f0178de34aeaec3655e26eb5b106e47736b6301438cb",
-    "vendor/content/cache-hint.js": "2061adc0fca208ae38aecf219d72475d461d28527c23bd7d4fe1f9ec108dbdd4",
-    "vendor/content/panel-state.js": "81ea756390672ca0c3fad7871681e4d3401fb65030a5cbae4293cf6fe1cda33f",
-    "vendor/content/pet-panel.js": "c85d6380b8311518fe648e5f435686f9f558860103b86c391bdf0665363fa92e",
-    "vendor/content/render.js": "8ac36f140183e34414a587eb1f4e73e1f80837ac752ae6995bbb0643788abf5d",
-    "vendor/content/utils.js": "315833de5038757497e96977a07d8a6d83930df38fa8d5152f793f41844284bb",
-    "vendor/content/walkthrough.js": "44045dd5f79eb07c079d5f73adabe3e1ec0e1487a9983812cd41c3c0faaf30e7",
-    "vendor/content/widget-structure.js": "3e5522181459cca7db9bc1e408e6a01021b0aa4d12d0e92dcafcedef70b5f927",
-    "vendor/content.css": "cac2017c69b63dcef7fb8c6a7508f4230c443e6d3c02e2628fb0a94eb38901c4",
-    "vendor/i18n.js": "380aa9d7c4290d601cf666888fb16b0ee4abe37a7c31bff0526c61045eea53fb",
-    "vendor/metrics.js": "aacd0fca85a1c8b900c886d5f854f181a6087c05de7f82faa993fc47c8c7d17c",
-    "vendor/panel-app/accumulate.js": "f07887707226196ecf16b9001938ab7414a176be474879cf8a2d7b80197a6e23",
-    "vendor/panel-app/bridge.js": "b43a193b0f763a99c722bdf1fcb2abb31bb0035b09b7bb434d45f29d1e1041f5",
-    "vendor/panel-app/status-copy.js": "62b76cf93f85f339892815aa043f01fc75bde1ba2d590a2fce32d8da856753ee",
-    "vendor/quota-plans.js": "5beab37ebfcac0b270aa441b7bc1166dd2525eba409e0ed1c38700dfebedba24",
-    "vendor/rive/kimi_avatar_web-PnsTWI-X.riv": "53a33901a6654de7454b8e0583bfcab61c5439aeb5d455633c1d64e52b775fb1",
-    "vendor/rive/rive.js": "6230bf95635dd81e4bc531b795320b0e6c6adea5c957436d58088afd4637a0af",
-    "vendor/rive/rive.wasm": "f1b908d5fcb66ad506903c7a1e56e7e4032f7d9edde36e7d15341fcdb41f666a",
-    "vendor/transcript.js": "e6d632d6f8fd8463ae03652ee327ab4b250bc74f40fe5fe0d76252998876dc88"
-  },
-  "patches": [
-    { "file": "0001-pet-lifecycle.patch", "sha256": "93b4640c5e7e9efe78b3a50a8ca83b620573082c252a7fdd37871fc964853b9e" },
-    { "file": "0002-render-updates.patch", "sha256": "fea717dcb4070829ea0d7166fca01f8ed0d340f3f0a9c8ab35ea3957e6633053" },
-    { "file": "0003-widget-config-and-menu.patch", "sha256": "146d773faf83e15af4850c130d6103a9af341ea8a119874db9001282cba88941" },
-    { "file": "0004-bridge-session-and-refresh.patch", "sha256": "06c72b1b415f770f122baf72edcc19d4ca6ea6f195a2eb99edd0cb29afacca53" },
-    { "file": "0005-rive-low-power.patch", "sha256": "fd851790e3c667ece9eb091012c930da0df76817b0b28ced93d9050aeea0456f" },
-    { "file": "0006-widget-tidy-removal.patch", "sha256": "360b31a8f9367b6949716336ec59a1ec1e5fe2f1844263b9749fc53b604a6431" },
-    { "file": "0007-compositor-css.patch", "sha256": "7ffa8a58bfe97c9f641a5cb80b0282e6e060f16574f59882329c1899a3dbfe35" },
-    { "file": "0008-render-dirty.patch", "sha256": "e80fba9f6dd9ce7b12e9c3c7642770059486121f2d116985cb46c8312b5b1e8b" }
-  ],
   "upstreamFiles": [
     "rive/kimi_avatar_default-srYjF2HV.riv",
     "rive/kimi_avatar_web-PnsTWI-X.riv",
@@ -56,10 +24,13 @@
     "src/background/tidy.js",
     "src/background/vault.js",
     "src/cache-hint-rules.js",
+    "src/cli-hud/CHANGELOG.md",
     "src/cli-hud/hud.mjs",
     "src/cli-hud/quota-worker.mjs",
+    "src/cli-server-scan.js",
     "src/cli-usage.js",
     "src/client-app.mjs",
+    "src/component-registry.mjs",
     "src/content.js",
     "src/content/bookmarks.js",
     "src/content/bookmarks/export.js",
@@ -85,6 +56,7 @@
     "src/panel-app/accumulate.js",
     "src/panel-app/bridge.js",
     "src/panel-app/direct.js",
+    "src/panel-app/incremental-usage.js",
     "src/panel-app/kap.js",
     "src/panel-app/patch/client-app.mjs",
     "src/panel-app/patch/fetch-wallet.mjs",
@@ -112,9 +84,67 @@
     "src/popup/usage.js",
     "src/providers.js",
     "src/quota-plans.js",
+    "src/refresh.js",
     "src/session-files.js",
     "src/share-card.js",
     "src/tidy-rules.js",
     "src/transcript.js"
-  ]
+  ],
+  "patches": [
+    {
+      "file": "0001-pet-lifecycle.patch",
+      "sha256": "5e68b9124135f72d947f1031f06e37463c88707cbc04c73b4176fb6d9ce6b2b8"
+    },
+    {
+      "file": "0002-render-updates.patch",
+      "sha256": "033487c840eb7881156e90ca71eae9a5cd1bbe09df21037bb2e3669171e0531e"
+    },
+    {
+      "file": "0003-widget-config-and-menu.patch",
+      "sha256": "523b50f9787eabda2676227c18e248cef8d861318b24573fe8c9e2eefb7ccdc2"
+    },
+    {
+      "file": "0004-bridge-session-and-refresh.patch",
+      "sha256": "dc6ea13735afefefcf859d1932bdf45054f900fe3f850b674a0a22ff297ce6f3"
+    },
+    {
+      "file": "0005-rive-low-power.patch",
+      "sha256": "fd851790e3c667ece9eb091012c930da0df76817b0b28ced93d9050aeea0456f"
+    },
+    {
+      "file": "0006-widget-tidy-removal.patch",
+      "sha256": "293bf84ef8d4a7fa590ddc7dfecd660c42ec29c1732508ffa42e350cd7a4fd6d"
+    },
+    {
+      "file": "0007-compositor-css.patch",
+      "sha256": "7ffa8a58bfe97c9f641a5cb80b0282e6e060f16574f59882329c1899a3dbfe35"
+    },
+    {
+      "file": "0008-render-dirty.patch",
+      "sha256": "54b25098b8048642f7cb480259d5d228b08352c4695a54507a07aef389a8158c"
+    }
+  ],
+  "vendoredAt": "2026-12-30",
+  "files": {
+    "vendor/cache-hint-rules.js": "af6a22ae131c286ebd2e0c7150cb851eb64f643111fc4ab38bf536877be04fdd",
+    "vendor/content/cache-hint.js": "4e1cee1b040af0448c48562bf2a2fe4ed5f7ea04c92052f85d1b4ee5cdfa162e",
+    "vendor/content/panel-state.js": "665368886773607606411c82b543171b9aa3411a285dc35e63187da7eac8a6b2",
+    "vendor/content/pet-panel.js": "b78d0231b75b9ca201a82474773f1124732976ade232ba27ab6f95a2c0aac187",
+    "vendor/content/render.js": "bcba87fdad1c3ed1336d94cef65c1824cf852cdb4473bfe60e3e5a926fbae040",
+    "vendor/content/utils.js": "ebd7aee7a1edbfd0d41998f087ebdfd85ebb5abf0ebbca22b2b3321fbdf59b6a",
+    "vendor/content/walkthrough.js": "44045dd5f79eb07c079d5f73adabe3e1ec0e1487a9983812cd41c3c0faaf30e7",
+    "vendor/content/widget-structure.js": "627a9d09798df211acdb8d317142972c046290ec717df7c70aa64a59e901a1f1",
+    "vendor/content.css": "a22e5327b57101539ddaec471719af8e0da2c3781c627c4d38cf54f52956d54a",
+    "vendor/i18n.js": "642ffd27b7a84d937224e377081ebd3968c6fb3cc9cd3303d2d71323d21f0812",
+    "vendor/metrics.js": "80b80ecc54ae1f3ac9e47726d6daa9c89018be7a8826e540dee1c3ab2ca84dff",
+    "vendor/panel-app/accumulate.js": "f07887707226196ecf16b9001938ab7414a176be474879cf8a2d7b80197a6e23",
+    "vendor/panel-app/bridge.js": "4f5072f23e7f337f8b8f7a1e0babcd1773488ff02976ba400b9855b6ded0d579",
+    "vendor/panel-app/status-copy.js": "62b76cf93f85f339892815aa043f01fc75bde1ba2d590a2fce32d8da856753ee",
+    "vendor/quota-plans.js": "4afa8ef354bf45503bafec83701143e4624f46f130532866f5ed2869410c325b",
+    "vendor/rive/kimi_avatar_web-PnsTWI-X.riv": "53a33901a6654de7454b8e0583bfcab61c5439aeb5d455633c1d64e52b775fb1",
+    "vendor/rive/rive.js": "6230bf95635dd81e4bc531b795320b0e6c6adea5c957436d58088afd4637a0af",
+    "vendor/rive/rive.wasm": "f1b908d5fcb66ad506903c7a1e56e7e4032f7d9edde36e7d15341fcdb41f666a",
+    "vendor/transcript.js": "d341a01c58bb54ce0413f892089df42fb4af99022f7f93321fc388c013fea509",
+    "vendor/refresh.js": "783e452efd5accca73b9186851b1c10a5d97cb352881fadbad43c21f596dc465"
+  }
 }

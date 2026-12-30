@@ -37,7 +37,7 @@ function plainReceiptNote(receipt) {
   }
   if (parts.length === 0) {
     if (receipt.kind === "idle_keepalive") {
-      if (receipt.state === "hit" || receipt.state === "verified") return "静默续住前缀缓存";
+      if (receipt.state === "hit" || receipt.state === "verified") return "本次保活读取了前缀缓存";
       if (receipt.state === "miss" || receipt.state === "invalid") return "未命中前缀缓存";
     }
     if (receipt.kind === "compaction") return "临期趁热完成上下文压缩";
@@ -1187,7 +1187,7 @@ export function createDashboardView(ctx, element, state, actions, options = {}) 
         const metaState = RECEIPT_STATE[receipt.state] || { label: receipt.state || "未知", tone: "neutral" };
         const kindLabel = KIND_LABEL[receipt.kind] || "";
         const badgeLabel = receipt.kind === "idle_keepalive" && (receipt.state === "hit" || receipt.state === "verified")
-          ? "保活命中"
+          ? (receipt.forkProbe ? "副本命中" : "保活命中")
           : (kindLabel ? `${kindLabel}·${metaState.label}` : metaState.label);
         const badge = makeBadge(badgeLabel, metaState.tone);
         if (badge.dispose) sectionDisposers.receipts.push(badge);

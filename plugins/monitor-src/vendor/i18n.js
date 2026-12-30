@@ -34,11 +34,18 @@ const EN = {
   '输出': 'Output',
   '速度': 'Speed',
   '等待有效耗时样本': 'Waiting for valid timing samples',
-  '当前会话暂无可用于计算速度的耗时样本': 'No timing samples available for speed calculation in this session',
-  '最近有效步骤的加权输出速度': 'Weighted output speed of recent valid steps',
+  '最近一步输出速度（同官方调试 TPS 口径）': 'Latest step output speed (same as official debug TPS)',
+  '最近一步暂无可用于计算速度的流式耗时（需 ≥50ms）': 'Latest step has no stream duration for TPS (needs ≥50ms)',
   '上轮耗时': 'Last turn',
+  '最近 TTFT': 'Latest TTFT',
+  '上轮总耗时': 'Last turn total',
+  '耗时口径': 'Duration metric',
+  'TTFT（首 token 延迟）': 'TTFT (first token)',
+  '最近一步首 Token 延迟（与速度同一步），可在 ≡ 菜单切换为上轮总耗时': 'Latest step time to first token (same step as speed); switch to last turn total in the ≡ menu',
+  '上轮总耗时（含 TTFT、生成与工具执行），可在 ≡ 菜单切换为 TTFT': 'Last turn total duration (incl. TTFT, generation and tools); switch to TTFT in the ≡ menu',
+  '最近一步首 Token 延迟（与速度同一步）': 'Latest step time to first token (same step as speed)',
+  '上轮总耗时（含 TTFT、生成与工具执行）': 'Last turn total duration (incl. TTFT, generation and tools)',
   '5h 额度': '5h quota',
-  '本周额度': 'Weekly quota',
   '本月额度': 'Monthly quota',
   '消耗量': 'Usage',
   '宠物': 'Pet',
@@ -52,7 +59,6 @@ const EN = {
   '已配置 {count} 个供应商，暂不支持余额查询（见本模块设置）': '{count} provider(s) configured — balance query not supported yet (see this module settings)',
   // 模块内容
   '上轮': 'Last',
-  '本周': 'Week',
   '本月': 'Month',
   '余额 --': 'Balance --',
   '余额': 'Balance',
@@ -266,7 +272,7 @@ const EN = {
   '用量分享卡片预览': 'Usage share card preview',
   '下载 PNG': 'Download PNG',
   '复制图片': 'Copy image',
-  '面板额度条显示当前账户的 5 小时与本周额度。': "The panel quota bars show the current account's 5-hour and weekly quota.",
+  '面板额度条显示当前账户的 5 小时与本月额度。': "The panel quota bars show the current account's 5-hour and monthly quota.",
   '添加后，面板「外部账户」模块会显示对应余额/额度，Key 只保存在本机扩展存储中。': 'After adding, the panel "External accounts" module shows its balance/quota. Keys are stored only in local extension storage.',
   '到 codexpet.top 或 petdex.dev 挑选喜欢的宠物，复制它的安装命令（那段 bash），回到这里点「+ 添加宠物」粘贴即可。<br><br>宠物素材来自社区分享，其权利归属与使用限制以各发布页面为准；本扩展仅提供本地播放功能，不持有也不担保素材的任何权利。': 'Pick a pet at codexpet.top or petdex.dev, copy its install command (the bash snippet), and paste it here via "+ Add pet".<br><br>Pet assets are shared by the community; their rights and usage limits belong to the respective publishers. This extension only provides local playback and holds no rights to the assets.',
   '读取会话的首条与最近消息，由所选模型生成简短标题写回侧边栏；手动改过的名字不会被覆盖。<br><br>开启自动命名后，新会话在第 3 轮对话结束后才命名（首轮内容太少不足以概括）。<br><br>此功能会额外消耗 token：每次重命名输入约 1500~2500 tokens（上下文有 2000 字符硬上限），输出几十到几百 tokens。下方计数器显示累计消耗。': 'Reads the first and latest messages of a session and asks the selected model for a short title written back to the sidebar; manually renamed titles are never overwritten.<br><br>With auto-rename on, new sessions are named only after turn 3 (too little content earlier).<br><br>This feature consumes extra tokens: about 1500–2500 input tokens per rename (2,000-char context cap) and tens to hundreds of output tokens. The counter below shows the cumulative usage.',
@@ -425,6 +431,33 @@ export async function initPopupLocale() {
 // 所以 popup.html 保持中文源不动（已有断言的测试不受影响）
 const I18N_ATTRS = ['title', 'placeholder', 'aria-label', 'value'];
 
+// 从子节点还原带 <br> 的中文键（只拼接文本与 <br>，不序列化任意 HTML）
+function readBreakKey(el) {
+  let key = '';
+  for (const child of el.childNodes) {
+    if (child.nodeType === 3) key += child.nodeValue;
+    else if (child.nodeType === 1 && child.localName === 'br') key += '<br>';
+    else {
+      const copy = el.cloneNode(true);
+      copy.querySelectorAll('script, style').forEach((node) => node.remove());
+      return (copy.textContent || '').trim();
+    }
+  }
+  return key.trim();
+}
+
+// 译文按 <br> 拆成文本节点与换行元素，保留原有换行展示，不经 innerHTML 解析
+function renderBreakText(el, text) {
+  const doc = el.ownerDocument || document;
+  const segments = String(text).split(/<br\s*\/?>/i);
+  const nodes = [];
+  for (let i = 0; i < segments.length; i += 1) {
+    if (i > 0) nodes.push(doc.createElement('br'));
+    if (segments[i]) nodes.push(doc.createTextNode(segments[i]));
+  }
+  el.replaceChildren(...nodes);
+}
+
 export function applyPopupI18n(root) {
   if (currentLocale !== 'en') return;
   const doc = root || document;
@@ -433,9 +466,12 @@ export function applyPopupI18n(root) {
       const value = el.getAttribute?.(attr);
       if (value && /[\u4e00-\u9fff]/.test(value)) el.setAttribute(attr, t(value));
     }
-    // info-tip 等带 <br> 的长文：innerHTML 整体作为键
-    if (el.classList?.contains('info-tip') && el.innerHTML) {
-      el.innerHTML = t(el.innerHTML);
+    // info-tip / data-i18n 长文：优先取 data-i18n 键，缺省从子节点还原中文键，
+    // 译文用文本节点 + <br> 渲染，避免 innerHTML 带来的注入面
+    const hasI18nKey = el.hasAttribute?.('data-i18n');
+    if (hasI18nKey || el.classList?.contains('info-tip')) {
+      const key = (hasI18nKey ? (el.getAttribute('data-i18n') || '').trim() : '') || readBreakKey(el);
+      if (key) renderBreakText(el, t(key));
     }
   }
   // 纯文本节点（含「推荐画廊：」这类与链接混排的）：逐个文本节点翻译，保留首尾空白

@@ -338,7 +338,11 @@ func (m *Manager) runAction(ctx context.Context, id, token, action string, param
 		if err != nil {
 			return nil, err
 		}
-		return handoffPreview(stringValue(input["targetId"]), stringValue(input["mode"]), stringValue(input["text"]), stringValue(input["cwd"]), stringValue(input["model"]), stringValue(input["title"]))
+		preview, err := handoffPreview(stringValue(input["targetId"]), stringValue(input["mode"]), stringValue(input["text"]), stringValue(input["cwd"]), stringValue(input["model"]), stringValue(input["title"]))
+		if effort := stringValue(input["thinking"]); err == nil && effort != "" && stringValue(input["targetId"]) == "" {
+			preview.(map[string]any)["thinking"] = effort
+		}
+		return preview, err
 	case action == "accounts.delete":
 		// Deleting an account is irreversible, so the payload must carry the
 		// explicit confirm flag. Requiring it here, in front of the core, is what
@@ -401,12 +405,8 @@ func (m *Manager) runAction(ctx context.Context, id, token, action string, param
 		if targetID != "" {
 			body["targetId"] = targetID
 		}
-		// A new session's directory, model and title belong to the commit. They
-		// are passed through only when no target is named; the core ignores them
-		// for an existing session, and refusing them here would make the plugin
-		// guess which of its parameters apply.
 		if targetID == "" {
-			for _, key := range []string{"cwd", "model", "title"} {
+			for _, key := range []string{"cwd", "model", "title", "thinking"} {
 				if value := stringValue(input[key]); value != "" {
 					body[key] = value
 				}

@@ -64,6 +64,7 @@ export function createTimelineView({ state, openTargetSession }) {
         el(doc, "div", { class: "rl-stage-labels" }, [
           el(doc, "span", { class: "rl-pill", text: where }),
           el(doc, "span", { class: "rl-pill", "data-rl-model": String(index), text: displayedModel(stage) }),
+          stage.effort ? el(doc, "span", { class: "rl-pill", text: `思考 ${stage.effort}` }) : null,
           el(doc, "span", { class: `rl-pill ${manual ? "warn" : ""}`, text: manual ? "暂停等你确认" : "自动推进" }),
         ]),
         el(doc, "div", { class: "rl-step-meta" }, [

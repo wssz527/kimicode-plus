@@ -49,6 +49,7 @@ func TestProviderClassificationAndFallback(t *testing.T) {
 }
 
 type idleTestHarness struct {
+	forkHandler     http.Handler
 	mu              sync.Mutex
 	session         map[string]any
 	turns           []NativeTurn
@@ -148,6 +149,8 @@ func (h *idleTestHarness) handler(t *testing.T) http.Handler {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		switch {
+		case h.forkHandler != nil && ((r.URL.Path == "/api/v1/sessions/s1/agents/main/turns" && r.URL.Query().Get("page_size") == "2") || r.URL.Path == "/api/v1/sessions/s1:fork" || strings.HasPrefix(r.URL.Path, "/api/v1/sessions/session_probe") || r.URL.Path == "/api/v1/tools"):
+			h.forkHandler.ServeHTTP(w, r)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/config":
 			writeNativeTestEnvelope(w, h.config)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/sessions":

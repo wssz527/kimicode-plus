@@ -100,7 +100,7 @@ export async function activate(ctx) {
   };
   const store = createStore({ ctx, state, notify, persistDraft, persistTemplates: storage.persistTemplates });
   const services = createSessionServices({ ctx, isDisposed: () => state.disposed });
-  const delivery = createDelivery({ ctx, state, persistRun: storage.persistRun, ...services, appendRunLog });
+  const delivery = createDelivery({ ctx, state, refreshEnvironment: store.refreshEnvironment, persistRun: storage.persistRun, ...services, appendRunLog });
   const recovery = createResumeFlow({ state, notify, ...storage, ...delivery, appendRunLog });
   const waitForStageCompletion = createStageTracker({ ctx, isDisposed: () => state.disposed, ...services, notify, appendRunLog });
   const engine = createRunEngine({ state, notify, ...services, ...storage, ...delivery, ...recovery, ...store, waitForStageCompletion });
@@ -310,7 +310,13 @@ export async function activate(ctx) {
 
   const themeSub = ctx.ui?.onThemeChange?.(theme => { for (const host of surfaceHosts) applyThemeToHost(host, theme); });
   globalThis.window?.addEventListener("ekd:active-session", onActiveSessionChange);
-  globalThis.window?.addEventListener("ekd:attach-changed", store.refreshEnvironment);
+  const environmentEvents = ["ekd:attach-changed", "ekd:official-config-changed", "ekd:config-saved", "ekd:account-switched"];
+  function invalidateEnvironment() {
+    state.models = [];
+    notify("env");
+    void store.refreshEnvironment();
+  }
+  for (const name of environmentEvents) globalThis.window?.addEventListener(name, invalidateEnvironment);
   ctx.sidebarNav?.add({ id: "relay-nav", title: "任务接力", icon: RELAY_ICON, open: () => openMainArea() });
   panelHandle = ctx.rightPanel?.mount({ title: "任务接力", render: renderRightPanel });
   ctx.entry?.add({ id: "relay-panel", title: "任务接力", icon: RELAY_ICON, open: openRightPanel });
@@ -350,7 +356,7 @@ export async function activate(ctx) {
     surfaceHosts.clear();
     themeSub?.dispose?.();
     globalThis.window?.removeEventListener("ekd:active-session", onActiveSessionChange);
-    globalThis.window?.removeEventListener("ekd:attach-changed", store.refreshEnvironment);
+    for (const name of environmentEvents) globalThis.window?.removeEventListener(name, invalidateEnvironment);
     closeMainArea();
     panelHandle?.dispose?.();
     panelHandle = null;

@@ -1,8 +1,8 @@
 {
   "id": "kimicode-plus.relay",
   "name": "任务接力",
-  "version": "1.0.8",
-  "minCoreVersion": "0.2.15",
+  "version": "1.0.9",
+  "minCoreVersion": "0.2.38",
   "apiVersion": 2,
   "description": "预览并确认普通会话交接，或将多步任务按顺序交给不同模型接着做。",
   "author": "KimiCode+",

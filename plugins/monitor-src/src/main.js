@@ -1,6 +1,7 @@
 import { bindStorage, disposeHost, monitorLocalStorage, openExternalUrl, storeLayout, syncStorageKey } from "./host.js";
 import { bindRiveAssets, releaseMonitorRive } from "./rive-loader.js";
 import { panel } from "../vendor/content/panel-state.js";
+import { normalizeWidgetConfig } from "../vendor/metrics.js";
 import {
   applyModeClasses,
   applyWidgetConfig,
@@ -29,23 +30,23 @@ import { displayStatus } from "./model/status.js";
 import { createSidebarTidy } from "./ui/tidy.js";
 
 const PANEL_WIDGET_CONFIG = {
-  version: 3,
+  version: 6,
   modules: {
     header: { show: "hidden", span: 2, stat: "balance", dataLink: "subscription" },
     input: { show: "full", span: 1 },
     cache: { show: "full", span: 1 },
     output: { show: "full", span: 1 },
-    speed: { show: "full", span: 1 },
-    duration: { show: "hidden", span: 2 },
+    speed: { show: "full", span: 1, durationFormat: "ttft" },
+    duration: { show: "hidden", span: 2, durationFormat: "ttft" },
     quota5h: { show: "mini", span: 1, pace: true, resetFormat: "countdown" },
-    quotaWeek: { show: "mini", span: 1, pace: true, resetFormat: "countdown" },
+    quotaMonth: { show: "mini", span: 1, pace: true, resetFormat: "countdown" },
     usageChart: { show: "hidden", span: 2, chartRange: "week" },
     pet: { show: "mini", span: 2, stat: "daily", sidebarTidy: false, ballLink: "subscription" },
     agents: { show: "hidden", span: 2, hiddenAgents: [] },
     external: { show: "full", span: 2, hiddenAccounts: [] }
   },
   orderFull: ["external", "output", "cache", "input", "speed"],
-  orderMini: ["pet", "quota5h", "quotaWeek"],
+  orderMini: ["pet", "quota5h", "quotaMonth"],
   orderHidden: ["header", "duration", "agents", "usageChart"]
 };
 
@@ -89,6 +90,7 @@ export async function activate(ctx) {
   own(() => style.remove());
 
   panel.standaloneMode = true;
+  panel.widgetConfig = normalizeWidgetConfig(PANEL_WIDGET_CONFIG);
   if (monitorLocalStorage.getItem("kimi-locale")) syncLocaleFromPage();
   const tidy = createSidebarTidy(() => ctx.log("warn", "侧栏整理需要更新宿主后生效"));
   own(tidy);
@@ -130,7 +132,7 @@ export async function activate(ctx) {
     onModeChange: syncPresentation,
     configRevision: () => configRevision,
     resolveConfig: (raw) => withDesktopDefaults(raw, PANEL_WIDGET_CONFIG),
-    persistConfig: (previous, next) => storeLayout(previous, next, PANEL_WIDGET_CONFIG)
+    persistConfig: (previous, next, meta) => storeLayout(previous, next, PANEL_WIDGET_CONFIG, meta)
   });
   own(disposeWidgetStructure);
   initPet({ isDisposed, getSessionId });

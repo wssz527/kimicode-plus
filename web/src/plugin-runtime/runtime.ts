@@ -15,11 +15,13 @@ import {
   type Disposable,
   type EntryDefinition,
   type EntryMountHost,
+  type HandoffInput,
   type HandoffPreview,
   type HandoffResult,
   type LayoutHost,
   type MainAreaHandle,
   type MainAreaHost,
+  type PlannerOptions,
   type PlannerThread,
   type PluginActivationEvent,
   type PluginBlobData,
@@ -1540,10 +1542,10 @@ export function createPluginRuntime(options: RuntimeOptions) {
     const plannerV2 = granted.includes("planner:run") ? createPlannerApi(bridge, options.activeSession) : undefined;
     const handoffV2 = granted.includes("handoff")
       ? {
-        async preview(input: { targetId?: string; text: string; mode?: string }): Promise<HandoffPreview> {
+        async preview(input: HandoffInput): Promise<HandoffPreview> {
           return bridge.call<HandoffPreview>("handoff.preview", input);
         },
-        async commit(input: { targetId?: string; text: string; mode?: string }): Promise<HandoffResult> {
+        async commit(input: HandoffInput): Promise<HandoffResult> {
           return bridge.call<HandoffResult>("handoff.commit", input);
         },
       }
@@ -1779,24 +1781,24 @@ export function createPluginRuntime(options: RuntimeOptions) {
           return page?.items ?? [];
         },
         async models() {
-          const page = await call.call<{ items: Array<{ id: string; name: string; providerId?: string }> }>("planner.models");
+          const page = await call.call<{ items: Array<{ id: string; name: string; providerId?: string; support_efforts?: string[] }> }>("planner.models");
           return page?.items ?? [];
         },
-        async create(input: { title?: string; model: string; preset?: string; sourceSessionId?: string; options?: Record<string, boolean> }) {
+        async create(input: { title?: string; model: string; preset?: string; sourceSessionId?: string; options?: PlannerOptions }) {
           return map(await call.call<PlannerThread>("planner.create", input));
         },
         async get(threadId: string) {
           return call.call<PlannerThread>("planner.get", { id: threadId });
         },
-        async configure(threadId: string, input: { model: string; preset?: string; options?: Record<string, boolean> }) {
+        async configure(threadId: string, input: { model: string; preset?: string; options?: PlannerOptions }) {
           return call.call<PlannerThread>("planner.configure", { id: threadId, ...input });
         },
         async rename(threadId: string, title: string) {
           return call.call<PlannerThread>("planner.rename", { id: threadId, title });
         },
-        async send(threadId: string, text: string, sourceSessionId?: string) {
+        async send(threadId: string, text: string, sourceSessionId?: string, revision?: number) {
           const resolved = sourceSessionId ?? (activeSession?.() || undefined);
-          return call.call<PlannerThread>("planner.send", { id: threadId, text, sourceSessionId: resolved });
+          return call.call<PlannerThread>("planner.send", { id: threadId, text, sourceSessionId: resolved, ...(revision === undefined ? {} : { revision }) });
         },
         async retry(threadId: string, revision: number) {
           return call.call<PlannerThread>("planner.retry", { id: threadId, revision });

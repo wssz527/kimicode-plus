@@ -87,6 +87,8 @@
 :where(.ekdp-relay-host) .rl-pipeline { display: flex; align-items: stretch; gap: 8px; overflow-x: auto; padding: 2px 0 4px; }
 :where(.ekdp-relay-host) .rl-stage-card { flex: 1 1 210px; min-width: 196px; border: 1px solid var(--ekdp-line); border-radius: 8px; background: var(--ekdp-bg); padding: 11px 12px; display: flex; flex-direction: column; gap: 8px; transition: border-color 140ms ease; }
 :where(.ekdp-relay-host) .rl-stage-card.selected { border-color: var(--ekdp-accent); }
+:where(.ekdp-relay-host) .rl-stage-card.is-invalid { border-color: color-mix(in srgb, var(--ekdp-danger) 55%, transparent); }
+:where(.ekdp-relay-host) .rl-select.is-invalid { border-color: var(--ekdp-danger); }
 :where(.ekdp-relay-host) .rl-stage-node-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 :where(.ekdp-relay-host) .rl-stage-head-left { display: flex; align-items: center; gap: 7px; min-width: 0; }
 :where(.ekdp-relay-host) .rl-stage-num { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 999px; background: var(--ekdp-bg-secondary); color: var(--ekdp-text); font-size: 11.5px; font-weight: 700; flex: none; font-variant-numeric: tabular-nums; }

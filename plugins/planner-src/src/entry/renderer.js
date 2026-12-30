@@ -90,9 +90,11 @@ export async function activate(ctx) {
       threads: [],
       showAllThreads: false,
       models: [],
+      modelsLoaded: false,
       model: "",
       preset: "review",
       custom: { context: true, skills: false, tools: false, readOnly: true },
+      effort: "",
       sourceSessionId: ctx.activeSessionId?.() || "",
       operation: "",
       stopping: false,
@@ -271,7 +273,7 @@ export async function activate(ctx) {
       void ensureView().then(() => renderToolbar());
     } else {
       if (el.draft) el.draft.value = state.drafts.local;
-      void loadModels().then(() => renderThread()).catch(error => setStatus("读取模型失败：" + errorText(error), true));
+      refreshModels();
     }
     applyChrome();
   }
@@ -309,6 +311,13 @@ export async function activate(ctx) {
     scheduleSync();
   }
 
+  const modelEvents = ["ekd:official-config-changed", "ekd:config-saved", "ekd:account-switched"];
+  function refreshModels() {
+    state.handoffModels = [];
+    void loadModels({ force: true }).then(() => renderThread()).catch(error => setStatus("读取模型失败：" + errorText(error), true));
+    renderThread();
+  }
+
   function observePanel() {
     const { ResizeObserver, window, document } = app;
     if (!mount.mountHost) return;
@@ -318,6 +327,7 @@ export async function activate(ctx) {
       if (mount.mountHost.parentElement) mount.panelObserver.observe(mount.mountHost.parentElement);
       if (el.viewport) mount.panelObserver.observe(el.viewport);
     }
+    for (const name of modelEvents) window.addEventListener(name, refreshModels);
     window.addEventListener("resize", scheduleSync);
     document.addEventListener("visibilitychange", scheduleSync);
     // The host's settings sheet and pickers are Vue nodes the plugin must not
@@ -345,6 +355,7 @@ export async function activate(ctx) {
     const { window, document } = app;
     mount.panelObserver?.disconnect();
     mount.panelObserver = null;
+    for (const name of modelEvents) window?.removeEventListener(name, refreshModels);
     window?.removeEventListener("resize", scheduleSync);
     document?.removeEventListener("visibilitychange", scheduleSync);
     document?.removeEventListener("pointerdown", onHostInteraction, true);
@@ -425,6 +436,8 @@ export async function activate(ctx) {
         flushDrafts();
         resetFillUi();
         releasePanelObservers();
+        actions.invalidateModels();
+        state.handoffModels = [];
         mount.sidebarRelease?.dispose();
         mount.sidebarRelease = null;
         void unbindBrowserMount();

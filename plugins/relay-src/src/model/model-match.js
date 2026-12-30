@@ -8,6 +8,22 @@ export function availableModels(models) {
   return [...new Map(rows.filter(model => model?.id && model.available !== false && model.enabled !== false).map(model => [model.id, model])).values()];
 }
 
+export function normalizeStageEffort(value) {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+export function validateStageEffort(stage, models, index, modelId = stage.model) {
+  const catalog = availableModels(models);
+  const model = modelId ? catalog.find(item => item.id === modelId)
+    : catalog.find(item => item.default || item.isDefault) || (catalog.length === 1 ? catalog[0] : null);
+  const levels = model?.support_efforts ?? model?.supportEfforts;
+  const supportedEfforts = Array.isArray(levels) ? [...new Set(levels.map(normalizeStageEffort).filter(Boolean))] : [];
+  const effort = normalizeStageEffort(stage.effort);
+  const valid = !effort || supportedEfforts.includes(effort);
+  const message = valid ? "" : `第 ${index + 1} 步「${stage.name}」无法使用思考程度「${effort}」，请重新选择模型或思考程度。`;
+  return { effort, supportedEfforts, valid, message, model: model?.id };
+}
+
 const roles = {
   planning: { label: "规划与推理", stage: /规划|调研|方案|设计|研究|research|plan|design/, model: /reason|think|research|o[134](?:\b|[-_])|\br1\b|opus|pro\b/ },
   implementation: { label: "编码与实现", stage: /实现|编码|开发|修复|单测|code|implement|build|fix/, model: /codex|coding|coder|code|sonnet|devstral|swe/ },

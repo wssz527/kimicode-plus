@@ -779,7 +779,19 @@ var PRESETS = [
   { id: "full", label: "全功能", hint: "注入上下文与 Skill，写文件需审批" },
   { id: "custom", label: "自定义", hint: "三项分别开关；关闭工具即只读" }
 ];
-function planOptions(preset, custom = {}) {
+function effortSelectionState(local) {
+  const effort = local.effort || "";
+  const supported = local.models.find((item) => item.id === local.model)?.support_efforts || [];
+  const invalid = Boolean(effort && local.modelsLoaded && !supported.includes(effort));
+  const message = invalid ? `当前模型不支持思考程度「${effort}」，请重新选择或跟随模型默认。` : "";
+  return { effort, supported, invalid, message };
+}
+function planOptions(preset, custom = {}, effort = "") {
+  const options = presetOptions(preset, custom);
+  if (typeof effort === "string" && effort.trim()) options.effort = effort.trim();
+  return options;
+}
+function presetOptions(preset, custom) {
   if (preset === "pure") return { context: false, skills: false, tools: false, readOnly: true };
   if (preset === "review") return { context: true, skills: false, tools: true, readOnly: true };
   if (preset === "full") return { context: true, skills: true, tools: true, readOnly: false };
@@ -791,7 +803,8 @@ function plannerSettings(thread) {
   const custom = planOptions("custom", opts);
   const matches = (preset2) => Object.keys(custom).every((key) => planOptions(preset2)[key] === custom[key]);
   const preset = thread?.preset === "custom" || PRESETS.some((item) => item.id === thread?.preset && matches(item.id)) ? thread.preset : PRESETS.find((item) => item.id !== "custom" && matches(item.id))?.id || "custom";
-  return { model: String(thread?.model || ""), preset, custom };
+  const effort = typeof opts.effort === "string" ? opts.effort.trim() : "";
+  return { model: String(thread?.model || ""), preset, custom, effort };
 }
 function threadActions(thread, pluginId) {
   const owned = Boolean(thread) && Boolean(pluginId) && thread.pluginOwner === pluginId;
@@ -805,10 +818,13 @@ function threadActions(thread, pluginId) {
 
 // plugins/planner-src/src/services/planner-api.js
 function normalizeModelItems(result) {
-  return (Array.isArray(result) ? result : []).map((item) => ({
-    id: String(item?.id || ""),
-    name: String(item?.name || item?.id || "")
-  })).filter((item) => item.id);
+  return (Array.isArray(result) ? result : []).map((item) => {
+    const id = String(item?.id || "");
+    const name = String(item?.name || item?.id || "");
+    const raw = item?.support_efforts ?? item?.supportEfforts;
+    const efforts = Array.isArray(raw) ? [...new Set(raw.filter((v) => typeof v === "string").map((v) => v.trim()).filter(Boolean))] : [];
+    return efforts.length ? { id, name, support_efforts: efforts } : { id, name };
+  }).filter((item) => item.id);
 }
 async function loadPlannerModels({ planner, models } = {}) {
   if (models && typeof models.list === "function") {
@@ -862,14 +878,21 @@ async function renamePlannerThread(apis, threadId, title) {
   return { thread, threads: Array.isArray(threads) ? threads : [] };
 }
 async function sendPlanMessage(api, input) {
-  const options = planOptions(input.preset, input.custom);
+  const options = planOptions(input.preset, input.custom, input.effort);
   let thread = input.thread || null;
   if (!thread) {
     thread = await api.create({ model: input.model, options });
   } else {
     thread = await api.configure(thread.id, { model: input.model, options });
   }
-  return api.send(thread.id, input.text);
+  if (!options.effort) return api.send(thread.id, input.text);
+  const id = input.thread ? input.thread.id : thread?.id;
+  const unconfirmed = new Error("核心未确认规划思考程度，草稿已保留");
+  if (typeof id !== "string" || !id.trim() || thread?.id !== id) throw unconfirmed;
+  const confirmed = () => thread?.id === id && thread.model === input.model && thread.options?.effort === options.effort && Number.isSafeInteger(thread.revision) && thread.revision > 0;
+  if (!confirmed() && api.get) thread = await api.get(id);
+  if (!confirmed()) throw unconfirmed;
+  return api.send(id, input.text, input.sourceSessionId, thread.revision);
 }
 async function approvePlan(api, threadId, approvalId, allow) {
   return api.approve(threadId, approvalId, Boolean(allow));
@@ -1198,10 +1221,10 @@ function threadCanContinue(thread) {
   return Boolean(thread && thread.status !== "running" && !thread.approval && (thread.canContinue || ["quota", "error", "truncated"].includes(thread.status)));
 }
 function sameSettings(a, b) {
-  return Boolean(a && b && a.model === b.model && a.preset === b.preset && Object.keys(b.options).every((key) => a.options?.[key] === b.options[key]));
+  return Boolean(a && b && a.model === b.model && a.preset === b.preset && (a.options?.effort ?? "") === (b.options?.effort ?? "") && Object.keys(b.options).every((key) => key === "effort" || a.options?.[key] === b.options[key]));
 }
 function confirmsSettings(thread, input) {
-  return sameSettings(thread && { ...thread, preset: thread.preset || plannerSettings(thread).preset }, input);
+  return (!input.options?.effort || Number.isSafeInteger(thread?.revision) && thread.revision > 0) && sameSettings(thread && { ...thread, preset: thread.preset || plannerSettings(thread).preset }, input);
 }
 function createPlannerConfigQueue(apply, accept) {
   let epoch = 0;
@@ -1245,22 +1268,41 @@ function createThreadState(app) {
   const { actions } = app;
   const local = state.local;
   let configurationSnapshot = null;
+  let configurationUncertain = false;
   const configuration = createPlannerConfigQueue(async (id, input) => {
     if (mount.disposed || local.thread?.id !== id) throw new Error("规划线程已切换");
     const known = configurationSnapshot?.id === id && configurationSnapshot.revision >= local.thread.revision ? configurationSnapshot : local.thread;
-    if (confirmsSettings(known, input)) return known;
+    if (!configurationUncertain && confirmsSettings(known, input)) return known;
+    configurationUncertain = true;
     let result = await planner.configure(id, input);
     if (result?.id !== id || !confirmsSettings(result, input)) result = await planner.get(id);
-    configurationSnapshot = result;
+    if (mount.disposed || local.thread?.id !== id) throw new Error("规划线程已切换");
     if (result?.id !== id || !confirmsSettings(result, input)) throw new Error("核心未确认最新规划配置，草稿已保留");
+    configurationSnapshot = result;
+    configurationUncertain = false;
     return result;
   }, acceptThread);
-  async function loadModels() {
-    if (state.local.models.length) return state.local.models;
-    const list = await loadPlannerModels({ planner, models: modelsApi });
-    state.local.models = list;
-    if (!state.local.model) state.local.model = list[0]?.id || "";
-    return list;
+  let loadingModels;
+  function invalidateModels() {
+    loadingModels = null;
+    local.models = [];
+    local.modelsLoaded = false;
+  }
+  async function loadModels({ force = false } = {}) {
+    if (force) invalidateModels();
+    if (loadingModels) return loadingModels;
+    if (local.models.length) return local.models;
+    const request = loadPlannerModels({ planner, models: modelsApi }).then((list) => {
+      if (mount.disposed || loadingModels !== request) return local.models;
+      local.models = list;
+      local.modelsLoaded = true;
+      if (!local.model) local.model = list[0]?.id || "";
+      return list;
+    }).finally(() => {
+      if (loadingModels === request) loadingModels = null;
+    });
+    loadingModels = request;
+    return request;
   }
   async function loadHandoffModels() {
     if (state.handoffModels.length) return state.handoffModels;
@@ -1298,9 +1340,13 @@ function createThreadState(app) {
   }
   async function changePlannerSettings() {
     const { persist, renderThread, setStatus } = actions;
-    const { model, preset, custom, thread } = local;
-    void persist(STORAGE_KEYS2.settings, { model, preset, custom: { ...custom } });
+    const { model, preset, custom, thread, effort } = local;
+    void persist(STORAGE_KEYS2.settings, { model, preset, custom: { ...custom }, ...effort ? { effort } : {} });
     renderThread();
+    if (effortSelectionState(local).invalid) {
+      configuration.reset();
+      return;
+    }
     if (!thread) return;
     const ticket = configuration.submit(thread.id, currentPlannerInput());
     try {
@@ -1311,12 +1357,19 @@ function createThreadState(app) {
   }
   function currentPlannerInput() {
     const { model, preset, custom } = local;
-    return { model, preset, options: planOptions(preset, custom) };
+    return { model, preset, options: planOptions(preset, custom, local.effort) };
+  }
+  function checkEffort() {
+    if (local.effort && !local.modelsLoaded) throw new Error("模型列表待核对，请稍后重试");
+    const check = effortSelectionState(local);
+    if (check.invalid) throw new Error(check.message);
   }
   async function confirmCurrentSettings() {
     const id = local.thread.id;
     const input = currentPlannerInput();
+    checkEffort();
     await configuration.confirm(id, input);
+    checkEffort();
     if (local.thread?.id !== id || !confirmsSettings(local.thread, currentPlannerInput())) {
       throw new Error("核心未确认最新规划配置，草稿已保留");
     }
@@ -1339,6 +1392,8 @@ function createThreadState(app) {
     renderThread();
     try {
       await loadModels();
+      if (mount.disposed) return;
+      checkEffort();
       if (!local.model) {
         setStatus("没有可用模型。请先配置模型，草稿已保留。", true);
         return;
@@ -1350,14 +1405,18 @@ function createThreadState(app) {
         if (!thread?.id) throw new Error("核心没有返回已创建的规划线程");
         local.thread = thread;
         subscribeThread(thread.id);
-        if (thread.options || !sameSettings(input, currentPlannerInput())) {
+        if (input.options.effort || thread.options || !sameSettings(input, currentPlannerInput())) {
           await confirmCurrentSettings();
         }
       } else {
         await confirmCurrentSettings();
       }
       if (mount.disposed) return;
-      const sent = await planner.send(local.thread.id, text, local.sourceSessionId);
+      const { id, revision } = local.thread;
+      if (local.effort && (!Number.isSafeInteger(revision) || revision < 1 || !confirmsSettings(local.thread, currentPlannerInput()))) {
+        throw new Error("核心未确认规划配置版本，草稿已保留");
+      }
+      const sent = local.effort ? await planner.send(id, text, local.sourceSessionId, revision) : await planner.send(id, text, local.sourceSessionId);
       acceptThread(sent);
       if (mount.disposed) return;
       if (local.draftRevision === draftRevision) {
@@ -1376,7 +1435,7 @@ function createThreadState(app) {
   async function stopLocal() {
     const { renderThread, setStatus } = actions;
     const thread = local.thread;
-    if (local.stopping || thread?.status !== "running") return;
+    if (local.stopping || !["running", "quota"].includes(thread?.status) || thread.status === "quota" && local.operation) return;
     local.stopping = true;
     renderThread();
     try {
@@ -1395,6 +1454,7 @@ function createThreadState(app) {
     local.operation = "retry";
     renderThread();
     try {
+      if (local.effort) await loadModels();
       await confirmCurrentSettings();
       if (mount.disposed) return;
       acceptThread(await planner.retry(thread.id, local.thread.revision));
@@ -1409,6 +1469,7 @@ function createThreadState(app) {
   function resetThread() {
     configuration.reset();
     configurationSnapshot = null;
+    configurationUncertain = false;
     local.selectionGeneration++;
     local.thread = null;
     local.sourceSessionId = ctx.activeSessionId?.() || "";
@@ -1445,6 +1506,7 @@ function createThreadState(app) {
       if (localRunLocked(local) || mount.disposed || generation !== local.selectionGeneration) return;
       configuration.reset();
       configurationSnapshot = null;
+      configurationUncertain = false;
       state.local.thread = thread;
       Object.assign(state.local, plannerSettings(thread));
       state.local.sourceSessionId = sourceSessionId;
@@ -1497,7 +1559,7 @@ function createThreadState(app) {
       renderHistory();
     }
   }
-  return { loadModels, loadHandoffModels, acceptThread, subscribeThread, changePlannerSettings, resetThread, sendLocal, stopLocal, retryLocal, approveLocal, loadThreads, openThread, deleteThread, renameThread };
+  return { loadModels, invalidateModels, loadHandoffModels, acceptThread, subscribeThread, changePlannerSettings, resetThread, sendLocal, stopLocal, retryLocal, approveLocal, loadThreads, openThread, deleteThread, renameThread };
 }
 
 // plugins/planner-src/src/ui/web-pane.js
@@ -2359,6 +2421,7 @@ function createLocalPane(app) {
   const { actions: panelActions } = app;
   let renderedThread = null;
   let modelChoices = null;
+  let effortChoicesKey = null;
   let threadFooter = null;
   const messageViews = /* @__PURE__ */ new Map();
   function renderThread() {
@@ -2368,6 +2431,7 @@ function createLocalPane(app) {
     if (!el.threadList) return;
     const stickToBottom = el.threadScroll && nearBottom(el.threadScroll);
     const thread = state.local.thread;
+    const effortState = effortSelectionState(state.local);
     if (renderedThread !== (thread?.id || "")) {
       renderedThread = thread?.id || "";
       messageViews.clear();
@@ -2418,11 +2482,19 @@ function createLocalPane(app) {
           retry2.addEventListener("click", () => void retryLocal());
           const row = node("div", "ekd-row");
           row.append(retry2);
+          if (thread.status === "quota") {
+            const stop2 = button("解除额度等待");
+            stop2.classList.add("ekd-release-quota");
+            stop2.addEventListener("click", () => void panelActions.stopLocal());
+            row.append(stop2);
+          }
           threadFooter.append(row);
         }
       }
       const retry = threadFooter.querySelector(".ekd-retry");
-      if (retry) retry.disabled = localRunLocked(state.local);
+      if (retry) retry.disabled = localRunLocked(state.local) || effortState.invalid;
+      const stop = threadFooter.querySelector(".ekd-release-quota");
+      if (stop) stop.disabled = localRunLocked(state.local);
     }
     const status = thread?.status || "";
     if (el.runStatus) {
@@ -2434,7 +2506,7 @@ function createLocalPane(app) {
       el.stopBtn.disabled = state.local.stopping;
     }
     if (el.sendBtn) {
-      el.sendBtn.disabled = localRunLocked(state.local) || status === "quota";
+      el.sendBtn.disabled = localRunLocked(state.local) || status === "quota" || effortState.invalid;
       el.sendBtn.textContent = state.local.operation === "send" ? "发送中…" : "发送";
     }
     if (el.threadTitle) el.threadTitle.textContent = thread?.title || "新规划";
@@ -2462,6 +2534,35 @@ function createLocalPane(app) {
       }
       el.modelSelect.value = saved;
       el.modelSelect.disabled = locked || !models.length;
+    }
+    if (el.effortSelect) {
+      const nextKey = JSON.stringify([effortState.supported, effortState.effort, effortState.invalid]);
+      if (effortChoicesKey !== nextKey) {
+        effortChoicesKey = nextKey;
+        el.effortSelect.replaceChildren();
+        const add = (value, label, disabled = false) => {
+          const option = document.createElement("option");
+          option.value = value;
+          option.textContent = label;
+          option.disabled = disabled;
+          el.effortSelect.append(option);
+        };
+        add("", "思考：跟随模型默认");
+        for (const level of effortState.supported) add(level, "思考：" + level);
+        if (effortState.effort && !effortState.supported.includes(effortState.effort)) {
+          add(effortState.effort, effortState.effort + (effortState.invalid ? "（不支持）" : "（待核对）"), true);
+        }
+      }
+      el.effortSelect.hidden = !effortState.supported.length && !effortState.effort;
+      el.effortSelect.value = effortState.effort;
+      el.effortSelect.disabled = locked || !state.local.models.length && !effortState.invalid;
+      el.effortSelect.classList.toggle("is-invalid", effortState.invalid);
+      el.effortSelect.setAttribute("aria-invalid", String(effortState.invalid));
+      el.effortSelect.title = effortState.invalid ? effortState.message : "本地规划思考程度";
+    }
+    if (el.effortNotice) {
+      el.effortNotice.hidden = !effortState.invalid;
+      el.effortNotice.textContent = effortState.message;
     }
     if (el.presetSelect) {
       el.presetSelect.value = state.local.preset;
@@ -2686,6 +2787,7 @@ function createLocalPane(app) {
     el.threadList = node("div", "ekd-list");
     renderedThread = null;
     modelChoices = null;
+    effortChoicesKey = null;
     el.threadScroll.append(el.threadList);
     pane.append(el.threadScroll);
     return pane;
@@ -2723,6 +2825,15 @@ function createLocalPane(app) {
       state.local.model = el.modelSelect.value;
       void changePlannerSettings();
     });
+    effortChoicesKey = null;
+    el.effortSelect = document.createElement("select");
+    el.effortSelect.setAttribute("aria-label", "思考程度");
+    el.effortSelect.hidden = true;
+    el.effortSelect.addEventListener("change", () => {
+      if (localRunLocked(state.local)) return;
+      state.local.effort = el.effortSelect.value;
+      void changePlannerSettings();
+    });
     el.presetSelect = document.createElement("select");
     el.presetSelect.setAttribute("aria-label", "规划预设");
     for (const preset of PRESETS) {
@@ -2742,7 +2853,7 @@ function createLocalPane(app) {
     el.stopBtn.addEventListener("click", () => void stopLocal());
     el.sendBtn = button("发送", "ekd-primary");
     el.sendBtn.addEventListener("click", () => void sendLocal());
-    foot.append(el.modelSelect, el.presetSelect, el.runStatus, node("span", "ekd-spacer"), el.stopBtn, el.sendBtn);
+    foot.append(el.modelSelect, el.effortSelect, el.presetSelect, el.runStatus, node("span", "ekd-spacer"), el.stopBtn, el.sendBtn);
     composer.append(foot);
     el.customRow = node("div", "ekd-foot");
     el.customRow.hidden = true;
@@ -2772,6 +2883,10 @@ function createLocalPane(app) {
     el.customReadOnly = readOnly.box;
     el.customRow.append(context.wrap, skills.wrap, tools.wrap, readOnly.wrap);
     composer.append(el.customRow);
+    el.effortNotice = node("div", "ekd-status is-error");
+    el.effortNotice.setAttribute("role", "status");
+    el.effortNotice.hidden = true;
+    composer.append(el.effortNotice);
     return composer;
   }
   return { renderThread, messageView, approvalCard, renderHistory, startRename, cancelRename, buildLocalPane, buildComposer };
@@ -3762,7 +3877,7 @@ function createPersistence(app) {
     state.drafts = drafts;
     const settings = value(3);
     if (settings && typeof settings === "object") {
-      Object.assign(state.local, plannerSettings({ ...settings, options: planOptions(settings.preset, settings.custom) }));
+      Object.assign(state.local, plannerSettings({ ...settings, options: planOptions(settings.preset, settings.custom, settings.effort) }));
     }
   }
   return { persist, queueDrafts, flushDrafts, setDraft, retryDraft, restore };
@@ -4130,7 +4245,7 @@ function createPanelBrowser(app) {
 }
 
 // plugins/planner-src/src/styles/planner.css
-var planner_default = ':host{display:flex;flex-direction:column;min-height:0;height:100%;color:var(--ekdp-text);font-family:var(--ekdp-font-ui);font-size:var(--ui-b2,14px);line-height:1.55}\n*,*::before,*::after{box-sizing:border-box}\n.ekd-p{container-type:inline-size;display:flex;flex-direction:column;flex:1 1 auto;min-height:0;min-width:0;background:var(--ekdp-bg);color:var(--ekdp-text)}\n.ekd-p button,.ekd-p input,.ekd-p select,.ekd-p textarea{font:inherit;color:inherit}\n.ekd-p button{cursor:pointer;background:none;border:0;border-radius:6px;padding:4px 8px;min-height:26px}\n.ekd-p button:hover:not(:disabled){background:var(--color-hover,color-mix(in srgb,var(--ekdp-text) 7%,transparent))}\n.ekd-p button:focus-visible,.ekd-p input:focus-visible,.ekd-p select:focus-visible,.ekd-p textarea:focus-visible{outline:2px solid var(--ekdp-accent);outline-offset:1px}\n.ekd-p button:disabled,.ekd-export[aria-disabled=true]{opacity:.45;cursor:not-allowed}\n.ekd-export{color:var(--ekdp-accent);padding:4px 8px;text-underline-offset:3px;border-radius:6px}\n.ekd-export:focus-visible{outline:2px solid var(--ekdp-accent);outline-offset:1px}\n.ekd-p :is(input:not([type="checkbox"]),select,textarea){border:1px solid var(--ekdp-line);border-radius:6px;background:var(--ekdp-bg)}\n.ekd-p [hidden]{display:none!important}\n.ekd-bar{display:flex;align-items:center;gap:6px;padding:6px 10px;border-bottom:1px solid var(--ekdp-line);flex:0 0 auto;min-width:0}\n.ekd-src{display:flex;gap:2px;padding:2px;border-radius:8px;background:var(--ekdp-bg-secondary);flex:0 0 auto}\n.ekd-src button{min-height:24px;padding:2px 10px;border-radius:6px;color:var(--ekdp-text-secondary)}\n.ekd-src button[aria-pressed=true]{background:var(--ekdp-bg);color:var(--ekdp-text);box-shadow:0 0 0 1px var(--ekdp-line)}\n.ekd-tools{display:flex;align-items:center;gap:2px;margin-left:auto;min-width:0;flex-wrap:nowrap;overflow:hidden}\n.ekd-tools button{white-space:nowrap;flex:0 0 auto}\n.ekd-icon{width:26px;padding:2px;display:inline-flex;align-items:center;justify-content:center}\n.ekd-icon svg{width:15px;height:15px;stroke:currentColor;stroke-width:1.7;fill:none;stroke-linecap:round;stroke-linejoin:round}\n.ekd-more{position:relative}\n.ekd-menu{position:absolute;right:0;top:calc(100% + 4px);z-index:20;min-width:236px;max-width:min(320px,90vw);max-height:calc(100vh - 110px);overflow:auto;overscroll-behavior:contain;padding:6px;border-radius:8px;background:var(--ekdp-bg);border:1px solid var(--ekdp-line);box-shadow:0 10px 24px rgba(0,0,0,.18);display:flex;flex-direction:column;gap:4px}\n.ekd-menu label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--ekdp-text-secondary);padding:4px 6px}\n.ekd-menu input{min-height:28px;padding:4px 8px}\n.ekd-menu .ekd-row{display:flex;gap:4px}\n.ekd-menu .ekd-row input{flex:1 1 auto}\n.ekd-sep{height:1px;background:var(--ekdp-line);margin:2px 0}\n.ekd-web-status{position:absolute;left:12px;bottom:10px}\n.ekd-menu.ekd-inline-picker{position:static;margin:6px}\n.ekd-note{padding:4px 6px;font-size:12px;color:var(--ekdp-text-secondary)}\n.ekd-sites{display:flex;gap:2px;padding:0;min-width:0;overflow-x:auto;scrollbar-width:none}\n.ekd-sites::-webkit-scrollbar{display:none}\n.ekd-sites button,.ekd-site{min-height:24px;padding:2px 8px;border:1px solid var(--ekdp-line);border-radius:999px;font-size:12px;flex:0 0 auto;white-space:nowrap}\n.ekd-sites button[aria-pressed=true]{border-color:var(--ekdp-accent);color:var(--ekdp-accent);background:var(--soft,color-mix(in srgb,var(--ekdp-accent) 12%,var(--ekdp-bg)))}\n.ekd-menu .ekd-sites{flex-wrap:wrap;overflow:visible;padding:2px 6px}\n.ekd-draftbar{display:flex;align-items:center;gap:6px;font-size:12px;padding:5px 10px;border-top:1px solid var(--ekdp-line);background:var(--ekdp-bg-secondary);color:var(--ekdp-text-secondary);flex:0 0 auto}\n.ekd-draftbar .ekd-grow{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.ekd-body{position:relative;flex:1 1 auto;min-height:0;min-width:0;display:flex;flex-direction:column;overflow:hidden}\n.ekd-view{display:flex;flex-direction:column;position:absolute;inset:0;min-width:0;min-height:0}\n.ekd-fallback{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px;text-align:center;color:var(--ekdp-text-secondary);background:var(--ekdp-bg);z-index:2}\n.ekd-fallback p{margin:0;max-width:42ch}\n.ekd-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:12px 14px 20px;display:flex;flex-direction:column;gap:10px}\n.ekd-empty{margin:auto;text-align:center;color:var(--ekdp-text-secondary);display:flex;flex-direction:column;gap:6px;align-items:center;padding:24px}\n.ekd-msg{display:flex;flex-direction:column;gap:4px;border-radius:8px;padding:8px 10px;background:var(--ekdp-bg-secondary);border:1px solid transparent;min-width:0}\n.ekd-msg.is-mine{align-self:flex-end;width:fit-content;max-width:86%;background:var(--color-hover,color-mix(in srgb,var(--ekdp-text) 6%,var(--ekdp-bg)))}\n.ekd-msg:not(.is-mine){background:transparent}\n.ekd-workspace{font-size:12px;color:var(--ekdp-text-secondary);overflow-wrap:anywhere}\n.ekd-msg.is-pick{border-color:var(--ekdp-accent)}\n.ekd-msg-head{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ekdp-text-secondary);min-width:0}\n.ekd-msg-head .ekd-who{font-weight:600;color:var(--ekdp-text)}\n.ekd-msg-head time{margin-left:auto;flex:0 0 auto;opacity:0;transition:opacity .12s}\n.ekd-msg:hover .ekd-msg-head time,.ekd-msg:focus-within .ekd-msg-head time{opacity:1}\n.ekd-msg-text{white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}\n.ekd-msg-actions{display:flex;gap:4px;opacity:0;transition:opacity .12s}\n.ekd-msg:hover .ekd-msg-actions,.ekd-msg:focus-within .ekd-msg-actions{opacity:1}\n.ekd-msg-actions button{font-size:12px;min-height:22px;padding:0 6px;color:var(--ekdp-text-secondary)}\n.ekd-tool{font-size:12px;color:var(--ekdp-text-secondary);background:color-mix(in srgb,var(--ekdp-bg-secondary) 80%,transparent);border-radius:6px;padding:4px 8px;white-space:pre-wrap;overflow-wrap:anywhere}\n.ekd-tool summary{cursor:pointer;min-height:22px}\n.ekd-tool summary:focus-visible,.ekd-plan-table:focus-visible{outline:2px solid var(--ekdp-accent);outline-offset:2px}\n.ekd-reasoning{margin:2px 0;font-size:inherit;line-height:1.5}\n.ekd-reasoning>div{padding:4px 0 6px}\n.ekd-plan-text{min-width:0;overflow-wrap:anywhere;line-height:1.55}\n.ekd-plan-text:empty{display:none}\n.ekd-plan-text p{margin:5px 0;white-space:pre-wrap}\n.ekd-plan-text :is(h2,h3,h4,h5,h6){margin:14px 0 4px;line-height:1.35;font-size:1em;font-weight:600}\n.ekd-plan-text h2{font-size:1.15em}\n.ekd-plan-text :is(ol,ul){padding-inline-start:20px;margin:4px 0 8px}\n.ekd-plan-text li+li{margin-top:2px}\n.ekd-plan-text li> :is(ol,ul){margin-block:3px}\n.ekd-plan-text :not(pre)>code{font-family:var(--ekdp-font-mono);font-size:.93em;background:var(--color-hover,transparent);border-radius:6px;padding:1px 3px}\n.ekd-plan-table{max-width:100%;overflow-x:auto;margin:8px 0}\n.ekd-plan-table table{border-collapse:collapse;text-align:start;width:100%;font-variant-numeric:tabular-nums}\n.ekd-plan-table :is(th,td){text-align:start;vertical-align:top;border:1px solid var(--color-line,color-mix(in srgb,currentColor 20%,transparent));padding:4px 7px}\n.ekd-plan-table th{font-weight:600;background:var(--color-hover,transparent)}\n.ekd-retry{align-self:flex-start}\n.ekd-code{position:relative;display:block;margin:6px 0 0;padding:28px 10px 8px;border-radius:6px;background:var(--ekdp-bg-secondary);font-family:var(--ekdp-font-mono);font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}\n.ekd-code button{position:absolute;right:4px;top:4px;font-size:11px;min-height:20px;padding:0 6px}\n.ekd-composer{flex:0 0 auto;border-top:1px solid var(--ekdp-line);padding:8px 10px;display:flex;flex-direction:column;gap:6px;background:var(--ekdp-bg)}\n.ekd-composer textarea{width:100%;min-height:64px;max-height:34vh;resize:vertical;border:1px solid var(--ekdp-line);border-radius:8px;padding:8px 10px;background:var(--ekdp-bg);line-height:1.5}\n.ekd-foot{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}\n.ekd-foot select{min-height:26px;max-width:46%;padding:2px 6px;min-width:0}\n.ekd-foot .ekd-spacer{flex:1 1 auto}\n.ekd-chip{font-size:11px;padding:1px 7px;border-radius:999px;background:var(--color-hover,rgba(0,0,0,.05));color:var(--ekdp-text-secondary);white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis}\n.ekd-outline{border:1px solid var(--ekdp-line)!important;padding:3px 9px!important}\n.ekd-primary{background:var(--ekdp-accent)!important;color:#fff!important;padding:4px 10px!important}\n.ekd-primary:hover:not(:disabled){filter:brightness(1.06)}\n.ekd-danger{color:var(--ekdp-danger)!important}\n.ekd-subbar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:6px 10px;border-bottom:1px solid var(--ekdp-line);background:var(--ekdp-bg-secondary);flex:0 0 auto;min-width:0}\n.ekd-subbar select{min-height:26px;max-width:170px;padding:2px 6px;font-size:12px;min-width:0}\n.ekd-filter-btn{min-height:22px!important;padding:1px 8px!important;font-size:12px!important;border:1px solid var(--ekdp-line)!important;border-radius:999px!important}\n.ekd-variant-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:6px 8px;border-radius:8px;border:1px solid var(--ekdp-line);background:var(--ekdp-bg-secondary);font-size:12px}\n.ekd-variant-bar select{min-height:24px;max-width:160px;padding:1px 6px;font-size:12px}\n.ekd-status{font-size:12px;color:var(--ekdp-text-secondary);min-width:0;overflow-wrap:anywhere}\n.ekd-status.is-error{color:var(--ekdp-danger)}\n.ekd-banner{display:flex;gap:6px;align-items:flex-start;font-size:12px;padding:6px 10px;border-bottom:1px solid var(--ekdp-line);background:color-mix(in srgb,var(--ekdp-warning) 16%,transparent)}\n.ekd-preview{display:flex;flex-direction:column;gap:8px;min-height:0;flex:1 1 auto;overflow-y:auto;padding:12px 14px 18px}\n.ekd-preview textarea{width:100%;min-height:150px;flex:1 1 auto;resize:vertical;border:1px solid var(--ekdp-line);border-radius:8px;padding:8px 10px;background:var(--ekdp-bg);line-height:1.5}\n.ekd-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:6px}\n.ekd-field{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--ekdp-text-secondary);min-width:0}\n.ekd-field input,.ekd-field select{min-height:28px;padding:3px 7px;min-width:0}\n.ekd-list{display:flex;flex-direction:column;gap:4px;min-width:0}\n.ekd-item{display:flex;align-items:center;gap:6px;padding:6px 8px;border-radius:6px;border:1px solid var(--ekdp-line);min-width:0;text-align:left;width:100%;background:none}\n.ekd-item .ekd-grow{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.ekd-item small{color:var(--ekdp-text-secondary);white-space:nowrap}\n.ekd-check{display:flex;gap:6px;align-items:flex-start;padding:6px 8px;border-radius:6px;border:1px solid var(--ekdp-line);min-width:0;font-size:13px;cursor:pointer}\n.ekd-check input{margin-top:3px;flex:0 0 auto}\n.ekd-check span{overflow-wrap:anywhere;min-width:0}\n.ekd-check.is-role{display:block;height:100%;padding:8px}\n.ekd-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}\n@media (prefers-reduced-motion:reduce){.ekd-p *{transition:none!important;animation:none!important}}\n@container (max-width: 420px){\n  .ekd-tools .ekd-label{display:none}\n  .ekd-sites{padding:4px}\n  .ekd-scroll{padding:10px}\n}\n.ekd-guide{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;justify-content:space-between;padding:8px 12px 3px}\n.ekd-guide>span{font-weight:600}\n.ekd-scope{padding:3px 12px 7px;color:var(--ekdp-muted);font-size:12px}\n.ekd-scope.allows-changes{color:var(--ekdp-text);font-weight:600}\n.ekd-banner>button{margin-inline-start:8px}\n';
+var planner_default = ':host{display:flex;flex-direction:column;min-height:0;height:100%;color:var(--ekdp-text);font-family:var(--ekdp-font-ui);font-size:var(--ui-b2,14px);line-height:1.55}\n*,*::before,*::after{box-sizing:border-box}\n.ekd-p{container-type:inline-size;display:flex;flex-direction:column;flex:1 1 auto;min-height:0;min-width:0;background:var(--ekdp-bg);color:var(--ekdp-text)}\n.ekd-p button,.ekd-p input,.ekd-p select,.ekd-p textarea{font:inherit;color:inherit}\n.ekd-p button{cursor:pointer;background:none;border:0;border-radius:6px;padding:4px 8px;min-height:26px}\n.ekd-p button:hover:not(:disabled){background:var(--color-hover,color-mix(in srgb,var(--ekdp-text) 7%,transparent))}\n.ekd-p button:focus-visible,.ekd-p input:focus-visible,.ekd-p select:focus-visible,.ekd-p textarea:focus-visible{outline:2px solid var(--ekdp-accent);outline-offset:1px}\n.ekd-p button:disabled,.ekd-export[aria-disabled=true]{opacity:.45;cursor:not-allowed}\n.ekd-export{color:var(--ekdp-accent);padding:4px 8px;text-underline-offset:3px;border-radius:6px}\n.ekd-export:focus-visible{outline:2px solid var(--ekdp-accent);outline-offset:1px}\n.ekd-p :is(input:not([type="checkbox"]),select,textarea){border:1px solid var(--ekdp-line);border-radius:6px;background:var(--ekdp-bg)}\n.ekd-p [hidden]{display:none!important}\n.ekd-bar{display:flex;align-items:center;gap:6px;padding:6px 10px;border-bottom:1px solid var(--ekdp-line);flex:0 0 auto;min-width:0}\n.ekd-src{display:flex;gap:2px;padding:2px;border-radius:8px;background:var(--ekdp-bg-secondary);flex:0 0 auto}\n.ekd-src button{min-height:24px;padding:2px 10px;border-radius:6px;color:var(--ekdp-text-secondary)}\n.ekd-src button[aria-pressed=true]{background:var(--ekdp-bg);color:var(--ekdp-text);box-shadow:0 0 0 1px var(--ekdp-line)}\n.ekd-tools{display:flex;align-items:center;gap:2px;margin-left:auto;min-width:0;flex-wrap:nowrap;overflow:hidden}\n.ekd-tools button{white-space:nowrap;flex:0 0 auto}\n.ekd-icon{width:26px;padding:2px;display:inline-flex;align-items:center;justify-content:center}\n.ekd-icon svg{width:15px;height:15px;stroke:currentColor;stroke-width:1.7;fill:none;stroke-linecap:round;stroke-linejoin:round}\n.ekd-more{position:relative}\n.ekd-menu{position:absolute;right:0;top:calc(100% + 4px);z-index:20;min-width:236px;max-width:min(320px,90vw);max-height:calc(100vh - 110px);overflow:auto;overscroll-behavior:contain;padding:6px;border-radius:8px;background:var(--ekdp-bg);border:1px solid var(--ekdp-line);box-shadow:0 10px 24px rgba(0,0,0,.18);display:flex;flex-direction:column;gap:4px}\n.ekd-menu label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--ekdp-text-secondary);padding:4px 6px}\n.ekd-menu input{min-height:28px;padding:4px 8px}\n.ekd-menu .ekd-row{display:flex;gap:4px}\n.ekd-menu .ekd-row input{flex:1 1 auto}\n.ekd-sep{height:1px;background:var(--ekdp-line);margin:2px 0}\n.ekd-web-status{position:absolute;left:12px;bottom:10px}\n.ekd-menu.ekd-inline-picker{position:static;margin:6px}\n.ekd-note{padding:4px 6px;font-size:12px;color:var(--ekdp-text-secondary)}\n.ekd-sites{display:flex;gap:2px;padding:0;min-width:0;overflow-x:auto;scrollbar-width:none}\n.ekd-sites::-webkit-scrollbar{display:none}\n.ekd-sites button,.ekd-site{min-height:24px;padding:2px 8px;border:1px solid var(--ekdp-line);border-radius:999px;font-size:12px;flex:0 0 auto;white-space:nowrap}\n.ekd-sites button[aria-pressed=true]{border-color:var(--ekdp-accent);color:var(--ekdp-accent);background:var(--soft,color-mix(in srgb,var(--ekdp-accent) 12%,var(--ekdp-bg)))}\n.ekd-menu .ekd-sites{flex-wrap:wrap;overflow:visible;padding:2px 6px}\n.ekd-draftbar{display:flex;align-items:center;gap:6px;font-size:12px;padding:5px 10px;border-top:1px solid var(--ekdp-line);background:var(--ekdp-bg-secondary);color:var(--ekdp-text-secondary);flex:0 0 auto}\n.ekd-draftbar .ekd-grow{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.ekd-body{position:relative;flex:1 1 auto;min-height:0;min-width:0;display:flex;flex-direction:column;overflow:hidden}\n.ekd-view{display:flex;flex-direction:column;position:absolute;inset:0;min-width:0;min-height:0}\n.ekd-fallback{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px;text-align:center;color:var(--ekdp-text-secondary);background:var(--ekdp-bg);z-index:2}\n.ekd-fallback p{margin:0;max-width:42ch}\n.ekd-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:12px 14px 20px;display:flex;flex-direction:column;gap:10px}\n.ekd-empty{margin:auto;text-align:center;color:var(--ekdp-text-secondary);display:flex;flex-direction:column;gap:6px;align-items:center;padding:24px}\n.ekd-msg{display:flex;flex-direction:column;gap:4px;border-radius:8px;padding:8px 10px;background:var(--ekdp-bg-secondary);border:1px solid transparent;min-width:0}\n.ekd-msg.is-mine{align-self:flex-end;width:fit-content;max-width:86%;background:var(--color-hover,color-mix(in srgb,var(--ekdp-text) 6%,var(--ekdp-bg)))}\n.ekd-msg:not(.is-mine){background:transparent}\n.ekd-workspace{font-size:12px;color:var(--ekdp-text-secondary);overflow-wrap:anywhere}\n.ekd-msg.is-pick{border-color:var(--ekdp-accent)}\n.ekd-msg-head{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ekdp-text-secondary);min-width:0}\n.ekd-msg-head .ekd-who{font-weight:600;color:var(--ekdp-text)}\n.ekd-msg-head time{margin-left:auto;flex:0 0 auto;opacity:0;transition:opacity .12s}\n.ekd-msg:hover .ekd-msg-head time,.ekd-msg:focus-within .ekd-msg-head time{opacity:1}\n.ekd-msg-text{white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}\n.ekd-msg-actions{display:flex;gap:4px;opacity:0;transition:opacity .12s}\n.ekd-msg:hover .ekd-msg-actions,.ekd-msg:focus-within .ekd-msg-actions{opacity:1}\n.ekd-msg-actions button{font-size:12px;min-height:22px;padding:0 6px;color:var(--ekdp-text-secondary)}\n.ekd-tool{font-size:12px;color:var(--ekdp-text-secondary);background:color-mix(in srgb,var(--ekdp-bg-secondary) 80%,transparent);border-radius:6px;padding:4px 8px;white-space:pre-wrap;overflow-wrap:anywhere}\n.ekd-tool summary{cursor:pointer;min-height:22px}\n.ekd-tool summary:focus-visible,.ekd-plan-table:focus-visible{outline:2px solid var(--ekdp-accent);outline-offset:2px}\n.ekd-reasoning{margin:2px 0;font-size:inherit;line-height:1.5}\n.ekd-reasoning>div{padding:4px 0 6px}\n.ekd-plan-text{min-width:0;overflow-wrap:anywhere;line-height:1.55}\n.ekd-plan-text:empty{display:none}\n.ekd-plan-text p{margin:5px 0;white-space:pre-wrap}\n.ekd-plan-text :is(h2,h3,h4,h5,h6){margin:14px 0 4px;line-height:1.35;font-size:1em;font-weight:600}\n.ekd-plan-text h2{font-size:1.15em}\n.ekd-plan-text :is(ol,ul){padding-inline-start:20px;margin:4px 0 8px}\n.ekd-plan-text li+li{margin-top:2px}\n.ekd-plan-text li> :is(ol,ul){margin-block:3px}\n.ekd-plan-text :not(pre)>code{font-family:var(--ekdp-font-mono);font-size:.93em;background:var(--color-hover,transparent);border-radius:6px;padding:1px 3px}\n.ekd-plan-table{max-width:100%;overflow-x:auto;margin:8px 0}\n.ekd-plan-table table{border-collapse:collapse;text-align:start;width:100%;font-variant-numeric:tabular-nums}\n.ekd-plan-table :is(th,td){text-align:start;vertical-align:top;border:1px solid var(--color-line,color-mix(in srgb,currentColor 20%,transparent));padding:4px 7px}\n.ekd-plan-table th{font-weight:600;background:var(--color-hover,transparent)}\n.ekd-retry{align-self:flex-start}\n.ekd-code{position:relative;display:block;margin:6px 0 0;padding:28px 10px 8px;border-radius:6px;background:var(--ekdp-bg-secondary);font-family:var(--ekdp-font-mono);font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}\n.ekd-code button{position:absolute;right:4px;top:4px;font-size:11px;min-height:20px;padding:0 6px}\n.ekd-composer{flex:0 0 auto;border-top:1px solid var(--ekdp-line);padding:8px 10px;display:flex;flex-direction:column;gap:6px;background:var(--ekdp-bg)}\n.ekd-composer textarea{width:100%;min-height:64px;max-height:34vh;resize:vertical;border:1px solid var(--ekdp-line);border-radius:8px;padding:8px 10px;background:var(--ekdp-bg);line-height:1.5}\n.ekd-foot{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}\n.ekd-foot select{min-height:26px;max-width:46%;padding:2px 6px;min-width:0}\n.ekd-foot select.is-invalid{border-color:var(--ekdp-danger);color:var(--ekdp-danger)}\n.ekd-foot .ekd-spacer{flex:1 1 auto}\n.ekd-chip{font-size:11px;padding:1px 7px;border-radius:999px;background:var(--color-hover,rgba(0,0,0,.05));color:var(--ekdp-text-secondary);white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis}\n.ekd-outline{border:1px solid var(--ekdp-line)!important;padding:3px 9px!important}\n.ekd-primary{background:var(--ekdp-accent)!important;color:#fff!important;padding:4px 10px!important}\n.ekd-primary:hover:not(:disabled){filter:brightness(1.06)}\n.ekd-danger{color:var(--ekdp-danger)!important}\n.ekd-subbar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:6px 10px;border-bottom:1px solid var(--ekdp-line);background:var(--ekdp-bg-secondary);flex:0 0 auto;min-width:0}\n.ekd-subbar select{min-height:26px;max-width:170px;padding:2px 6px;font-size:12px;min-width:0}\n.ekd-filter-btn{min-height:22px!important;padding:1px 8px!important;font-size:12px!important;border:1px solid var(--ekdp-line)!important;border-radius:999px!important}\n.ekd-variant-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:6px 8px;border-radius:8px;border:1px solid var(--ekdp-line);background:var(--ekdp-bg-secondary);font-size:12px}\n.ekd-variant-bar select{min-height:24px;max-width:160px;padding:1px 6px;font-size:12px}\n.ekd-status{font-size:12px;color:var(--ekdp-text-secondary);min-width:0;overflow-wrap:anywhere}\n.ekd-status.is-error{color:var(--ekdp-danger)}\n.ekd-banner{display:flex;gap:6px;align-items:flex-start;font-size:12px;padding:6px 10px;border-bottom:1px solid var(--ekdp-line);background:color-mix(in srgb,var(--ekdp-warning) 16%,transparent)}\n.ekd-preview{display:flex;flex-direction:column;gap:8px;min-height:0;flex:1 1 auto;overflow-y:auto;padding:12px 14px 18px}\n.ekd-preview textarea{width:100%;min-height:150px;flex:1 1 auto;resize:vertical;border:1px solid var(--ekdp-line);border-radius:8px;padding:8px 10px;background:var(--ekdp-bg);line-height:1.5}\n.ekd-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:6px}\n.ekd-field{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--ekdp-text-secondary);min-width:0}\n.ekd-field input,.ekd-field select{min-height:28px;padding:3px 7px;min-width:0}\n.ekd-list{display:flex;flex-direction:column;gap:4px;min-width:0}\n.ekd-item{display:flex;align-items:center;gap:6px;padding:6px 8px;border-radius:6px;border:1px solid var(--ekdp-line);min-width:0;text-align:left;width:100%;background:none}\n.ekd-item .ekd-grow{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.ekd-item small{color:var(--ekdp-text-secondary);white-space:nowrap}\n.ekd-check{display:flex;gap:6px;align-items:flex-start;padding:6px 8px;border-radius:6px;border:1px solid var(--ekdp-line);min-width:0;font-size:13px;cursor:pointer}\n.ekd-check input{margin-top:3px;flex:0 0 auto}\n.ekd-check span{overflow-wrap:anywhere;min-width:0}\n.ekd-check.is-role{display:block;height:100%;padding:8px}\n.ekd-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}\n@media (prefers-reduced-motion:reduce){.ekd-p *{transition:none!important;animation:none!important}}\n@container (max-width: 420px){\n  .ekd-tools .ekd-label{display:none}\n  .ekd-sites{padding:4px}\n  .ekd-scroll{padding:10px}\n}\n.ekd-guide{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;justify-content:space-between;padding:8px 12px 3px}\n.ekd-guide>span{font-weight:600}\n.ekd-scope{padding:3px 12px 7px;color:var(--ekdp-muted);font-size:12px}\n.ekd-scope.allows-changes{color:var(--ekdp-text);font-weight:600}\n.ekd-banner>button{margin-inline-start:8px}\n';
 
 // plugins/planner-src/src/entry/renderer.js
 var PLUGIN_ID = "kimicode-plus.planner";
@@ -4185,9 +4300,11 @@ export async function activate(ctx) {
       threads: [],
       showAllThreads: false,
       models: [],
+      modelsLoaded: false,
       model: "",
       preset: "review",
       custom: { context: true, skills: false, tools: false, readOnly: true },
+      effort: "",
       sourceSessionId: ctx.activeSessionId?.() || "",
       operation: "",
       stopping: false,
@@ -4399,7 +4516,7 @@ export async function activate(ctx) {
       void ensureView().then(() => renderToolbar());
     } else {
       if (el.draft) el.draft.value = state.drafts.local;
-      void loadModels().then(() => renderThread()).catch((error) => setStatus("读取模型失败：" + errorText(error), true));
+      refreshModels();
     }
     applyChrome();
   }
@@ -4432,6 +4549,12 @@ export async function activate(ctx) {
     }
     scheduleSync();
   }
+  const modelEvents = ["ekd:official-config-changed", "ekd:config-saved", "ekd:account-switched"];
+  function refreshModels() {
+    state.handoffModels = [];
+    void loadModels({ force: true }).then(() => renderThread()).catch((error) => setStatus("读取模型失败：" + errorText(error), true));
+    renderThread();
+  }
   function observePanel() {
     const { ResizeObserver, window, document } = app;
     if (!mount.mountHost) return;
@@ -4441,6 +4564,7 @@ export async function activate(ctx) {
       if (mount.mountHost.parentElement) mount.panelObserver.observe(mount.mountHost.parentElement);
       if (el.viewport) mount.panelObserver.observe(el.viewport);
     }
+    for (const name of modelEvents) window.addEventListener(name, refreshModels);
     window.addEventListener("resize", scheduleSync);
     document.addEventListener("visibilitychange", scheduleSync);
     document.addEventListener("pointerdown", onHostInteraction, true);
@@ -4462,6 +4586,7 @@ export async function activate(ctx) {
     const { window, document } = app;
     mount.panelObserver?.disconnect();
     mount.panelObserver = null;
+    for (const name of modelEvents) window?.removeEventListener(name, refreshModels);
     window?.removeEventListener("resize", scheduleSync);
     document?.removeEventListener("visibilitychange", scheduleSync);
     document?.removeEventListener("pointerdown", onHostInteraction, true);
@@ -4538,6 +4663,8 @@ export async function activate(ctx) {
         flushDrafts();
         resetFillUi();
         releasePanelObservers();
+        actions.invalidateModels();
+        state.handoffModels = [];
         mount.sidebarRelease?.dispose();
         mount.sidebarRelease = null;
         void unbindBrowserMount();
@@ -4595,6 +4722,7 @@ export {
   createWebSummary,
   defaultHandoffMode,
   draftWith,
+  effortSelectionState,
   errorText,
   extractMessageDiffs,
   fillPlan,

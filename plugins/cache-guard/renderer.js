@@ -538,11 +538,11 @@ function buildKeepAliveFlow(doc) {
       desc: "滑动滚轮选定保多久，不用填次数；标记常驻后聊完离开自动续保，未标记的临时任务绝不误保。",
       tone: "info"
     }),
-    createFlowConnector(doc, "空闲约 25 分钟（临近 30 分钟缓存过期）"),
+    createFlowConnector(doc, "空闲达到保活间隔后"),
     createFlowNode(doc, {
       tag: "步骤 2",
-      title: "静默发短消息续命，聊天里自动折叠",
-      desc: "先核对剩余额度与钱包锁再续命，不改写对话历史，正常保活气泡自动折叠保持界面干净。",
+      title: "核对额度后，发送一次短请求",
+      desc: "官方 K3.2 Flash 使用临时副本，核实成功后自动清理。副本命中只代表这次保活读取了缓存，原会话以你下次提问时的结果为准。其他模型仍在原会话保活。每次请求都会消耗额度。",
       tone: "success"
     }),
     createFlowConnector(doc, "遇到收尾或低额度情况时")
@@ -1050,7 +1050,7 @@ function plainReceiptNote(receipt) {
   }
   if (parts.length === 0) {
     if (receipt.kind === "idle_keepalive") {
-      if (receipt.state === "hit" || receipt.state === "verified") return "静默续住前缀缓存";
+      if (receipt.state === "hit" || receipt.state === "verified") return "本次保活读取了前缀缓存";
       if (receipt.state === "miss" || receipt.state === "invalid") return "未命中前缀缓存";
     }
     if (receipt.kind === "compaction") return "临期趁热完成上下文压缩";
@@ -2084,7 +2084,7 @@ function createDashboardView(ctx, element, state, actions, options = {}) {
         const row = createNode(doc, "div", "ekdp-cg-receipt");
         const metaState = RECEIPT_STATE[receipt.state] || { label: receipt.state || "未知", tone: "neutral" };
         const kindLabel = KIND_LABEL[receipt.kind] || "";
-        const badgeLabel = receipt.kind === "idle_keepalive" && (receipt.state === "hit" || receipt.state === "verified") ? "保活命中" : kindLabel ? `${kindLabel}·${metaState.label}` : metaState.label;
+        const badgeLabel = receipt.kind === "idle_keepalive" && (receipt.state === "hit" || receipt.state === "verified") ? receipt.forkProbe ? "副本命中" : "保活命中" : kindLabel ? `${kindLabel}·${metaState.label}` : metaState.label;
         const badge = makeBadge(badgeLabel, metaState.tone);
         if (badge.dispose) sectionDisposers.receipts.push(badge);
         const sessionLabel = receipt.sessionTitle || String(receipt.sessionId || "").slice(0, 12) || "--";

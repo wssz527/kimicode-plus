@@ -19,6 +19,25 @@ function recordingTransport(respond: (path: string, body: unknown) => unknown = 
   return { request, calls };
 }
 
+test("planner sends a confirmed revision only when requested and handoff forwards thinking", async () => {
+  const { request, calls } = recordingTransport();
+  const runtime = createPluginRuntime({ slots: {}, request });
+  try {
+    await runtime.activate({ async activate(ctx) {
+      await ctx.planner!.configure("p", { model: "m", options: { effort: "deep" } });
+      await ctx.planner!.send("p", "plan", "source", 8);
+      await ctx.planner!.send("legacy", "plan", "source");
+      await ctx.handoff!.commit({ text: "build", model: "m", thinking: "quick" });
+    } }, { id: "plugin.effort", version: "1.0.0", granted: ["planner:run", "handoff"], token: "t" });
+    assert.deepEqual(calls.filter(({path}) => /planner\.|handoff\./.test(path)).map(({body}) => (body as {params: unknown}).params), [
+      { id: "p", model: "m", options: { effort: "deep" } },
+      { id: "p", text: "plan", sourceSessionId: "source", revision: 8 },
+      { id: "legacy", text: "plan", sourceSessionId: "source" },
+      { text: "build", model: "m", thinking: "quick" },
+    ]);
+  } finally { runtime.dispose(); }
+});
+
 test("the runtime refuses an action the plugin was not granted", async () => {
   const { request, calls } = recordingTransport();
   const bridge = createBridge({ token: "t", granted: ["storage"], request });

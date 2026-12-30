@@ -2,13 +2,14 @@ import { nearBottom, clockText } from './dom.js';
 import { buildHandoffText } from '../model/handoff.js';
 import { createPlanMarkdownCache } from '../model/markdown.js';
 import { localRunLocked, threadCanContinue } from '../state/thread.js';
-import { threadActions, PRESETS } from '../model/plan.js';
+import { threadActions, PRESETS, effortSelectionState } from '../model/plan.js';
 
 export function createLocalPane(app) {
   const { el, state, node, button, surface, planBlockView, pluginId, iconButton } = app;
   const { actions: panelActions } = app;
   let renderedThread = null;
   let modelChoices = null;
+  let effortChoicesKey = null;
   let threadFooter = null;
   const messageViews = new Map();
   function renderThread() {
@@ -18,6 +19,7 @@ export function createLocalPane(app) {
     if (!el.threadList) return;
     const stickToBottom = el.threadScroll && nearBottom(el.threadScroll);
     const thread = state.local.thread;
+    const effortState = effortSelectionState(state.local);
     if (renderedThread !== (thread?.id || "")) {
       renderedThread = thread?.id || "";
       messageViews.clear();
@@ -68,11 +70,19 @@ export function createLocalPane(app) {
           retry.addEventListener("click", () => void retryLocal());
           const row = node("div", "ekd-row");
           row.append(retry);
+          if (thread.status === "quota") {
+            const stop = button("解除额度等待");
+            stop.classList.add("ekd-release-quota");
+            stop.addEventListener("click", () => void panelActions.stopLocal());
+            row.append(stop);
+          }
           threadFooter.append(row);
         }
       }
       const retry = threadFooter.querySelector(".ekd-retry");
-      if (retry) retry.disabled = localRunLocked(state.local);
+      if (retry) retry.disabled = localRunLocked(state.local) || effortState.invalid;
+      const stop = threadFooter.querySelector(".ekd-release-quota");
+      if (stop) stop.disabled = localRunLocked(state.local);
     }
     const status = thread?.status || "";
     if (el.runStatus) {
@@ -84,7 +94,7 @@ export function createLocalPane(app) {
       el.stopBtn.disabled = state.local.stopping;
     }
     if (el.sendBtn) {
-      el.sendBtn.disabled = localRunLocked(state.local) || status === "quota";
+      el.sendBtn.disabled = localRunLocked(state.local) || status === "quota" || effortState.invalid;
       el.sendBtn.textContent = state.local.operation === "send" ? "发送中…" : "发送";
     }
     if (el.threadTitle) el.threadTitle.textContent = thread?.title || "新规划";
@@ -112,6 +122,35 @@ export function createLocalPane(app) {
       }
       el.modelSelect.value = saved;
       el.modelSelect.disabled = locked || !models.length;
+    }
+    if (el.effortSelect) {
+      const nextKey = JSON.stringify([effortState.supported, effortState.effort, effortState.invalid]);
+      if (effortChoicesKey !== nextKey) {
+        effortChoicesKey = nextKey;
+        el.effortSelect.replaceChildren();
+        const add = (value, label, disabled = false) => {
+          const option = document.createElement("option");
+          option.value = value;
+          option.textContent = label;
+          option.disabled = disabled;
+          el.effortSelect.append(option);
+        };
+        add("", "思考：跟随模型默认");
+        for (const level of effortState.supported) add(level, "思考：" + level);
+        if (effortState.effort && !effortState.supported.includes(effortState.effort)) {
+          add(effortState.effort, effortState.effort + (effortState.invalid ? "（不支持）" : "（待核对）"), true);
+        }
+      }
+      el.effortSelect.hidden = !effortState.supported.length && !effortState.effort;
+      el.effortSelect.value = effortState.effort;
+      el.effortSelect.disabled = locked || (!state.local.models.length && !effortState.invalid);
+      el.effortSelect.classList.toggle("is-invalid", effortState.invalid);
+      el.effortSelect.setAttribute("aria-invalid", String(effortState.invalid));
+      el.effortSelect.title = effortState.invalid ? effortState.message : "本地规划思考程度";
+    }
+    if (el.effortNotice) {
+      el.effortNotice.hidden = !effortState.invalid;
+      el.effortNotice.textContent = effortState.message;
     }
     if (el.presetSelect) {
       el.presetSelect.value = state.local.preset;
@@ -340,6 +379,7 @@ export function createLocalPane(app) {
     el.threadList = node("div", "ekd-list");
     renderedThread = null;
     modelChoices = null;
+    effortChoicesKey = null;
     el.threadScroll.append(el.threadList);
     pane.append(el.threadScroll);
     return pane;
@@ -378,6 +418,15 @@ export function createLocalPane(app) {
       state.local.model = el.modelSelect.value;
       void changePlannerSettings();
     });
+    effortChoicesKey = null;
+    el.effortSelect = document.createElement("select");
+    el.effortSelect.setAttribute("aria-label", "思考程度");
+    el.effortSelect.hidden = true;
+    el.effortSelect.addEventListener("change", () => {
+      if (localRunLocked(state.local)) return;
+      state.local.effort = el.effortSelect.value;
+      void changePlannerSettings();
+    });
     el.presetSelect = document.createElement("select");
     el.presetSelect.setAttribute("aria-label", "规划预设");
     for (const preset of PRESETS) {
@@ -397,7 +446,7 @@ export function createLocalPane(app) {
     el.stopBtn.addEventListener("click", () => void stopLocal());
     el.sendBtn = button("发送", "ekd-primary");
     el.sendBtn.addEventListener("click", () => void sendLocal());
-    foot.append(el.modelSelect, el.presetSelect, el.runStatus, node("span", "ekd-spacer"), el.stopBtn, el.sendBtn);
+    foot.append(el.modelSelect, el.effortSelect, el.presetSelect, el.runStatus, node("span", "ekd-spacer"), el.stopBtn, el.sendBtn);
     composer.append(foot);
 
     el.customRow = node("div", "ekd-foot");
@@ -428,6 +477,10 @@ export function createLocalPane(app) {
     el.customReadOnly = readOnly.box;
     el.customRow.append(context.wrap, skills.wrap, tools.wrap, readOnly.wrap);
     composer.append(el.customRow);
+    el.effortNotice = node("div", "ekd-status is-error");
+    el.effortNotice.setAttribute("role", "status");
+    el.effortNotice.hidden = true;
+    composer.append(el.effortNotice);
     return composer;
   }
 

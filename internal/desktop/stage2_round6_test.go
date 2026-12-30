@@ -581,8 +581,9 @@ func TestHostUIApplyPostReattachQuarantineRollsBackPreviousAndPreservesReplaceme
 			"host/enhancement.css": []byte(".same{}"),
 		}
 		sameArch, sameSHA, sameDig := buildTestHostUIArchive(t, v2Files)
-		sameE2 := HostUIEntry{Version: "0.2.42", MinCoreVersion: "0.2.14", Archive: "host-ui-0.2.42.zip", ArchiveBytes: int64(len(sameArch)), ArchiveSHA256: sameSHA, ContentDigest: sameDig}
-		sameE3 := HostUIEntry{Version: "0.2.43", MinCoreVersion: "0.2.14", Archive: "host-ui-0.2.43.zip", ArchiveBytes: int64(len(sameArch)), ArchiveSHA256: sameSHA, ContentDigest: sameDig}
+		sameE2 := HostUIEntry{Version: e2.Version, MinCoreVersion: e2.MinCoreVersion, Archive: e2.Archive, ArchiveBytes: int64(len(sameArch)), ArchiveSHA256: sameSHA, ContentDigest: sameDig}
+		sameE3 := sameE2
+		sameE3.Version, sameE3.Archive = e3.Version, e3.Archive
 		sameM2 := signTestHostUIManifest(t, priv, "test-key", sameE2)
 		sameM3 := signTestHostUIManifest(t, priv, "test-key", sameE3)
 

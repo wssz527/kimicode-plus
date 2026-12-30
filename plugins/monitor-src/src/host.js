@@ -1,6 +1,7 @@
 import { ASSETS } from "./shim-assets.js";
 import { exposeGlobal } from "./services/globals.js";
-import { CONFIG_KEY, MINI_KEY, mergeConfigChanges, notifyStorage, updateStorage } from "./state/widget-config.js";
+import { normalizeWidgetConfig } from "../vendor/metrics.js";
+import { CONFIG_KEY, MINI_KEY, mergeConfigChanges, notifyStorage, updateStorage, withDesktopDefaults } from "./state/widget-config.js";
 
 const isPluginKey = (key) => typeof key === "string" && (key.startsWith("kimi-statusbar.") || key.startsWith("kcm."));
 const mirror = new Map();
@@ -34,8 +35,25 @@ async function persist(key, value, merge) {
   await operation;
 }
 
-export function storeLayout(before, after, defaults) {
-  return persist(CONFIG_KEY, after, (latest) => mergeConfigChanges(latest ?? defaults, before, after));
+export function storeLayout(before, after, defaults, meta = {}) {
+  return persist(CONFIG_KEY, after, (latest) => {
+    const targetVersion = Number(after?.version);
+    const latestVersion = Number(latest?.version);
+    if (meta?.migrated) {
+      if (latest != null && Number.isFinite(latestVersion) && Number.isFinite(targetVersion) && latestVersion >= targetVersion) {
+        return latest;
+      }
+      return normalizeWidgetConfig(withDesktopDefaults(latest, defaults));
+    }
+    const baseline = latest != null && (!Number.isFinite(latestVersion) || latestVersion < targetVersion)
+      ? normalizeWidgetConfig(withDesktopDefaults(latest, defaults)) : latest ?? defaults;
+    const merged = mergeConfigChanges(baseline, before, after);
+    if (merged && typeof merged === "object" && Number.isFinite(targetVersion)
+      && (!Number.isFinite(Number(merged.version)) || Number(merged.version) < targetVersion)) {
+      merged.version = targetVersion;
+    }
+    return merged;
+  });
 }
 
 export function syncStorageKey(key, value) {
