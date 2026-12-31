@@ -34,7 +34,7 @@ OFFICIAL_GUIDANCE = {
 
 
 DEFAULT_OFFICIAL = {
-    'kimicode-plus.monitor', 'kimicode-plus.kct', 'kimicode-plus.model-config', 'kimicode-plus.agent-config',
+    'kimicode-plus.monitor', 'kimicode-plus.kct', 'kimicode-plus.model-config', 'kimicode-plus.context-images',
 }
 
 

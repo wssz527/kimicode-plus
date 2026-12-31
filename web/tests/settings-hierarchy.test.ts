@@ -61,7 +61,7 @@ test("SettingsWindow renders a slot fallback only for a disabled settings probe"
   const { SettingsWindow } = new Function("React", "resolveSettingsFallbacks", `
     const exports = {};
     const { useCallback, useEffect, useRef, useState } = React;
-    const DiagnosticsSection = () => null;
+    const DiagnosticsSection = () => null, MultiSessionSetting = () => null;
     const CredentialVaultSection = DiagnosticsSection, FallbackNotice = DiagnosticsSection, PluginsSettingsSection = DiagnosticsSection;
     const FEATURE_ENTRIES = [];
     ${outputText}
@@ -80,7 +80,7 @@ test("SettingsWindow renders a slot fallback only for a disabled settings probe"
   assert.match(render("dom.settings_lab", "disabled"), fallback);
 });
 
-test("enhanced plugins keep the 增强插件 name, mount into the official plugins tab, assimilate planner & multiSession, and retire lab injection", () => {
+test("enhanced plugins keep the 增强插件 name, mount into the official plugins tab, keep session layout in core settings, and retire lab injection", () => {
   const pluginSettings = source("src/components/PluginSettings.tsx");
   const pluginCatalog = source("src/lib/pluginCatalog.ts");
   assert.ok(pluginSettings.includes("返回增强插件"));
@@ -88,8 +88,9 @@ test("enhanced plugins keep the 增强插件 name, mount into the official plugi
   assert.ok(pluginSettings.includes("启用增强插件"));
   assert.ok(pluginSettings.includes("停用增强插件"));
   assert.equal(pluginSettings.includes("PLANNER_PLUGIN_ID"), false, "planner must no longer be filtered out of plugins catalog");
-  assert.ok(pluginCatalog.includes('"kimicode-plus.planner"'), "planner must be included in 21-item catalog metadata");
-  assert.ok(pluginCatalog.includes("MULTI_SESSION_FEATURE_ID"), "multiSession must be assimilated into plugins catalog");
+  assert.ok(pluginCatalog.includes('"kimicode-plus.planner"'), "planner must be included in catalog metadata");
+  assert.doesNotMatch(pluginCatalog, /multi-session|builtin-feature/);
+  assert.match(source("src/components/SettingsSurface.tsx"), /<Toggle label="会话并排"/);
   assert.ok(pluginSettings.includes('data-ekd-official-catalog="true"'), "official plugin catalog grid must be rendered");
   assert.equal(pluginSettings.includes("返回插件列表"), false);
   assert.equal(pluginSettings.includes("还没有插件"), false);
@@ -111,7 +112,7 @@ test("enhanced plugins keep the 增强插件 name, mount into the official plugi
   const slotEngine = source("src/host/slot-engine.ts");
   assert.equal(slotEngine.includes("settings-lab"), false, "slot-engine must not inject into official lab tab");
   assert.equal(slotEngine.includes("添加同屏会话"), false, "slot-engine must unify label to 会话并排");
-  assert.ok(slotEngine.includes("会话并排已关闭，请先在「插件 → KimiCode+」中开启"));
+  assert.ok(slotEngine.includes("请先在 KimiCode+ 设置中开启「会话并排」"));
   assert.ok(slotEngine.includes("title: '会话并排'"));
 
   const renderer = source("../internal/desktop/assets/renderer.js");

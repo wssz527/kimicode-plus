@@ -14,7 +14,7 @@
 
 `src/host/plugin-host.ts` 对清单、令牌和入口资源的短暂不可用退避重试。原生 HUD 的加载/超时/重试状态机与 `releasingForRetry` 同窗自关抑制也归 `src/host/plugin-host.ts` 一处维护，经 `PluginHostController.hud` 暴露只读视图供 `index.ts` 订阅渲染提示条。`src/plugin-runtime/` 区分事件通道故障与插件回调错误，按核心每批最多 32 个作用域轮询。只有主窗确认更新或上报致命故障。切换实例时按注册句柄释放，右栏容器短暂消失时保留选择。相关回归见 `tests/plugin-stage2.test.ts`、`tests/runtime-sharing.test.ts` 和 `tests/native-host.test.ts`。
 
-`src/lib/featureNotices.ts` 统一右上角分项已读与旧浏览器扩展提示的兼容。`src/host/slot-engine.ts` 从 0.2.38 起只计最近一期未读，打开目录后按所选功能记已读，往期未读折叠保留。跳转时等待插件标签和面板就绪后交给 `PluginSettings.tsx` 定位插件。没有分段标签时以可见面板为准。跳转失败单独提示，保留其他未读项。`src/plugin-runtime/bridge.ts` 和 SDK 使用独立的 `sessions:media` 权限，`bridge-client.ts` 只对插件的两种媒体读取请求使用 `acceptMediaJSON`，兼容旧桥 `bodyBase64`。实测按需插件需先完成本地授权并启用，见 `tests/context-images-plugin.test.ts` 与 `tests/host-ux.test.ts`。
+`src/lib/featureNotices.ts` 统一右上角分项已读与旧浏览器扩展提示的兼容。`src/host/slot-engine.ts` 从 0.2.38 起只计最近一期未读，打开目录后按所选功能记已读，往期未读折叠保留。`src/plugin-runtime/contracts.ts` 同时识别旧设置内容区和 Kimi Code 1.9 设置导航旁的内容区。Kimi Code 1.9 由 `src/host/extensions.ts` 在「扩展 → 已安装 → 插件」挂载 KimiCode+ 管理条目，在「市场」「已安装」旁挂载「增强插件」独立标签。仅有官方「扩展」外链、主窗口扩展页缺失时，`slot-engine.ts` 在设置中保留两个回退标签。旧版仍等待原生插件标签和面板就绪，没有分段标签时以可见面板为准。各路径挂载后由 `PluginSettings.tsx` 定位插件和渲染单列目录，`src/lib/pluginCatalog.ts` 组合搜索、安装状态和场景筛选。目录只统计实际插件，`SettingsSurface.tsx` 的「功能入口」单独管理会话并排，继续读取和更新 `features.multiSession`。跳转失败单独提示，保留其他未读项。`src/plugin-runtime/bridge.ts` 和 SDK 使用独立的 `sessions:media` 权限，`bridge-client.ts` 只对插件的两种媒体读取请求使用 `acceptMediaJSON`，兼容旧桥 `bodyBase64`。核心 0.2.39 起首次预装时启用图片侧边预览，当期提示解释读图权限与停用路径，并取代 0.2.37 的旧图片提示。已卸载且可恢复的预装插件依据本地列表提供离线恢复入口，更新目录缺项或陈旧时仍能恢复，恢复后保持停用。按需安装和本地安装仍遵守对应的授权流程，见 `tests/context-images-plugin.test.ts` 与 `tests/host-ux.test.ts`。
 
 ### 退役边界与回归位置
 

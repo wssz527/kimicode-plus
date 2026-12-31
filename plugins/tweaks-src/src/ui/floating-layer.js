@@ -12,10 +12,16 @@ export function createComposerEffectManager(docProvider = () => globalThis.docum
   let activeEffect = "none";
   let disposed = false;
   const doc = docProvider();
-  const stopMotion = doc ? watchMotionPreference(() => {
-    if (disposed || !isRootOwner(docProvider(), ownerId)) return;
-    if (activeEffect === "snow") sync(activeEffect);
-  }) : () => {};
+  const flakes = [
+    [-0.18, 3, 10.8], [0.12, 3.5, 9.4], [0.42, 3.2, 11.6],
+    [-0.08, 4, 8.2], [0.28, 4.5, 7.4], [0.62, 4.2, 10.2],
+    [0.05, 5, 6.8], [0.48, 6, 7.8],
+  ];
+
+  function styleFlake(flake, index) {
+    setCssVar(flake, "--cfx-s", `${flakes[index][1]}px`);
+    setCssVar(flake, "--cfx-o", (0.6 + (index % 3) * 0.12).toFixed(2));
+  }
 
   function claimExisting() {
     const currentDoc = docProvider();
@@ -24,6 +30,7 @@ export function createComposerEffectManager(docProvider = () => globalThis.docum
     if (existing?.isConnected) {
       fxEl = existing;
       fxEl.setAttribute?.(STYLE_OWNER_ATTR, ownerId);
+      Array.from(existing.children).slice(0, flakes.length).forEach(styleFlake);
       activeEffect = existing.getAttribute?.("data-ekdp-composer-fx") || "snow";
       return fxEl;
     }
@@ -66,6 +73,7 @@ export function createComposerEffectManager(docProvider = () => globalThis.docum
     if (existing?.isConnected && existing.parentElement === composer) {
       fxEl = existing;
       fxEl.setAttribute?.(STYLE_OWNER_ATTR, ownerId);
+      Array.from(existing.children).slice(0, flakes.length).forEach(styleFlake);
       activeEffect = effect;
       setLayerPaused(fxEl, paused);
       return;
@@ -77,22 +85,16 @@ export function createComposerEffectManager(docProvider = () => globalThis.docum
       [STYLE_OWNER_ATTR]: ownerId,
       "aria-hidden": "true",
     });
-    const flakes = [
-      [-0.18, 0.92, 10.8], [0.12, 0.62, 9.4], [0.42, 0.78, 11.6],
-      [-0.08, 0.42, 8.2], [0.28, 0.55, 7.4], [0.62, 0.7, 10.2],
-      [0.05, 0.25, 6.8], [0.48, 0.34, 7.8],
-    ];
     for (let index = 0; index < flakes.length; index += 1) {
-      const [drift, size, duration] = flakes[index];
+      const [drift, , duration] = flakes[index];
       const flake = el(currentDoc, "span", { class: `ekdp-cfx-flake is-${index < 3 ? "far" : index < 6 ? "mid" : "near"}` });
       setCssVar(flake, "--cfx-x", `${8 + index * 12}%`);
-      setCssVar(flake, "--cfx-s", `${size}px`);
+      styleFlake(flake, index);
       setCssVar(flake, "--cfx-d", `${duration}s`);
       setCssVar(flake, "--cfx-delay", `${(-index * 1.37).toFixed(2)}s`);
       setCssVar(flake, "--cfx-drift", `${Math.round(drift * 80)}px`);
       setCssVar(flake, "--cfx-sway-a", `${index % 2 ? 7 : -7}px`);
       setCssVar(flake, "--cfx-sway-b", `${index % 2 ? -5 : 5}px`);
-      setCssVar(flake, "--cfx-o", (0.28 + (index % 3) * 0.16).toFixed(2));
       layer.append(flake);
     }
     composer.append(layer);
@@ -106,11 +108,9 @@ export function createComposerEffectManager(docProvider = () => globalThis.docum
     sync,
     stopMotion() {
       disposed = true;
-      stopMotion();
     },
     remove() {
       disposed = true;
-      stopMotion();
       removeLayer();
     },
   };
@@ -180,7 +180,9 @@ function seededUnit(seed) {
 
 function buildCssParticles(container, doc, effect, intensity) {
   container.replaceChildren();
-  const count = Math.max(6, Math.min(12, Math.round((effect === "stardust" ? 18 : 14) * intensity / 120)));
+  const count = effect === "snow"
+    ? Math.min(60, 20 + Math.round(intensity * 0.4))
+    : Math.max(6, Math.min(12, Math.round((effect === "stardust" ? 18 : 14) * intensity / 120)));
   for (let index = 0; index < count; index += 1) {
     const u1 = seededUnit(index * 7 + 1);
     const u2 = seededUnit(index * 7 + 2);
@@ -194,7 +196,7 @@ function buildCssParticles(container, doc, effect, intensity) {
     setCssVar(particle, "--ekdp-p-delay", `${(-u3 * duration).toFixed(2)}s`);
     setCssVar(particle, "--ekdp-p-drift", `${Math.round(effect === "sakura" ? -45 - u4 * 90 : (u4 - 0.5) * 70)}px`);
     setCssVar(particle, "--ekdp-p-size", `${(effect === "sakura" ? 6 + u5 * 5 : effect === "snow" ? 3 + u5 * 3.5 : 2.4 + u5 * 3.2).toFixed(1)}px`);
-    setCssVar(particle, "--ekdp-p-opacity", (0.28 + u5 * 0.44).toFixed(3));
+    setCssVar(particle, "--ekdp-p-opacity", (effect === "snow" ? 0.55 + u5 * 0.3 : 0.28 + u5 * 0.44).toFixed(3));
     container.append(particle);
   }
 }

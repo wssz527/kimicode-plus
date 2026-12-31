@@ -715,7 +715,10 @@ export async function activateTweaks(ctx) {
 
   async function probeHostVibrancy() {
     try {
-      const fn = getDoc()?.defaultView?.kimiDesktop?.getVibrancy ?? globalThis?.kimiDesktop?.getVibrancy;
+      const view = getDoc()?.defaultView ?? globalThis;
+      const nav = view.navigator ?? globalThis.navigator;
+      if (!/^Mac/i.test(nav?.platform || nav?.userAgentData?.platform || "")) return;
+      const fn = view.kimiDesktop?.getVibrancy ?? globalThis.kimiDesktop?.getVibrancy;
       if (typeof fn !== "function") return;
       const next = Boolean(await fn());
       if (disposed || next === vibrancyActive) return;

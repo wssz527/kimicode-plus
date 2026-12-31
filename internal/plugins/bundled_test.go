@@ -226,7 +226,7 @@ func TestDefaultOfficialPluginsReleaseAndRespectExistingInstalls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defaults := []string{"kimicode-plus.monitor", "kimicode-plus.kct", "kimicode-plus.model-config", "kimicode-plus.agent-config"}
+	defaults := []string{"kimicode-plus.monitor", "kimicode-plus.kct", "kimicode-plus.model-config", "kimicode-plus.context-images"}
 	if len(bundled) != len(defaults) {
 		t.Fatalf("embedded %d plugins, want %d", len(bundled), len(defaults))
 	}
@@ -264,6 +264,10 @@ func TestDefaultOfficialPluginsReleaseAndRespectExistingInstalls(t *testing.T) {
 	if err := mgr.ReleaseBundled(ctx, legacy); err != nil {
 		t.Fatal(err)
 	}
+	const formerDefault = "kimicode-plus.agent-config"
+	if _, err := mgr.Enable(ctx, formerDefault); err != nil {
+		t.Fatal(err)
+	}
 	const accounts = "kimicode-plus.accounts"
 	if _, err := mgr.Enable(ctx, accounts); err != nil {
 		t.Fatal(err)
@@ -288,7 +292,7 @@ func TestDefaultOfficialPluginsReleaseAndRespectExistingInstalls(t *testing.T) {
 			t.Fatalf("startup changed the previous install %s: before=%+v after=%+v", id, before, after)
 		}
 	}
-	const disabled = "kimicode-plus.agent-config"
+	const disabled = "kimicode-plus.context-images"
 	const removed = "kimicode-plus.kct"
 	const newer = "kimicode-plus.model-config"
 	if err := mgr.Disable(ctx, disabled); err != nil {
@@ -327,6 +331,9 @@ func TestDefaultOfficialPluginsReleaseAndRespectExistingInstalls(t *testing.T) {
 	}
 	if item, ok := mgr.Get(newer); !ok || item.Version != "99.0.0" || !item.Desired {
 		t.Fatalf("newer install changed on restart: %+v", item)
+	}
+	if item, ok := mgr.Get(formerDefault); !ok || !item.Enabled || !item.Official || item.DefaultInstalled || !reflect.DeepEqual(item.Capabilities, item.Declared) {
+		t.Fatalf("former default lost its official install on restart: %+v", item)
 	}
 	if item, ok := mgr.Get(accounts); !ok || !item.Enabled || !item.Official || !reflect.DeepEqual(item.Capabilities, item.Declared) {
 		t.Fatalf("non-default official install changed on restart: %+v", item)

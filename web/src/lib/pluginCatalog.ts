@@ -1,10 +1,7 @@
 import type { PluginList, PluginRecord, PluginUpdateItem, PluginUpdateStatus } from "../api.js";
 import type { IconName } from "../components/iconNames.js";
-import type { AddonFeatures } from "../native.js";
 
 export type PluginCategoryKey = "core" | "workflow" | "automation" | "diagnostics" | "appearance";
-
-export const MULTI_SESSION_FEATURE_ID = "kimicode-plus.multi-session";
 
 export interface PluginCategorySpec {
   key: PluginCategoryKey;
@@ -33,7 +30,6 @@ export interface ExtensionMeta {
   entryHint: string;
   icon: IconName;
   order: number;
-  builtinFeature?: "multiSession";
 }
 
 export const OFFICIAL_EXTENSION_LIST: readonly ExtensionMeta[] = [
@@ -111,16 +107,6 @@ export const OFFICIAL_EXTENSION_LIST: readonly ExtensionMeta[] = [
     entryHint: "右侧面板「方案规划」",
     icon: "handoff",
     order: 120,
-  },
-  {
-    id: MULTI_SESSION_FEATURE_ID,
-    category: "workflow",
-    displayName: "会话并排",
-    shortDescription: "在一个聊天窗口里最多并排显示 3 个对话，方便边看边对照。",
-    entryHint: "顶栏会话信息 → 会话并排",
-    icon: "overview",
-    order: 130,
-    builtinFeature: "multiSession",
   },
   {
     id: "kimicode-plus.snippets",
@@ -268,7 +254,6 @@ export interface ResolvedExtensionMeta {
   entryHint: string;
   icon: IconName;
   order: number;
-  builtinFeature?: "multiSession";
 }
 
 export function resolveExtensionMeta(
@@ -293,7 +278,6 @@ export function resolveExtensionMeta(
       entryHint: source?.entryHint?.trim() || known.entryHint,
       icon: known.icon,
       order: known.order,
-      builtinFeature: known.builtinFeature,
     };
   }
   return {
@@ -395,13 +379,8 @@ export type CatalogCardItem =
       kind: "available-plugin";
       id: string;
       meta: ResolvedExtensionMeta;
-      update: PluginUpdateItem;
-    }
-  | {
-      kind: "builtin-feature";
-      id: string;
-      meta: ResolvedExtensionMeta;
-      enabled: boolean;
+      update?: PluginUpdateItem;
+      restorable: boolean;
     };
 
 export interface CatalogGroup {
@@ -442,9 +421,9 @@ function groupCatalogCards(cards: readonly CatalogCardItem[]): CatalogGroup[] {
 export function buildCatalogGroups(input: {
   installedPlugins: readonly PluginRecord[];
   updateItems: Record<string, PluginUpdateItem>;
-  multiSessionEnabled: boolean;
   statusFilter: PluginStatusFilter;
   categoryFilter: PluginCategoryFilter;
+  query?: string;
 }): {
   installedCount: number;
   availableCount: number;
@@ -471,38 +450,34 @@ export function buildCatalogGroups(input: {
       update,
     });
   }
+  const restorable = new Map(input.installedPlugins
+    .filter(plugin => plugin.state === "UNINSTALLED" && plugin.restorable)
+    .map(plugin => [plugin.id, plugin]));
   for (const item of availableOfficial) {
-    const meta = resolveExtensionMeta(item.pluginId, {
-      name: item.name,
-      description: item.description,
-      category: item.category,
-      entryHint: item.entryHint,
-    });
     allCards.push({
       kind: "available-plugin",
       id: item.pluginId,
-      meta,
+      meta: resolveExtensionMeta(item.pluginId, item),
       update: item,
+      restorable: restorable.has(item.pluginId),
     });
+    restorable.delete(item.pluginId);
   }
-  allCards.push({
-    kind: "builtin-feature",
-    id: MULTI_SESSION_FEATURE_ID,
-    meta: resolveExtensionMeta(MULTI_SESSION_FEATURE_ID),
-    enabled: input.multiSessionEnabled,
-  });
-
-  const isInstalledCard = (card: CatalogCardItem) =>
-    card.kind === "installed-plugin" || (card.kind === "builtin-feature" && card.enabled);
-
+  for (const [id, plugin] of restorable) {
+    allCards.push({ kind: "available-plugin", id, meta: resolveExtensionMeta(id, plugin), restorable: true });
+  }
+  const isInstalledCard = (card: CatalogCardItem) => card.kind === "installed-plugin";
   const installedCount = allCards.filter(isInstalledCard).length;
   const availableCount = allCards.length - installedCount;
 
+  const query = input.query?.trim().toLowerCase();
   const filtered = allCards.filter(card => {
     if (input.statusFilter === "installed" && !isInstalledCard(card)) return false;
     if (input.statusFilter === "available" && isInstalledCard(card)) return false;
     if (input.categoryFilter !== "all" && card.meta.category !== input.categoryFilter) return false;
-    return true;
+    const { displayName, shortDescription, entryHint } = card.meta;
+    return !query || [displayName, shortDescription, entryHint, card.id.replace(/^kimicode-plus\./, "")]
+      .some(value => value.toLowerCase().includes(query));
   });
 
   filtered.sort((a, b) =>
@@ -541,19 +516,16 @@ export function buildCatalogGroups(input: {
 export interface PluginSettingsSnapshotCache {
   list: PluginList | null;
   updates: PluginUpdateStatus | null;
-  features: AddonFeatures | null;
 }
 
 export const pluginSettingsCache: PluginSettingsSnapshotCache = {
   list: null,
   updates: null,
-  features: null,
 };
 
 export function resetPluginSettingsCache(): void {
   pluginSettingsCache.list = null;
   pluginSettingsCache.updates = null;
-  pluginSettingsCache.features = null;
 }
 
 export {

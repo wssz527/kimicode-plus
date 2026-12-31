@@ -11,7 +11,7 @@ import { resolveSettingsFallbacks } from "../plugin-runtime/contracts";
 import { api, describeHostUIStatus, type Health, type HostUIStatus, type Settings } from "../api";
 import { features } from "../features";
 import { syncPluginHost } from "../plugin-runtime/host";
-import { resetAccountVault, type AccountsState, type NativeHost } from "../native";
+import { readAddonFeatures, writeAddonFeatures, type AddonFeatures, resetAccountVault, type AccountsState, type NativeHost } from "../native";
 import "../styles/native-settings-surface.css";
 
 export interface ContractProbe {
@@ -40,15 +40,68 @@ const FEATURE_ENTRIES: ReadonlyArray<{
   note: string;
   focusPluginId?: string;
 }> = [
-  { label: "增强插件", where: "插件 → KimiCode+", tab: "plugins-ekd", note: "按需安装与管理全部 22 项官方扩展、会话并排与本地插件。" },
+  { label: "增强插件", where: "插件 → KimiCode+", tab: "plugins-ekd", note: "安装、启用或更新增强插件。" },
   {
     label: "浏览器扩展桥接",
     where: "插件 → KimiCode+",
     tab: "plugins-ekd",
     focusPluginId: "kimicode-plus.browser-ext",
-    note: "把 Kimi Code 已配置的全部或自选模型接入 Chrome / Edge 官方 Kimi 浏览器扩展，支持网页划词替换，与 KimiWork+ 零冲突共存。",
+    note: "在 Chrome 或 Edge 的 Kimi 扩展中使用已配置的模型。",
   },
 ];
+
+function MultiSessionSetting({ host }: { host: NativeHost }) {
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [retry, setRetry] = useState(0);
+
+  useEffect(() => {
+    let pending = true;
+    const unsubscribe = host.subscribe<Partial<AddonFeatures>>("features", next => {
+      if (typeof next?.multiSession !== "boolean") return;
+      pending = false;
+      setEnabled(next.multiSession);
+      setError("");
+    });
+    void readAddonFeatures(host).then(next => {
+      if (pending) setEnabled(next.multiSession);
+    }).catch(cause => {
+      if (pending) setError(errorText(cause));
+    });
+    return () => { pending = false; unsubscribe(); };
+  }, [host, retry]);
+
+  async function toggle(next: boolean) {
+    if (busy || enabled === null) return;
+    setBusy(true);
+    setError("");
+    try {
+      const current = await readAddonFeatures(host);
+      const saved = await writeAddonFeatures(host, { ...current, multiSession: next });
+      setEnabled(saved.multiSession);
+    } catch (cause) {
+      setError(errorText(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="ekds-row">
+      <span className="ekds-row-label">
+        <strong>会话并排</strong>
+        <small>从顶栏「会话信息」或任务总览打开，最多同时查看 3 个会话。</small>
+        {error ? <small role="alert">{error}</small> : null}
+      </span>
+      {error && enabled === null ? (
+        <button type="button" className="ekds-btn" onClick={() => { setError(""); setRetry(n => n + 1); }}>重试</button>
+      ) : (
+        <Toggle label="会话并排" checked={enabled === true} disabled={busy || enabled === null} onChange={next => void toggle(next)} />
+      )}
+    </div>
+  );
+}
 
 /**
  * The KimiCode+ settings tab is the minimal microkernel control surface:
@@ -57,9 +110,13 @@ const FEATURE_ENTRIES: ReadonlyArray<{
  */
 export function SettingsWindow({
   host,
+  openPlugins,
+  standalonePlugins,
   initialContracts = null,
 }: {
   host: NativeHost;
+  openPlugins?: (pluginId?: string) => Promise<void>;
+  standalonePlugins?: boolean;
   initialContracts?: ContractReport | null;
 }) {
   const [contracts, setContracts] = useState<ContractReport | null>(initialContracts);
@@ -102,24 +159,11 @@ export function SettingsWindow({
   }, []);
 
   const openFeatureEntry = useCallback((entry: { focusPluginId?: string }) => {
-    if (entry.focusPluginId) {
-      try {
-        window.sessionStorage.setItem("ekd.pendingPluginFocus", entry.focusPluginId);
-      } catch {
-        // Ignore storage errors in restricted environments.
-      }
-      if (typeof window !== "undefined") {
-        window.dispatchEvent(new CustomEvent("ekd:focus-plugin", { detail: { id: entry.focusPluginId } }));
-      }
-    } else {
-      try {
-        window.sessionStorage.removeItem("ekd.pendingPluginFocus");
-      } catch {
-        // Ignore storage errors in restricted environments.
-      }
-    }
-    void host.openSettings("plugins-ekd").catch(() => {});
-  }, [host]);
+    const opening = openPlugins ? openPlugins(entry.focusPluginId) : host.openSettings("plugins-ekd").then(() => {
+      if (entry.focusPluginId) window.dispatchEvent(new CustomEvent("ekd:focus-plugin", { detail: { id: entry.focusPluginId } }));
+    });
+    void opening.catch(() => {});
+  }, [host, openPlugins]);
 
   return (
     <div className="ekds ekds-flat" data-ekd-settings-root="flat">
@@ -133,7 +177,7 @@ export function SettingsWindow({
               type="button"
               className="ekds-row ekds-row-button"
               key={entry.label}
-              title={`打开${entry.where}`}
+              title={`打开${standalonePlugins ? "增强插件" : entry.where}`}
               onClick={() => openFeatureEntry(entry)}
             >
               <span className="ekds-row-label">
@@ -141,11 +185,12 @@ export function SettingsWindow({
                 <small>{entry.note}</small>
               </span>
               <span className="ekds-row-aside ekds-entry-link">
-                {entry.where}
+                {standalonePlugins ? "打开" : entry.where}
                 <span aria-hidden="true">›</span>
               </span>
             </button>
           ))}
+          <MultiSessionSetting host={host} />
         </div>
       </section>
 

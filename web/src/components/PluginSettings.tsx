@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, ApiError, type ExtBridgeActionResponse, type ExtBridgeModel, type ExtBridgeState, type KctMigrationReport, type KctMigrationResult, type MonitorMigrationResult, type PluginActivity, type PluginList, type PluginPlatformLimitation, type PluginPreview, type PluginRecord, type PluginUpdateItem, type PluginUpdateStatus, type PluginUpstream } from "../api";
 import { pluginHostBridge, syncPluginHost } from "../plugin-runtime/host";
-import { readAddonFeatures, writeAddonFeatures, type AddonFeatures, type NativeHost } from "../native";
+import { type NativeHost } from "../native";
 import { Icon, type IconName } from "./Icon";
 import { ActionButton, Badge, EmptyState, ErrorNotice, Field, InfoNote, Panel, SkeletonRows, StateBadge, Toggle } from "./ui";
 import { PluginCredentials } from "./PluginCredentials";
@@ -16,7 +16,6 @@ import {
   describeOfficialCatalogItem,
   isBrowserExtSpotlightDismissed,
   markBrowserExtSpotlightDismissed,
-  MULTI_SESSION_FEATURE_ID,
   OFFICIAL_EXTENSION_META,
   PLUGIN_CATEGORIES,
   pluginSettingsCache,
@@ -32,7 +31,6 @@ export {
   buildCatalogGroups,
   collectOfficialCatalogItems,
   describeOfficialCatalogItem,
-  MULTI_SESSION_FEATURE_ID,
   OFFICIAL_EXTENSION_META,
   PLUGIN_CATEGORIES,
   resetPluginSettingsCache,
@@ -1029,9 +1027,7 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
   const [flash, setFlash] = useState<PluginToast | null>(null);
   const [statusFilter, setStatusFilter] = useState<PluginStatusFilter>("all");
   const [categoryFilter, setCategoryFilter] = useState<PluginCategoryFilter>("all");
-  const [addonFeatures, setAddonFeatures] = useState<AddonFeatures | null>(pluginSettingsCache.features);
-  const [featureBusy, setFeatureBusy] = useState(false);
-  const [featureConfirmOpen, setFeatureConfirmOpen] = useState(false);
+  const [query, setQuery] = useState("");
   const [installOpen, setInstallOpen] = useState(false);
   const [installPath, setInstallPath] = useState("");
   const [installError, setInstallError] = useState<string | null>(null);
@@ -1050,7 +1046,7 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
   const quickBusyRef = useRef<Set<string>>(new Set());
   const syncCountRef = useRef(0);
   const [quickError, setQuickError] = useState<string | null>(null);
-  const [updateSnapshot, setUpdateSnapshot] = useState<PluginUpdateStatus | null>(pluginSettingsCache.updates);
+  const [updateSnapshot, setUpdateSnapshot] = useState<PluginUpdateStatus | null>(null);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [updateCheckError, setUpdateCheckError] = useState<string | null>(null);
   const [updatingPluginId, setUpdatingPluginId] = useState<string | null>(null);
@@ -1102,36 +1098,7 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
     if (updates.data) pluginSettingsCache.updates = updates.data;
   }, [updates.data]);
 
-  useEffect(() => {
-    if (!host) return;
-    let alive = true;
-    void readAddonFeatures(host)
-      .then(next => {
-        if (!alive) return;
-        pluginSettingsCache.features = next;
-        setAddonFeatures(next);
-      })
-      .catch(() => {});
-    const unsub = host.subscribe<Partial<AddonFeatures>>("features", next => {
-      if (!alive || !next || typeof next !== "object") return;
-      if (typeof next.multiSession === "boolean") {
-        setAddonFeatures(current => {
-          const updated: AddonFeatures = {
-            ...(current ?? { planner: false, multiSession: false }),
-            multiSession: next.multiSession!,
-          };
-          pluginSettingsCache.features = updated;
-          return updated;
-        });
-      }
-    });
-    return () => {
-      alive = false;
-      unsub();
-    };
-  }, [host]);
-
-  const localOpBusy = action.busy || syncing || featureBusy || Boolean(updatingPluginId) || batchUpdateRunning || Boolean(installingOfficialId) || quickBusyIds.length > 0 || extBridgeSetupBusy;
+  const localOpBusy = action.busy || syncing || Boolean(updatingPluginId) || batchUpdateRunning || Boolean(installingOfficialId) || quickBusyIds.length > 0 || extBridgeSetupBusy;
   const localOpBusyRef = useRef(false);
   localOpBusyRef.current = localOpBusy;
   const reloadPluginsRef = useRef(plugins.reload);
@@ -1491,32 +1458,6 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
     }
   }
 
-  async function toggleMultiSession(next: boolean) {
-    if (!host || featureBusy) return;
-    setFeatureBusy(true);
-    setQuickError(null);
-    setModalError(null);
-    try {
-      const base = addonFeatures ?? (await readAddonFeatures(host).catch(() => ({ planner: false, multiSession: false })));
-      const saved = await writeAddonFeatures(host, { ...base, multiSession: next });
-      pluginSettingsCache.features = saved;
-      setAddonFeatures(saved);
-      setFeatureConfirmOpen(false);
-      const meta = resolveExtensionMeta(MULTI_SESSION_FEATURE_ID);
-      showToast(
-        next
-          ? `已开启「${meta.displayName}」，可在 ${meta.entryHint} 使用`
-          : `已关闭「${meta.displayName}」。`,
-      );
-    } catch (error) {
-      const msg = errorMessage(error) || "切换会话并排失败，请稍后重试。";
-      if (featureConfirmOpen) setModalError(msg);
-      else setQuickError(msg);
-    } finally {
-      setFeatureBusy(false);
-    }
-  }
-
   async function applyOfficialInstall(item: PluginUpdateItem) {
     if (
       installingOfficialId !== null
@@ -1728,12 +1669,17 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
     }
     setStatusFilter("all");
     setCategoryFilter("all");
+    setQuery("");
     if (installed) {
       if (isExtBridgePlugin(installed) && (!installed.enabled || !isExtBridgeReady(extBridgeState))) {
         void openExtBridgeSetupModal(installed.id, "toggle");
       } else {
         openDetail(installed.id);
       }
+      return;
+    }
+    if (items.some(item => item.id === targetId && item.state === "UNINSTALLED" && item.restorable)) {
+      openDetail(targetId);
       return;
     }
     setSelected(null);
@@ -2310,9 +2256,9 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
         ) : null}
         <Panel title="已卸载的官方扩展">
           <p className="panel-note">
-            该扩展已被卸载。你可以恢复并重新启用，或返回目录重新安装最新版本。
+            可离线恢复核心随附的版本。恢复后保持停用，需要时再手动启用。
           </p>
-          <ActionButton icon="refresh" onClick={() => void restore(current.id)} busy={action.busy || syncing}>
+          <ActionButton icon="refresh" onClick={() => void restore(current.id)} busy={action.busy || syncing} disabled={safeMode || !current.restorable}>
             恢复官方扩展
           </ActionButton>
         </Panel>
@@ -2683,10 +2629,11 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
   const catalogViewModel = buildCatalogGroups({
     installedPlugins: items,
     updateItems,
-    multiSessionEnabled: addonFeatures?.multiSession === true,
     statusFilter,
     categoryFilter,
+    query,
   });
+  const filtering = Boolean(query.trim()) || statusFilter !== "all" || categoryFilter !== "all";
 
   const officialConfirmItem = officialConfirmId ? updateItems[officialConfirmId] ?? null : null;
 
@@ -2700,6 +2647,18 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
     && Boolean(browserExtRecord || updateItems[BROWSER_EXT_PLUGIN_ID]);
 
   function renderCatalogCard(card: CatalogCardItem) {
+    const browserHint = card.id === BROWSER_EXT_PLUGIN_ID && showBrowserExtSpotlight ? (
+      <button
+        type="button"
+        className="plugin-spotlight"
+        data-ekd-browser-ext-spotlight="true"
+        title="不再提示"
+        aria-label="不再提示浏览器扩展新功能"
+        onClick={event => { event.stopPropagation(); dismissBrowserExtSpotlight(); }}
+      >
+        新功能 <span aria-hidden="true">×</span>
+      </button>
+    ) : null;
     if (card.kind === "installed-plugin") {
       const { plugin, meta, update } = card;
       const hasUpdate = Boolean(update?.updateAvailable);
@@ -2748,12 +2707,12 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
           <div className="plugin-card-top">
             <div className="plugin-card-title-wrap">
               <span className="plugin-card-icon" aria-hidden="true">
-                <Icon name={isFaulted ? "alert" : meta.icon} size={15} />
+                <Icon name={isFaulted ? "alert" : meta.icon} size={18} />
               </span>
               <strong className="plugin-card-name" title={meta.displayName}>{meta.displayName}</strong>
               {badge ? (
                 <span className={`plugin-card-badge is-${badge.tone}`}>{badge.label}</span>
-              ) : null}
+              ) : browserHint}
             </div>
             <div
               className="plugin-card-control"
@@ -2788,7 +2747,6 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
           </div>
           <p className="plugin-card-desc" title={meta.shortDescription}>{meta.shortDescription}</p>
           <div className="plugin-card-foot">
-            <span className="plugin-card-entry" title={`入口：${meta.entryHint}`}>入口：{meta.entryHint}</span>
             {hasUpdate && update ? (
               <button
                 type="button"
@@ -2819,16 +2777,18 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
               >
                 配置接入 ›
               </button>
-            ) : plugin.hasSettings ? (
+            ) : canQuickToggle(plugin) ? (
               <button
                 type="button"
-                className="plugin-card-link"
+                className="plugin-card-link plugin-card-details"
+                aria-label={`查看「${meta.displayName}」详情`}
+                title={plugin.hasSettings ? "设置" : "详情"}
                 onClick={event => {
                   event.stopPropagation();
                   openDetail(plugin.id);
                 }}
               >
-                设置 ›
+                <span aria-hidden="true">›</span>
               </button>
             ) : null}
           </div>
@@ -2836,93 +2796,56 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
       );
     }
 
-    if (card.kind === "builtin-feature") {
-      const { meta, enabled } = card;
-      return (
-        <li
-          key={card.id}
-          className={`plugin-card ${enabled ? "is-enabled" : ""}`}
-          data-ekd-plugin-card={card.id}
-          data-ekd-card-state={enabled ? "installed" : "available"}
-        >
-          <div className="plugin-card-top">
-            <div className="plugin-card-title-wrap">
-              <span className="plugin-card-icon" aria-hidden="true">
-                <Icon name={meta.icon} size={15} />
-              </span>
-              <strong className="plugin-card-name" title={meta.displayName}>{meta.displayName}</strong>
-            </div>
-            <div className="plugin-card-control">
-              {enabled ? (
-                <Toggle
-                  hideLabel
-                  label="关闭「会话并排」"
-                  checked
-                  disabled={!host || featureBusy}
-                  onChange={next => void toggleMultiSession(next)}
-                />
-              ) : (
-                <button
-                  type="button"
-                  className="plugin-card-action"
-                  disabled={!host || featureBusy}
-                  title={host ? "开启会话并排" : "请在 Kimi Code 桌面端开启"}
-                  onClick={() => {
-                    setModalError(null);
-                    setFeatureConfirmOpen(true);
-                  }}
-                >
-                  {featureBusy ? "开启中…" : "开启"}
-                </button>
-              )}
-            </div>
-          </div>
-          <p className="plugin-card-desc" title={meta.shortDescription}>{meta.shortDescription}</p>
-          <div className="plugin-card-foot">
-            <span className="plugin-card-entry" title={`入口：${meta.entryHint}`}>入口：{meta.entryHint}</span>
-          </div>
-        </li>
-      );
-    }
-
-    const { update: item, meta } = card;
-    const catalogView = describeOfficialCatalogItem(item, effectiveUpdates?.state);
-    const isInstalling = installingOfficialId === item.pluginId;
+    const { id, update: item, meta, restorable } = card;
+    const catalogView = item && describeOfficialCatalogItem(item, effectiveUpdates?.state);
+    const isInstalling = installingOfficialId === id;
     return (
       <li
-        key={card.id}
+        key={id}
         className="plugin-card"
-        data-ekd-plugin-card={item.pluginId}
-        data-ekd-catalog-plugin={item.pluginId}
+        data-ekd-plugin-card={id}
+        data-ekd-catalog-plugin={id}
         data-ekd-card-state="available"
-        data-ekd-catalog-installable={catalogView.blocked ? "false" : "true"}
+        data-ekd-catalog-installable={catalogView && !catalogView.blocked ? "true" : "false"}
       >
         <div className="plugin-card-top">
           <div className="plugin-card-title-wrap">
             <span className="plugin-card-icon" aria-hidden="true">
-              <Icon name={meta.icon} size={15} />
+              <Icon name={meta.icon} size={18} />
             </span>
             <strong className="plugin-card-name" title={meta.displayName}>{meta.displayName}</strong>
+            {browserHint}
           </div>
           <div className="plugin-card-control">
-            <button
-              type="button"
-              className="plugin-card-action"
-              disabled={safeMode || catalogView.blocked || installingOfficialId !== null || updateOperationsBusy}
-              title={catalogView.blockedReason ?? `安装「${meta.displayName}」`}
-              onClick={() => {
-                setModalError(null);
-                setOfficialConfirmId(item.pluginId);
-              }}
-            >
-              {isInstalling ? "安装中…" : catalogView.actionLabel}
-            </button>
+            {restorable ? (
+              <button
+                type="button"
+                className="plugin-card-link"
+                disabled={safeMode || installingOfficialId !== null || updateOperationsBusy}
+                aria-label={`离线恢复「${meta.displayName}」`}
+                onClick={() => openDetail(id)}
+              >
+                离线恢复
+              </button>
+            ) : null}
+            {catalogView ? (
+              <button
+                type="button"
+                className="plugin-card-action"
+                disabled={safeMode || catalogView.blocked || installingOfficialId !== null || updateOperationsBusy}
+                aria-label={`${isInstalling ? "正在安装" : catalogView.blocked ? catalogView.actionLabel : "在线安装"}「${meta.displayName}」`}
+                title={catalogView.blockedReason ?? `在线安装「${meta.displayName}」`}
+                onClick={() => {
+                  setModalError(null);
+                  setOfficialConfirmId(id);
+                }}
+              >
+                {isInstalling ? "安装中…" : catalogView.actionLabel}
+              </button>
+            ) : null}
           </div>
         </div>
         <p className="plugin-card-desc" title={meta.shortDescription}>{meta.shortDescription}</p>
-        <div className="plugin-card-foot">
-          <span className="plugin-card-entry" title={`入口：${meta.entryHint}`}>入口：{meta.entryHint}</span>
-        </div>
       </li>
     );
   }
@@ -2930,29 +2853,25 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
   return (
     <div className="ekds-plugins">
       <div className="plugins-toolbar" data-ekd-plugins-toolbar="true">
-        <div className="plugins-toolbar-left">
-          <span className="plugins-summary" data-ekd-plugins-summary="true">
-            {coldLoading ? "加载中…" : `已安装 ${catalogViewModel.installedCount} · 未安装 ${catalogViewModel.availableCount}`}
-          </span>
-          <div className="plugins-filter-pills" role="tablist" aria-label="按安装状态筛选">
-            {([
-              ["all", "全部"],
-              ["installed", "已安装"],
-              ["available", "未安装"],
-            ] as const).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                role="tab"
-                aria-selected={statusFilter === key}
-                className={`plugins-pill ${statusFilter === key ? "is-active" : ""}`}
-                onClick={() => setStatusFilter(key)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
+        <label className="plugins-search">
+          <Icon name="search" size={15} />
+          <input
+            type="search"
+            aria-label="搜索增强插件"
+            placeholder="搜索增强插件"
+            value={query}
+            onChange={event => setQuery(event.target.value)}
+          />
+        </label>
+        <select aria-label="按安装状态筛选" value={statusFilter} onChange={event => setStatusFilter(event.target.value as PluginStatusFilter)}>
+          <option value="all">全部状态</option>
+          <option value="installed">已安装</option>
+          <option value="available">未安装</option>
+        </select>
+        <select aria-label="按使用场景筛选" value={categoryFilter} onChange={event => setCategoryFilter(event.target.value as PluginCategoryFilter)}>
+          <option value="all">全部分类</option>
+          {PLUGIN_CATEGORIES.map(cat => <option key={cat.key} value={cat.key}>{cat.label}</option>)}
+        </select>
         <div className="plugins-toolbar-actions">
           {batchUpdateTargets.length > 0 ? (
             <button
@@ -2994,30 +2913,6 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
         </div>
       </div>
 
-      <div className="plugins-cat-bar" role="tablist" aria-label="按使用场景筛选" data-ekd-category-bar="true">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={categoryFilter === "all"}
-          className={`plugins-cat-pill ${categoryFilter === "all" ? "is-active" : ""}`}
-          onClick={() => setCategoryFilter("all")}
-        >
-          全部
-        </button>
-        {PLUGIN_CATEGORIES.map(cat => (
-          <button
-            key={cat.key}
-            type="button"
-            role="tab"
-            aria-selected={categoryFilter === cat.key}
-            className={`plugins-cat-pill ${categoryFilter === cat.key ? "is-active" : ""}`}
-            onClick={() => setCategoryFilter(cat.key)}
-          >
-            {cat.label}
-          </button>
-        ))}
-      </div>
-
       {toastBanner}
       {batchUpdateResult?.failed.length ? (
         <ErrorNotice
@@ -3036,50 +2931,6 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
         <InfoNote tone="warn">
           <p>安全模式已开启。所有增强插件都已停用，安装与启用都会被拒绝。关闭安全模式后可以重新启用。</p>
         </InfoNote>
-      ) : null}
-
-      {showBrowserExtSpotlight ? (
-        <div className="plugin-spotlight" data-ekd-browser-ext-spotlight="true">
-          <div className="plugin-spotlight-copy">
-            <div className="plugin-spotlight-title">
-              <Icon name="external" size={14} />
-              <strong>新能力 · 浏览器扩展桥接</strong>
-              <span className="plugin-card-badge is-update">Chrome / Edge</span>
-            </div>
-            <p>
-              把 Kimi Code 已配置的全部或自选模型直接接入官方 Kimi 浏览器扩展侧边栏，支持网页划词替换，并与 KimiWork+ 零冲突共存。
-            </p>
-          </div>
-          <div className="plugin-spotlight-actions">
-            <ActionButton
-              variant="quiet"
-              onClick={dismissBrowserExtSpotlight}
-              disabled={extBridgeSetupBusy || installingOfficialId === BROWSER_EXT_PLUGIN_ID}
-            >
-              不再提示
-            </ActionButton>
-            {browserExtRecord ? (
-              <ActionButton
-                variant="primary"
-                onClick={() => void openExtBridgeSetupModal(browserExtRecord.id, "toggle")}
-                disabled={extBridgeSetupBusy}
-              >
-                配置并开启
-              </ActionButton>
-            ) : (
-              <ActionButton
-                variant="primary"
-                onClick={() => {
-                  setModalError(null);
-                  setOfficialConfirmId(BROWSER_EXT_PLUGIN_ID);
-                }}
-                disabled={installingOfficialId !== null || updateOperationsBusy}
-              >
-                {installingOfficialId === BROWSER_EXT_PLUGIN_ID ? "安装中…" : "安装并开启"}
-              </ActionButton>
-            )}
-          </div>
-        </div>
       ) : null}
 
       {installOpen ? (
@@ -3238,28 +3089,23 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
                 <span className="plugin-skel-bar is-pill" />
               </div>
               <span className="plugin-skel-bar is-line" />
-              <span className="plugin-skel-bar is-short" />
             </div>
           ))}
         </div>
       ) : plugins.error && !effectivePluginsData ? (
         <PageError error={plugins.error} />
       ) : catalogViewModel.sections.length === 0 ? (
-        <EmptyState icon="plugins" title={statusFilter === "installed" ? "还没有已安装的增强插件" : "还没有匹配的增强插件"}>
-          <p>
-            {statusFilter === "installed"
-              ? "你可以切换到「全部」按需安装官方签名扩展，或从本地文件夹/压缩包安装。"
-              : "核心功能不依赖任何增强插件。你可以拉取官方签名目录按需在线安装，或从本地文件夹/压缩包安装。"}
-          </p>
+        <EmptyState icon="plugins" title={filtering ? "没有匹配的增强插件" : "暂无可用的增强插件"}>
           <div className="inline-actions">
-            {statusFilter !== "all" || categoryFilter !== "all" ? (
+            {filtering ? (
               <ActionButton
                 onClick={() => {
+                  setQuery("");
                   setStatusFilter("all");
                   setCategoryFilter("all");
                 }}
               >
-                查看全部扩展
+                清除筛选
               </ActionButton>
             ) : (
               <ActionButton
@@ -3282,33 +3128,10 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
               className={`plugin-section is-${section.key}`}
               data-ekd-catalog-section={section.key}
             >
-              <div className="plugin-section-head">
-                <h2>{section.label}</h2>
-                <span className="plugin-section-count">{section.count}</span>
-              </div>
-              {section.key === "installed" ? (
-                <ul className="plugin-card-grid">
-                  {section.items.map(card => renderCatalogCard(card))}
-                </ul>
-              ) : (
-                <div className="plugin-groups">
-                  {section.groups.map(group => (
-                    <div
-                      key={group.key}
-                      className="plugin-group"
-                      data-ekd-catalog-group={group.key}
-                    >
-                      <div className="plugin-group-head">
-                        <h3>{group.label}</h3>
-                        <span className="plugin-group-count">{group.items.length}</span>
-                      </div>
-                      <ul className="plugin-card-grid">
-                        {group.items.map(card => renderCatalogCard(card))}
-                      </ul>
-                    </div>
-                  ))}
-                </div>
-              )}
+              <h2>{section.label}</h2>
+              <ul className="plugin-card-grid">
+                {section.items.map(renderCatalogCard)}
+              </ul>
             </section>
           ))}
         </div>
@@ -3439,54 +3262,6 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
         );
       })() : null}
 
-      {featureConfirmOpen ? (() => {
-        const meta = resolveExtensionMeta(MULTI_SESSION_FEATURE_ID);
-        return (
-          <PluginModal
-            title={`开启「${meta.displayName}」`}
-            subtitle="内置扩展"
-            icon={meta.icon}
-            busy={featureBusy}
-            onClose={() => {
-              setFeatureConfirmOpen(false);
-              setModalError(null);
-            }}
-            onConfirm={() => void toggleMultiSession(true)}
-            confirmDisabled={!host || featureBusy}
-            dataAttr={{ "data-ekd-feature-confirm": "multiSession" }}
-          >
-            <p className="plugin-modal-desc">{meta.shortDescription}</p>
-            <div className="plugin-modal-entry">
-              <strong>装完位置</strong>
-              <span>{meta.entryHint}</span>
-            </div>
-            {modalError ? <ErrorNotice message={modalError} onDismiss={() => setModalError(null)} /> : null}
-            <p className="plugin-modal-trust">
-              KimiCode+ 官方内置扩展，开启后立即生效，随时可关闭。
-            </p>
-            <div className="plugin-modal-actions">
-              <ActionButton
-                variant="quiet"
-                onClick={() => {
-                  setFeatureConfirmOpen(false);
-                  setModalError(null);
-                }}
-                disabled={featureBusy}
-              >
-                取消
-              </ActionButton>
-              <ActionButton
-                variant="primary"
-                onClick={() => void toggleMultiSession(true)}
-                busy={featureBusy}
-                disabled={!host || featureBusy}
-              >
-                {featureBusy ? "开启中…" : "确认开启"}
-              </ActionButton>
-            </div>
-          </PluginModal>
-        );
-      })() : null}
     </div>
   );
 }

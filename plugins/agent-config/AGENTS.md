@@ -1,6 +1,6 @@
 # 子代理与权限维护交接
 
-`kimicode-plus.agent-config` 1.0.6（清单名称保持「子代理与权限」，与 `plugins/catalog.go` 和 `web/src/lib/pluginCatalog.ts` 的既有展示元数据一致）是默认内嵌的官方插件，也支持独立签名热更新。最低核心版本为 `0.2.15`，使用 API v2 的 inline 模式。设置页和官方 `agent-permissions` 槽共用同一个 `renderer.js` 产物。
+`kimicode-plus.agent-config` 1.0.6（清单名称保持「子代理与权限」，与 `plugins/catalog.go` 和 `web/src/lib/pluginCatalog.ts` 的既有展示元数据一致）从核心 0.2.39 起按需签名安装，保留已有安装并支持独立热更新。最低核心版本为 `0.2.15`，使用 API v2 的 inline 模式。设置页和官方 `agent-permissions` 槽共用同一个 `renderer.js` 产物。
 
 ## 职责边界与挂载
 

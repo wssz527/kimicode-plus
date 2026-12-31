@@ -2,7 +2,7 @@
 
 ## 发行和维护
 
-- `kimicode-plus.context-images` 版本 `1.0.5`，按需签名安装、独立热更，默认内嵌包不包含它。官方设置入口确认「安装并启用」后开启。本地安装需要明确同意高权限，默认 `DISABLED`，由用户手动开启。`apiVersion: 2`（默认 `inline` 执行），`activationEvents: ["onStartup"]`（确保进入签名清单 `extendedPlugins` 段），`minCoreVersion: 0.2.37`，`hostVersions: ["1.*"]`。
+- `kimicode-plus.context-images` 版本 `1.0.5`，从核心 0.2.39 起默认内嵌，首次释放启用，保留已有停用和卸载选择。旧核心或卸载后可通过签名通道「安装并启用」，支持独立热更。本地安装需要明确同意高权限，默认 `DISABLED`，由用户手动开启。`apiVersion: 2`（默认 `inline` 执行），`activationEvents: ["onStartup"]`（确保进入签名清单 `extendedPlugins` 段），`minCoreVersion: 0.2.37`，`hostVersions: ["1.*"]`。
 - 运行时包只含 `plugin.json`、`renderer.js`、`LICENSE`。源码在 `plugins/context-images-src/`，修改后运行 `node plugins/context-images-src/build/bundle.mjs` 生成单文件 ESM，`--check` 逐字节核对。
 - 目录元数据和运行时摘要由核心所有者按 `plugins/AGENTS.md` 的五项同步维护（`catalog.go`、历史摘要、`web/src/lib/pluginCatalog.ts`）。
 

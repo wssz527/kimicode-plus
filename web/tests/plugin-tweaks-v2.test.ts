@@ -190,6 +190,7 @@ const tweaks = (await import(tweaksUrl)) as {
       exportSkinZip(skin: SkinPack): Promise<{ bytes: Uint8Array; fileCount: number }>;
       getSnapshot(): { preferences: Record<string, unknown>; effectiveSkin: SkinPack };
       setPreviewHotVars(skin: SkinPack): void;
+      setPreviewSkin(skin: SkinPack): void;
       getActiveBlobUrlCount(): number;
     };
   }>;
@@ -1570,8 +1571,8 @@ test("M8 R5: motion-frozen follows reduce-motion and saveData preference changes
   await runtime.updatePreferences({ composerEffect: "snow" });
   const snow = doc.querySelector('[data-ekdp-composer-fx="snow"]') as FakeElement;
   assert.ok(snow);
-  assert.ok(mediaListeners.size >= 2, "activation and composer layers subscribe to the media preference");
-  assert.ok(connectionListeners.size >= 2, "activation and composer layers subscribe to connection changes");
+  assert.equal(mediaListeners.size, 1, "activation owns the composer motion preference");
+  assert.equal(connectionListeners.size, 1, "activation owns the composer connection preference");
 
   assert.equal(doc.documentElement.getAttribute("data-ekdp-window-active"), "1");
   assert.equal(doc.documentElement.getAttribute("data-ekdp-motion-frozen"), null);
@@ -2225,8 +2226,56 @@ test("Skin 2.0 readability & plugin surface sync: overrides stale [data-ekdp-sch
   instance.dispose();
 });
 
+test("Windows vibrancy flag keeps composer and ambient snow visible until blur", async (t) => {
+  const { doc } = installTestEnv(t, { withObserver: true });
+  doc.focused = true;
+  Object.assign(doc.defaultView, { navigator: { platform: "Win32" }, kimiDesktop: { getVibrancy: async () => true } });
+  const composer = doc.createElement("div");
+  composer.className = "composer-card";
+  const host = doc.createElement("div");
+  doc.body.append(composer, host);
+  const storage = new Map<string, unknown>();
+  const instance = await tweaks.activate({
+    plugin: { surface: "main" },
+    storage: {
+      async get(key: string) { return storage.get(key); },
+      async set(key: string, val: unknown) { storage.set(key, val); },
+    },
+    ui: { mount(_slot: string, render: (el: FakeElement) => () => void) { return { dispose: render(host) }; } },
+  });
+  t.after(() => instance.dispose());
+  const runtime = instance.runtime!;
+  await runtime.updatePreferences({ composerEffect: "snow" });
+  const skin = tweaks.BUILTIN_SKINS.find(s => s.id === "dream-glass")!;
+  const preview = async (intensity: number, effect = "snow") => {
+    runtime.setPreviewSkin({ ...skin, id: "test-snow", ambient: { effect, intensity } } as SkinPack);
+    await setImmediate();
+    return host.querySelector('[data-ekdp-skin-particles="1"]') as FakeElement;
+  };
+  const ambient = await preview(50);
+  const snow = composer.querySelector('[data-ekdp-composer-fx="snow"]') as FakeElement;
+  assert.equal(snow.hidden, false);
+  assert.equal(ambient.hidden, false);
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-motion-frozen"), null);
+  assert.equal(snow.children.length, 8);
+  for (const flake of snow.children) assert.ok(parseFloat(flake.style["--cfx-s"]) >= 3);
+  assert.equal(ambient.children.length, 40);
+  assert.equal((await preview(100)).children.length, 60);
+  assert.equal((await preview(50, "sakura")).children.length, 6);
+  const restored = await preview(50);
+  doc.focused = false;
+  doc.defaultView.dispatchEvent(new Event("blur"));
+  assert.equal(snow.hidden, true);
+  assert.equal(restored.hidden, true);
+  doc.focused = true;
+  doc.defaultView.dispatchEvent(new Event("focus"));
+  assert.equal(snow.hidden, false);
+  assert.equal(restored.hidden, false);
+});
+
 test("macOS host vibrancy freezes continuous particle animations while keeping window active and keyframes literal", async (t) => {
   const { doc } = installTestEnv(t, { withObserver: true });
+  Object.assign(doc.defaultView, { navigator: { platform: "MacIntel" } });
   doc.focused = true;
   const composer = doc.createElement("div");
   composer.className = "composer-card";
@@ -2691,7 +2740,11 @@ test("tweaks 2.0.6 P1-04: handoff claims composer snow so disabling or explicit 
 
   // Re-enable snow, handoff to third instance keeping snow: resetToOfficial keeps independent snow, explicit dispose clears all.
   await second.runtime!.updatePreferences({ composerEffect: "snow" });
-  assert.ok(doc.querySelector('[data-ekdp-composer-fx="snow"]'));
+  const previousSnow = doc.querySelector('[data-ekdp-composer-fx="snow"]') as FakeElement;
+  for (const flake of previousSnow.children) {
+    flake.style["--cfx-s"] = "0.25px";
+    flake.style["--cfx-o"] = "0.28";
+  }
   handoffHost[handoffKey] = { active: true, expiresAt: Date.now() + 8000 };
   second.dispose();
   handoffHost[handoffKey].active = false;
@@ -2702,7 +2755,9 @@ test("tweaks 2.0.6 P1-04: handoff claims composer snow so disabling or explicit 
       async set(key: string, val: unknown) { storage.set(key, val); },
     },
   });
-  assert.ok(doc.querySelector('[data-ekdp-composer-fx="snow"]'), "third instance retains claimed snow");
+  assert.equal(doc.querySelector('[data-ekdp-composer-fx="snow"]'), previousSnow);
+  assert.deepEqual(previousSnow.children.map(f => f.style["--cfx-s"]), ["3px", "3.5px", "3.2px", "4px", "4.5px", "4.2px", "5px", "6px"]);
+  assert.ok(previousSnow.children.every(f => parseFloat(f.style["--cfx-o"]) >= 0.6));
   await third.runtime!.resetToOfficial();
   assert.equal(doc.documentElement.getAttribute("data-ekdp-skin-active"), null, "resetToOfficial clears skin active attr");
   assert.ok(doc.querySelector('[data-ekdp-composer-fx="snow"]'), "resetToOfficial preserves independent snow per contract");

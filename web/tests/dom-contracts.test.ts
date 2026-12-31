@@ -289,6 +289,29 @@ test("plugins tab probes the official plugins panel and feeds the KimiCode+ fall
   assert.ok(panel?.classList.contains("plugins-panel"), "plugins panel should resolve to .plugins-panel");
 });
 
+test("an external Extensions link respects an existing plugins tab and cannot make a nested body the settings panel", () => {
+  const { doc } = buildOfficialSnapshot({ includeSettings: true, activeTab: "plugins" });
+  const list = doc.querySelector(".settings-tab-list")!;
+  const link = doc.createElement("div");
+  link.setAttribute("data-settings-link", "extensions");
+  list.append(link);
+  const native = evaluateDOMContracts(doc as unknown as Document);
+  assert.equal(native.byId["dom.settings_plugins"]?.label, "官方「插件」设置页内容区");
+  const dialog = list.parentElement!;
+  const nav = doc.createElement("nav");
+  nav.className = "settings-tabs";
+  const layout = doc.createElement("div");
+  layout.className = "sd";
+  nav.append(list);
+  const nested = doc.querySelector(".settings-region")!;
+  nested.className = "other-panel";
+  layout.append(nav, nested);
+  dialog.append(layout);
+  const missing = evaluateDOMContracts(doc as unknown as Document);
+  assert.equal(missing.byId["dom.settings_dialog"]?.status, "disabled");
+  assert.equal(missing.byId["dom.settings_plugins"]?.status, "disabled");
+});
+
 test("a missing plugins tab disables only the plugins insertion and its fallback", () => {
   const { doc } = buildOfficialSnapshot({ includeSettings: true, activeTab: "account", omitTabs: ["plugins"] });
   const evaluation = evaluateDOMContracts(doc as unknown as Document);

@@ -237,6 +237,7 @@ export interface HostBundleModule {
     tabList: Element | null;
     body: Element | null;
     officialTabs: Element[];
+    standalonePlugins: boolean;
   } | null;
   findSidebarNewChatButtons?(document: Document): Element[];
   findSidebarToggleButton(document: Document, action: 'collapse' | 'expand'): HTMLElement | null;

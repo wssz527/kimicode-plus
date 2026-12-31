@@ -627,6 +627,7 @@ test("host self-writes converge on the shared bus: managed additions stay silent
 test("host sources route every created element through markSelfManaged", () => {
   const sources = [
     "src/host/slot-engine.ts",
+    "src/host/extensions.ts",
     "src/plugin-runtime/entries.ts",
     "src/host/plugin-host.ts",
     "src/host/index.ts",

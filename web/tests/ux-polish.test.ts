@@ -5,7 +5,6 @@ import {
   buildCatalogGroups,
   collectOfficialCatalogItems,
   describeOfficialCatalogItem,
-  MULTI_SESSION_FEATURE_ID,
   OFFICIAL_EXTENSION_LIST,
   PLUGIN_CATEGORIES,
   pluginSettingsCache,
@@ -53,16 +52,34 @@ function makePluginRecord(id: string, overrides: Partial<PluginRecord> = {}): Pl
   };
 }
 
-test("pluginCatalog: 23 entries grouped into 5 fixed scenario categories including context-images, planner, browser-ext and multiSession", () => {
+test("restorable bundled plugins stay discoverable with a missing, stale or current update catalog", () => {
+  const id = "kimicode-plus.context-images";
+  const plugin = makePluginRecord(id, { state: "UNINSTALLED", enabled: false, restorable: true });
+  const available = (plugin: PluginRecord, update?: PluginUpdateItem) => buildCatalogGroups({
+    installedPlugins: [plugin], updateItems: update ? { [id]: update } : {},
+    statusFilter: "available", categoryFilter: "appearance", query: "图片",
+  }).sections.flatMap(section => section.items);
+  for (const update of [undefined, makeUpdateItem(id, { installed: true }), makeUpdateItem(id)]) {
+    const cards = available(plugin, update);
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].id, id);
+    assert.equal(cards[0].kind, "available-plugin");
+    assert.equal(cards[0].restorable, true);
+    assert.equal(cards[0].update, update?.installed === false ? update : undefined);
+  }
+  assert.deepEqual(available({ ...plugin, restorable: false }), []);
+  assert.deepEqual(available({ ...plugin, state: "DISABLED" }, makeUpdateItem(id)), []);
+});
+
+test("pluginCatalog: 22 entries grouped into 5 fixed scenario categories including context-images, planner and browser-ext", () => {
   assert.equal(PLUGIN_CATEGORIES.length, 5);
   assert.deepEqual(
     PLUGIN_CATEGORIES.map(c => c.key),
     ["core", "workflow", "automation", "diagnostics", "appearance"],
   );
-  assert.equal(OFFICIAL_EXTENSION_LIST.length, 23);
+  assert.equal(OFFICIAL_EXTENSION_LIST.length, 22);
 
   const officialPluginIds = OFFICIAL_EXTENSION_LIST
-    .filter(item => item.id !== MULTI_SESSION_FEATURE_ID)
     .map(item => item.id);
   assert.equal(officialPluginIds.length, 22);
   assert.ok(officialPluginIds.includes("kimicode-plus.planner"), "planner must be included in 22 official plugins");
@@ -74,33 +91,38 @@ test("pluginCatalog: 23 entries grouped into 5 fixed scenario categories includi
     updateItems[id] = makeUpdateItem(id);
   }
 
-  // Cold start: nothing installed, multiSession off -> 0 installed, 23 available across 5 groups
   const cold = buildCatalogGroups({
     installedPlugins: [],
     updateItems,
-    multiSessionEnabled: false,
     statusFilter: "all",
     categoryFilter: "all",
   });
   assert.equal(cold.installedCount, 0);
-  assert.equal(cold.availableCount, 23);
+  assert.equal(cold.availableCount, 22);
   assert.deepEqual(cold.sections.map(s => s.key), ["available"]);
   assert.equal(cold.sections[0]?.label, "未安装插件");
-  assert.equal(cold.sections[0]?.count, 23);
+  assert.equal(cold.sections[0]?.count, 22);
   assert.deepEqual(
     cold.groups.map(g => g.key),
     ["core", "workflow", "automation", "diagnostics", "appearance"],
   );
   assert.equal(
     cold.groups.reduce((acc, g) => acc + g.items.length, 0),
-    23,
+    22,
   );
+  const search = (query: string, statusFilter: "installed" | "all" = "all") => buildCatalogGroups({
+    installedPlugins: [makePluginRecord("kimicode-plus.monitor")], updateItems,
+    statusFilter, categoryFilter: "workflow", query,
+  }).sections.flatMap(section => section.items.map(item => item.id));
+  assert.deepEqual(search("  PLANNER  "), ["kimicode-plus.planner"]);
+  assert.deepEqual(search("方案规划"), ["kimicode-plus.planner"]);
+  assert.deepEqual(search("monitor"), []);
+  assert.deepEqual(search("planner", "installed"), []);
   const workflowGroup = cold.groups.find(g => g.key === "workflow");
   assert.ok(workflowGroup);
   assert.ok(workflowGroup.items.some(item => item.id === "kimicode-plus.planner"));
-  assert.ok(workflowGroup.items.some(item => item.id === MULTI_SESSION_FEATURE_ID && item.kind === "builtin-feature"));
+  assert.deepEqual(search("会话并排"), []);
 
-  // Mixed installed + multiSession enabled + third-party local extension
   const mixed = buildCatalogGroups({
     installedPlugins: [
       makePluginRecord("kimicode-plus.monitor"),
@@ -112,24 +134,22 @@ test("pluginCatalog: 23 entries grouped into 5 fixed scenario categories includi
       ...updateItems,
       "kimicode-plus.monitor": makeUpdateItem("kimicode-plus.monitor", { installed: true, entryHint: "后端覆盖入口" }),
     },
-    multiSessionEnabled: true,
     statusFilter: "all",
     categoryFilter: "all",
   });
-  // monitor + kct + custom-tool + multiSession(enabled) = 4 installed; 20 remaining available official plugins
-  assert.equal(mixed.installedCount, 4);
+  assert.equal(mixed.installedCount, 3);
   assert.equal(mixed.availableCount, 20);
   assert.deepEqual(mixed.sections.map(s => s.key), ["installed", "available"]);
   assert.equal(mixed.sections[0]?.label, "已安装插件");
-  assert.equal(mixed.sections[0]?.count, 4);
+  assert.equal(mixed.sections[0]?.count, 3);
   assert.equal(mixed.sections[1]?.label, "未安装插件");
   assert.equal(mixed.sections[1]?.count, 20);
   assert.deepEqual(
     new Set(mixed.sections[0]?.items.map(i => i.id)),
-    new Set(["kimicode-plus.monitor", "kimicode-plus.kct", "acme.custom-tool", MULTI_SESSION_FEATURE_ID]),
+    new Set(["kimicode-plus.monitor", "kimicode-plus.kct", "acme.custom-tool"]),
   );
   assert.equal(
-    mixed.sections[1]?.items.some(i => i.id === "kimicode-plus.monitor" || i.id === MULTI_SESSION_FEATURE_ID),
+    mixed.sections[1]?.items.some(i => i.id === "kimicode-plus.monitor"),
     false,
     "installed plugins must not appear inside the uninstalled section",
   );
@@ -142,13 +162,12 @@ test("pluginCatalog: 23 entries grouped into 5 fixed scenario categories includi
   const installedOnly = buildCatalogGroups({
     installedPlugins: [makePluginRecord("kimicode-plus.monitor")],
     updateItems,
-    multiSessionEnabled: true,
     statusFilter: "installed",
     categoryFilter: "all",
   });
   assert.deepEqual(
     installedOnly.groups.flatMap(g => g.items.map(i => i.id)),
-    ["kimicode-plus.monitor", MULTI_SESSION_FEATURE_ID],
+    ["kimicode-plus.monitor"],
   );
   assert.deepEqual(installedOnly.sections.map(s => s.key), ["installed"]);
 
@@ -156,7 +175,6 @@ test("pluginCatalog: 23 entries grouped into 5 fixed scenario categories includi
   const appearanceOnly = buildCatalogGroups({
     installedPlugins: [],
     updateItems,
-    multiSessionEnabled: false,
     statusFilter: "available",
     categoryFilter: "appearance",
   });
@@ -218,13 +236,9 @@ test("pluginCatalog: module-level snapshot cache stores and resets state", () =>
   resetPluginSettingsCache();
   assert.equal(pluginSettingsCache.list, null);
   assert.equal(pluginSettingsCache.updates, null);
-  assert.equal(pluginSettingsCache.features, null);
-
-  pluginSettingsCache.features = { multiSession: true, planner: false };
-  assert.equal(pluginSettingsCache.features?.multiSession, true);
-
+  pluginSettingsCache.list = { items: [], total: 0, safeMode: false };
   resetPluginSettingsCache();
-  assert.equal(pluginSettingsCache.features, null);
+  assert.equal(pluginSettingsCache.list, null);
 });
 
 test("classifyBodyMutations filters streaming chat mutations, triggers lightweight thinking path, and keeps host structure full", () => {
@@ -449,7 +463,7 @@ test("createPluginRuntime gates and forwards HUD window methods (setAlwaysOnTop,
   runtime.dispose();
 });
 
-test("UX polish contracts: two-column grid, translucent skeleton, 4-block modal, dark border fixes, anti-flash keepalive, z-index layers, and focusMainWindow", () => {
+test("UX polish contracts: searchable single-column catalog, skeleton, 4-block modal, dark border fixes, anti-flash keepalive, z-index layers, and focusMainWindow", () => {
   const pluginSettings = readFileSync("src/components/PluginSettings.tsx", "utf8");
   const pluginCreds = readFileSync("src/components/PluginCredentials.tsx", "utf8");
   const pluginCss = readFileSync("src/styles/plugin-surfaces.css", "utf8");
@@ -461,9 +475,12 @@ test("UX polish contracts: two-column grid, translucent skeleton, 4-block modal,
   const hostIndex = readFileSync("src/host/index.ts", "utf8");
   const kitCss = readFileSync("src/plugin-runtime/ui/kit.css", "utf8");
 
-  // Two-column responsive card grid + translucent skeleton
-  assert.ok(pluginCss.includes("repeat(2, minmax(0, 1fr))"));
-  assert.ok(pluginCss.includes("@container (max-width: 560px)"));
+  assert.match(pluginCss, /\.plugin-sections\s*\{[^}]*grid-template-columns: minmax\(0, 1fr\)/);
+  assert.match(pluginCss, /@container [^{]+\{\s*\.plugins-search \{ flex-basis: 100%/);
+  assert.ok(pluginSettings.includes('aria-label="搜索增强插件"'));
+  assert.ok(pluginSettings.includes('aria-label="按安装状态筛选"'));
+  assert.ok(pluginSettings.includes('aria-label="按使用场景筛选"'));
+  assert.ok(pluginSettings.includes('section.items.map(renderCatalogCard)'));
   assert.ok(pluginCss.includes("color-mix(in srgb, var(--ekds-muted"));
   assert.ok(pluginSettings.includes('data-ekd-plugin-skeleton="true"'));
 

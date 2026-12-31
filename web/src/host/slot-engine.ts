@@ -1,5 +1,6 @@
 import type { PluginUpdateRequest } from '../api.js';
 import { markSelfManaged } from './dom-observer.js';
+import { createExtensionsPage, EXTENSION_STYLES } from './extensions.js';
 import { BROWSER_EXT_NOTICE_ID, markFeaturesSeen, readSeenFeatures, subscribeSeenFeatures } from '../lib/featureNotices.js';
 import type { NativeTurnOrigin, SessionView } from '../native.js';
 import type {
@@ -30,6 +31,7 @@ export const FAULT_IDENTITY_SYMBOL = Symbol.for('ekdp.faultIdentity');
 
 const SETTINGS_ICON = 'm12 3 2.5 5 5.5 1-4 4 .8 5.5L12 16l-4.8 2.5L8 13 4 9l5.5-1L12 3Z';
 const CACHE_ICON = 'M4 19V5 M4 19h16 M8 16v-4 M12 16V8 M16 16v-6';
+const PLUGINS_ICON = 'M9 3v5m6-5v5M5 8h14m-2 0v4a5 5 0 0 1-10 0V8m5 9v4';
 const ENTRY_ICONS = {
   split: 'M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z M12 4v16',
 };
@@ -40,6 +42,7 @@ const UPDATE_ICON = '<svg class="upd-pill-icon" width="12" height="12" viewBox="
 interface FeatureNotice {
   id: string;
   minVersion: string;
+  beforeVersion?: string;
   title: string;
   description: string;
   action: string;
@@ -48,6 +51,11 @@ interface FeatureNotice {
 }
 
 const FEATURE_NOTICES: readonly FeatureNotice[] = [
+  {
+    id: 'v0.2.39-context-images', minVersion: '0.2.39', title: '图片侧边预览已预装',
+    description: '新装或升级时，首次安装的图片侧边预览会默认启用，可读取会话中的工具图片。你可以在「增强插件」中停用或卸载。已停用或卸载的选择会保留。',
+    action: '管理图片预览', tab: 'plugins-ekd', pluginId: 'kimicode-plus.context-images',
+  },
   {
     id: 'v0.2.38-cache-fork', minVersion: '0.2.38', title: '缓存保活',
     description: '官方 K3.2 Flash 在临时副本中发送保活请求，原会话里不会多出消息。保活会消耗额度。「效果与记录」显示副本读取的缓存比例，原会话能命中多少要看下次提问。',
@@ -84,9 +92,9 @@ const FEATURE_NOTICES: readonly FeatureNotice[] = [
     action: '查看外观插件', tab: 'plugins-ekd', pluginId: 'kimicode-plus.tweaks',
   },
   {
-    id: 'v0.2.37-context-images', minVersion: '0.2.37', title: '图片侧边预览',
-    description: '新增官方扩展插件：把工具结果里被折叠或隐藏的图片以缩略图显示在对应工具行或折叠组右侧，支持悬停预览、大图切换、复制和保存。插件默认关闭，安装并开启后生效。',
-    action: '去开启插件', tab: 'plugins-ekd', pluginId: 'kimicode-plus.context-images',
+    id: 'v0.2.37-context-images', minVersion: '0.2.37', beforeVersion: '0.2.39', title: '图片侧边预览',
+    description: '启用后，工具行或折叠组右侧会显示图片缩略图，支持悬停预览、大图切换、复制和保存。',
+    action: '管理图片预览', tab: 'plugins-ekd', pluginId: 'kimicode-plus.context-images',
   },
   {
     id: BROWSER_EXT_NOTICE_ID, minVersion: '0.2.30', title: '浏览器扩展',
@@ -116,7 +124,7 @@ function compareSemver(a: string | undefined, b: string): number {
   return 0;
 }
 
-export const NATIVE_RENDERER_STYLES = `
+export const NATIVE_RENDERER_STYLES = `${EXTENSION_STYLES}
     /* light-dark() resolves from the element's color-scheme property, not from
        the host's data attribute. A standalone window is about:blank, so nothing
        else declares it there and every light-dark() fallback painted white in
@@ -509,6 +517,7 @@ export function resolveHostSettingsSlotTarget(
   const probeDisabled = probeId && (evaluation ?? state.contracts)?.byId[probeId]?.status === 'disabled';
   if (probeDisabled) {
     const fallbackHost = state.settingsHost?.shadowRoot?.querySelector('[data-ekd-settings-slot-fallback]')
+      ?? doc.querySelector('[data-ekd-ext-host="settings"]')?.shadowRoot?.querySelector('[data-ekd-settings-slot-fallback]')
       ?? doc.querySelector('[data-ekd-settings-slot-fallback]');
     return fallbackHost ? { container: fallbackHost, anchor: null, fallback: true } : null;
   }
@@ -1188,7 +1197,7 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
     state.sessionSidebarRelease = null;
   }
   async function mountSessions(extraIds: string[]): Promise<void> {
-    if (!state.features.multiSession) throw new Error('会话并排已关闭，请先在「插件 → KimiCode+」中开启');
+    if (!state.features.multiSession) throw new Error('请先在 KimiCode+ 设置中开启「会话并排」');
     const chat = document.querySelector('.chat');
     const composer = document.querySelector('.composer');
     const container = composer?.closest('.chat-main') || chat?.closest('.chat-main');
@@ -1474,6 +1483,7 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
   function detachSettings(): void {
     state.officialPluginsTabPending = false;
     if (state.settingsDialog) {
+      state.settingsDialog.removeEventListener('click', extensions.onExtensionsLink, true);
       clearFeatureError();
       ++settingsNavigation;
       try { window.sessionStorage.removeItem(PENDING_PLUGIN_FOCUS_KEY); } catch {}
@@ -1497,10 +1507,14 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
   }
   async function activateSettings(kind = 'kimicode-plus'): Promise<void> {
     if (!state.settingsBody) return;
-    const resolvedKind = kind === 'cache' && hasCacheSettingsSlot() ? 'cache' : 'kimicode-plus';
+    const resolvedKind = kind === 'plugins-ekd' && state.settingsTabs.has(kind) ? kind
+      : kind === 'cache' && hasCacheSettingsSlot() ? 'cache' : 'kimicode-plus';
     const alreadyActive = state.settingsActiveTab === resolvedKind
       && (resolvedKind === 'cache' ? Boolean(state.settingsHost?.isConnected) : Boolean(state.settingsHandle));
-    if (alreadyActive) return;
+    if (alreadyActive) {
+      if (resolvedKind === 'plugins-ekd') window.dispatchEvent(new CustomEvent('ekd:plugins-tab-reselect'));
+      return;
+    }
     unmountAllOfficialSections();
     unmountHandle(state.settingsHandle);
     state.settingsHandle = null;
@@ -1520,19 +1534,66 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
     state.settingsHost = element;
     if (resolvedKind !== 'cache') {
       const host = makeHost(() => deactivateSettings());
-      state.settingsHandle = mount(element, 'settings', host);
+      state.settingsHandle = resolvedKind === 'plugins-ekd'
+        ? mount(element, 'settings-plugins', host)
+        : mount(element, 'settings', host, {
+          openPlugins: (id?: string) => openSettings('plugins-ekd', id),
+          standalonePlugins: state.settingsTabs.has('plugins-ekd'),
+        });
     }
     pluginHooks.triggerSlotIfAvailable('settings');
     pluginHooks.triggerSlotIfAvailable('settings-slot');
     if (state.contracts) pluginHooks.syncPluginSettingsSlots(state.contracts);
   }
+  const extensions = createExtensionsPage({
+    observer: domObserver,
+    ensure: () => ensure(true),
+    status: () => [state.updateStatus?.currentVersion && `v${state.updateStatus.currentVersion}`,
+      state.safeMode ? '安全模式' : '核心设置与更新'].filter(Boolean).join(' · '),
+    mount: (node, view, close) => {
+      pluginHooks.triggerSlotIfAvailable('settings');
+      pluginHooks.triggerSlotIfAvailable('settings-slot');
+      return mount(node, view, makeHost(close), {
+        standalonePlugins: true,
+        openPlugins: (id?: string) => openSettings('plugins-ekd', id),
+      });
+    },
+    unmount: handle => {
+      unmountHandle(handle);
+      try { window.sessionStorage.removeItem(PENDING_PLUGIN_FOCUS_KEY); } catch {}
+    },
+  });
   let settingsNavigation = 0;
   async function openSettings(tab?: string, pluginId?: string): Promise<void> {
-    const navigation = ++settingsNavigation;
     clearFeatureError();
     state.officialPluginsTabPending = false;
     try { window.sessionStorage.removeItem(PENDING_PLUGIN_FOCUS_KEY); } catch {}
-    if (!module.findSettingsDialogParts(document)) {
+    const parts = module.findSettingsDialogParts(document);
+    const plugins = tab === 'plugins-ekd' || tab === 'plugins';
+    const useExtensions = (!tab || tab === 'kimicode-plus' || plugins)
+      && (!parts || parts.standalonePlugins) && extensions.supported(parts?.dialog);
+    if (useExtensions && state.settingsDialog) {
+      deactivateSettings();
+      detachSettings();
+    }
+    const navigation = ++settingsNavigation;
+    const focusPlugin = () => {
+      if (!pluginId) return;
+      try { window.sessionStorage.setItem(PENDING_PLUGIN_FOCUS_KEY, pluginId); } catch {}
+      window.dispatchEvent(new CustomEvent('ekd:focus-plugin', { detail: { id: pluginId } }));
+    };
+    if (useExtensions) {
+      const link = parts && extensions.settingsLink(parts.dialog);
+      const current = () => navigation === settingsNavigation && !state.removed;
+      try {
+        if (await extensions.open(plugins ? 'settings-plugins' : 'settings', current, link) && current()) focusPlugin();
+      } catch (error) {
+        if (current()) syncSettingsTab();
+        throw error;
+      }
+      return;
+    }
+    if (!parts) {
       const button = document.querySelector('button.side-footer-settings') as HTMLElement | null;
       if (!button) throw new Error('官方设置入口未就绪');
       button.click();
@@ -1541,14 +1602,22 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
     const targetOfficialTab = tab === 'plugins-ekd' ? 'plugins' : tab;
     const wantOfficial = typeof targetOfficialTab === 'string' && officialTabs.has(targetOfficialTab);
     const findOfficialTab = (key: string) => module.findOfficialSettingsTab(document, key) as HTMLElement | null;
-    const ready = () => Boolean(state.settingsBody) && state.settingsTabs.size > 0;
+    const standalone = () => targetOfficialTab === 'plugins' && state.settingsTabs.has('plugins-ekd');
+    const ready = () => state.settingsBody?.isConnected && state.settingsList?.isConnected
+      && (!wantOfficial || standalone() || findOfficialTab(targetOfficialTab));
     const deadline = Date.now() + 10000;
-    while (!ready() || (wantOfficial && !findOfficialTab(targetOfficialTab))) {
+    while (!ready()) {
       if (navigation !== settingsNavigation || state.removed) return;
       syncSettingsTab();
-      if (ready() && (!wantOfficial || findOfficialTab(targetOfficialTab))) break;
+      if (ready()) break;
       if (Date.now() >= deadline) throw new Error('官方设置对话框契约未就绪');
       await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    if (navigation !== settingsNavigation || state.removed) return;
+    if (standalone()) {
+      await activateSettings('plugins-ekd');
+      if (navigation === settingsNavigation && state.settingsActiveTab === 'plugins-ekd') focusPlugin();
+      return;
     }
     if (wantOfficial) {
       if (state.settingsActiveTab) deactivateSettings();
@@ -1574,10 +1643,7 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
             if (state.settingsActiveTab || findOfficialTab('plugins')?.getAttribute('aria-selected') === 'false') return;
             const host = state.officialSections.get('plugins')?.hostEl;
             if (panel && host?.isConnected && panel.contains(host) && !host.hidden && (!state.officialPluginsSeg || state.officialPluginsTabActive)) {
-              if (pluginId) {
-                try { window.sessionStorage.setItem(PENDING_PLUGIN_FOCUS_KEY, pluginId); } catch {}
-                window.dispatchEvent(new CustomEvent('ekd:focus-plugin', { detail: { id: pluginId } }));
-              }
+              focusPlugin();
               return;
             }
             if (!state.officialPluginsTabPending && !state.officialPluginsTabActive) return;
@@ -1631,6 +1697,7 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
       deactivateSettings();
       detachSettings();
       state.settingsDialog = dialog;
+      dialog.addEventListener('click', extensions.onExtensionsLink, true);
       attachSettingsObserver(dialog);
     }
     if (state.settingsList !== list) {
@@ -1647,14 +1714,17 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
       }
     }
     const wantCacheTab = hasCacheSettingsSlot();
-    if (!wantCacheTab && state.settingsActiveTab === 'cache') {
+    const integrated = parts.standalonePlugins && extensions.supported(dialog);
+    const expectedKinds = wantCacheTab ? ['cache'] : [];
+    if (!integrated) expectedKinds.push('kimicode-plus');
+    if (parts.standalonePlugins && !integrated) expectedKinds.push('plugins-ekd');
+    if (state.settingsActiveTab && !expectedKinds.includes(state.settingsActiveTab)) {
       deactivateSettings();
     }
     if (state.settingsActiveTab) {
       body.setAttribute('data-ekd-containment', 'settings');
       if (state.settingsHost && state.settingsHost.parentElement !== body) body.append(state.settingsHost);
     }
-    const expectedKinds = wantCacheTab ? ['cache', 'kimicode-plus'] : ['kimicode-plus'];
     const injected = [...state.settingsTabs.values()];
     if (
       state.settingsTabs.size === expectedKinds.length
@@ -1689,7 +1759,8 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
       return button;
     };
     if (wantCacheTab) makeTab('cache', '缓存与用量', replaceCacheIcon);
-    makeTab('kimicode-plus', 'KimiCode+', replaceIcon);
+    if (!integrated) makeTab('kimicode-plus', 'KimiCode+', replaceIcon);
+    if (expectedKinds.includes('plugins-ekd')) makeTab('plugins-ekd', '增强插件', button => paintIcon(button, PLUGINS_ICON));
     if (state.settingsActiveTab) markSettingsActive();
   }
 
@@ -1719,6 +1790,7 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
     if (!version) return [];
     const release = noticeRelease();
     return FEATURE_NOTICES.filter(item => !seenFeatures.has(item.id) && compareSemver(version, item.minVersion) >= 0 &&
+      (!item.beforeVersion || compareSemver(version, item.beforeVersion) < 0) &&
       (release ? (item.minVersion !== release) === earlier : !earlier));
   }
   function readFeature(item: FeatureNotice): void {
@@ -2470,6 +2542,7 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
       return;
     }
     state.updateStatus = status;
+    extensions.refreshStatus();
     syncUpdatePill();
   }
   function applyPluginUpdates(items: PluginUpdateBannerItem[]): void {
@@ -2957,6 +3030,7 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
     if (evaluation.byId['dom.sidebar_footer']?.status === 'disabled') {
       for (const anchor of document.querySelectorAll('[data-ekdp-sidebar-anchor]')) anchor.remove();
     }
+    extensions.sync();
     if (evaluation.byId['dom.settings_dialog']?.status === 'disabled') {
       deactivateSettings();
       detachSettings();
@@ -3311,6 +3385,7 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
       clearTimeout(state.contractReportTimer ?? undefined);
       state.contractReportTimer = null;
       state.picker?.close();
+      extensions.dispose();
       deactivateSettings();
       detachSettings();
       closeSessions();

@@ -194,6 +194,8 @@ export interface SurfaceMountOptions {
   initialExtraIds?: string[];
   bindBeside?: (add?: (id: string) => void) => void;
   onNativeRestore?: () => void;
+  openPlugins?: (pluginId?: string) => Promise<void>;
+  standalonePlugins?: boolean;
 }
 
 export function mountSurface(element: HTMLElement, surface: SurfaceName, options: SurfaceMountOptions): EnhancementHandle {
@@ -220,7 +222,7 @@ export function mountSurface(element: HTMLElement, surface: SurfaceName, options
   } else if (surface === "settings-plugins") {
     root.render(wrap(<PluginsSettingsSection host={options.host} />));
   } else {
-    root.render(wrap(<SettingsWindow host={options.host} />));
+    root.render(wrap(<SettingsWindow host={options.host} openPlugins={options.openPlugins} standalonePlugins={options.standalonePlugins} />));
   }
   let mounted = true;
   const handle: EnhancementHandle = {

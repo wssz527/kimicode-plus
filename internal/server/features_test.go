@@ -224,7 +224,7 @@ func TestProviderChatVaultAndLocalFeatures(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &defaults); err != nil || len(defaults.Items) != 4 {
 			t.Fatalf("expected four default official plugins: %s", w.Body.String())
 		}
-		want := map[string]string{"kimicode-plus.monitor": "core", "kimicode-plus.agent-config": "core", "kimicode-plus.model-config": "core", "kimicode-plus.kct": "workflow"}
+		want := map[string]string{"kimicode-plus.monitor": "core", "kimicode-plus.context-images": "appearance", "kimicode-plus.model-config": "core", "kimicode-plus.kct": "workflow"}
 		for _, item := range defaults.Items {
 			if want[item.ID] == "" || want[item.ID] != item.Category || item.EntryHint == "" || !item.Official || !item.DefaultInstalled {
 				t.Fatalf("unexpected default plugin metadata: %+v", item)
@@ -233,7 +233,7 @@ func TestProviderChatVaultAndLocalFeatures(t *testing.T) {
 		}
 		updates := call("GET", "/plugins/updates", nil, "")
 		require(updates, 200)
-		if !strings.Contains(updates.Body.String(), "kimicode-plus.planner") || strings.Contains(updates.Body.String(), "kimicode-plus.monitor") {
+		if !strings.Contains(updates.Body.String(), "kimicode-plus.planner") || !strings.Contains(updates.Body.String(), "kimicode-plus.agent-config") || strings.Contains(updates.Body.String(), "kimicode-plus.context-images") || strings.Contains(updates.Body.String(), "kimicode-plus.monitor") {
 			t.Fatalf("offline guidance should offer the on-demand plugins: %s", updates.Body.String())
 		}
 		pluginRoot := localPluginRoot(t, app)

@@ -9,7 +9,7 @@ html[data-ekdp-motion-frozen="1"] :is(.ekdp-skin-particles,.ekdp-skin-ambient-ov
 .ekdp-skin-particles[data-paused="1"] .ekdp-skin-particle{animation-play-state:paused}
 .ekdp-skin-particle.is-sakura{width:var(--ekdp-p-size,8px);height:calc(var(--ekdp-p-size,8px)*.58);border-radius:70% 30% 65% 35%;background:#f9a8d4;animation-name:ekdp-particle-fall-a}
 .ekdp-skin-particle.is-sakura:nth-child(even){animation-name:ekdp-particle-fall-b}
-.ekdp-skin-particle.is-snow{width:var(--ekdp-p-size,4px);height:var(--ekdp-p-size,4px);border-radius:999px;background:#e2eeff;animation-name:ekdp-particle-fall-a}
+.ekdp-skin-particle.is-snow{width:var(--ekdp-p-size,4px);height:var(--ekdp-p-size,4px);border-radius:999px;background:#e2eeff;box-shadow:0 0 2px 1px rgba(75,113,169,.38);animation-name:ekdp-particle-fall-a}
 .ekdp-skin-particle.is-snow:nth-child(even){animation-name:ekdp-particle-fall-b}
 .ekdp-skin-particle.is-stardust{top:auto;bottom:-14px;width:var(--ekdp-p-size,3.5px);height:var(--ekdp-p-size,3.5px);border-radius:999px;background:#93c5fd;animation-name:ekdp-particle-rise-a}
 .ekdp-skin-particle.is-stardust:nth-child(even){animation-name:ekdp-particle-rise-b}

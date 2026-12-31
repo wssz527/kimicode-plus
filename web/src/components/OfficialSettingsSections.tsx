@@ -11,11 +11,6 @@ export function FallbackNotice({ label, reason }: { label: string; reason?: stri
   );
 }
 
-/**
- * Mount point for the official "插件" settings tab. The enhanced plugins are
- * separate from the official marketplace, so the section says so before the
- * list; the surface may also render it as a KimiCode+ fallback.
- */
 export function PluginsSettingsSection({
   host,
   fallbackReason,

@@ -88,7 +88,7 @@ RELEASE_REQUIRE_SIGNING=1 RELEASE_PUBLISHED_AT="<ISO8601时间>" RELEASE_NOTES="
 
 ## 官方插件独立在线更新与发布契约
 
-从 `v0.2.8` 起，官方插件支持独立于主程序发版并热更新，无需重装核心或重启 Kimi Code。从 `v0.2.16` 起，核心仅轻量内嵌 4 个默认安装的基础官方插件（`kimicode-plus.monitor`、`kimicode-plus.kct`、`kimicode-plus.model-config`、`kimicode-plus.agent-config`，首次释放默认启用，卸载后经 tombstone 永不自动重装；老用户既有已装插件升级后保持原样），其余 18 个官方插件通过签名通道按需安装，全部 22 个官方插件均支持独立热更新（`plugins/catalog.go` 登记目录元数据、分类、入口提示与各版本历史摘要）：
+从 `v0.2.8` 起，官方插件支持独立于主程序发版并热更新，无需重装核心或重启 Kimi Code。从 `v0.2.39` 起，核心内嵌 4 个默认安装的基础官方插件（`kimicode-plus.monitor`、`kimicode-plus.kct`、`kimicode-plus.model-config`、`kimicode-plus.context-images`，首次释放默认启用，卸载后经 tombstone 永不自动重装；老用户既有已装插件升级后保持原样），其余 18 个官方插件通过签名通道按需安装，全部 22 个官方插件均支持独立热更新（`plugins/catalog.go` 登记目录元数据、分类、入口提示与各版本历史摘要）：
 
 - 核心兼容四插件（兼容旧版核心清单的 `plugins` 段）：`kimicode-plus.kct`、`kimicode-plus.monitor`、`kimicode-plus.planner`、`kimicode-plus.scheduler`
 - 扩展官方插件（`extendedPlugins` 段，共 18 个）：`kimicode-plus.accounts`、`kimicode-plus.agent-config`、`kimicode-plus.browser-ext`、`kimicode-plus.cache-guard`、`kimicode-plus.model-config`、`kimicode-plus.cockpit`、`kimicode-plus.guard`、`kimicode-plus.relay`、`kimicode-plus.ledger`、`kimicode-plus.notifier`、`kimicode-plus.diagnostics`、`kimicode-plus.pet`、`kimicode-plus.pass`、`kimicode-plus.profiles`、`kimicode-plus.tweaks`、`kimicode-plus.snippets`、`kimicode-plus.worktree`、`kimicode-plus.context-images`

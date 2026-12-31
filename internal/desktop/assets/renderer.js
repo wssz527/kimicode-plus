@@ -469,6 +469,254 @@ function installSharedDOMObserver(MutationObserverCtor) {
   return controller;
 }
 
+const EXTENSION_STYLES = `
+  .ext-body[data-ekd-ext-view] > :is(.ext-scroll,.ext-custom-marketplace-body),
+  .ext-body[data-ekd-ext-view] .ext-fixed :is(.ext-toolbar,.ext-subbar,.ext-header__refresh,.ext-custom-marketplace-pending-banner),
+  .ext-search__menu:has(> [data-ekd-core-result]) > .ext-search__empty,
+  .ext-container--list:has(> [data-ekd-core-row]) > .pp-view > .ext-page-empty {display:none!important}
+  [data-ekd-core-result]{display:block;width:100%;border:0;background:none;text-align:left;padding:9px 12px;border-radius:8px;color:var(--color-text);font:inherit;cursor:pointer}
+  [data-ekd-core-result]:is(:hover,:focus-visible){background:var(--color-hover)}
+  .ekd-ext-heading{display:flex;align-items:center;gap:14px;margin-bottom:18px}
+  [data-ekd-ext-panel]{width:100%;max-width:928px;padding:0 24px 48px;box-sizing:border-box;margin:0 auto;flex:none;min-width:0}
+  [data-ekd-core-row],.ekd-ext-back{display:flex;align-items:center;border:0;font:inherit;background:transparent;color:var(--color-text);text-align:left;cursor:pointer;gap:12px;border-radius:10px}
+  [data-ekd-core-row]{padding:14px 10px;margin:8px -10px 0;flex:none}
+  [data-ekd-core-row]:hover,.ekd-ext-back:hover{background:var(--color-hover)}
+  [data-ekd-core-row]:focus-visible,.ekd-ext-back:focus-visible{outline:2px solid var(--color-accent);outline-offset:2px}
+  [data-ekd-core-row] svg{width:32px;height:32px;flex:none;color:var(--color-text)}
+  [data-ekd-core-row] strong{display:block;font:500 14px/20px var(--font-ui,system-ui)}
+  [data-ekd-core-row] small,[data-ekd-core-row] .ekd-core-action{font-size:12px;line-height:18px;color:var(--color-text-muted)}
+  [data-ekd-core-row] .ekd-core-action{margin-left:auto;white-space:nowrap}
+  .ekd-ext-back{padding:6px 8px;margin-left:-8px;font-size:13px;color:var(--color-text-muted)}
+`;
+
+function createExtensionsPage(options) {
+  let page = null;
+  let tabs = null;
+  let tab = null;
+  let row = null;
+  let result = null;
+  let stop;
+  let active = null;
+
+  function select(button, value) {
+    if (!button) return;
+    button.classList.toggle('is-on', value);
+    button.setAttribute('aria-selected', String(value));
+    button.tabIndex = value ? 0 : -1;
+  }
+  function onExtensionsLink(event) {
+    if ((event.target)?.closest?.('[data-settings-link="extensions"]')) close();
+  }
+  function close() {
+    if (!active) return;
+    const { handle, panel, body, previous, top } = active;
+    active = null;
+    options.unmount(handle);
+    panel.remove();
+    body.removeAttribute('data-ekd-ext-view');
+    select(tab, false);
+    if (!tabs?.querySelector('[aria-selected="true"]')) select(previous, true);
+    body.scrollTop = top;
+  }
+  function show(view) {
+    const body = tabs?.closest('.ext-body');
+    if (!body || !tab || !tabs || !page || page.style.display === 'none') return false;
+    if (active?.view === view) {
+      if (view === 'settings-plugins') window.dispatchEvent(new CustomEvent('ekd:plugins-tab-reselect'));
+      return true;
+    }
+    close();
+    const previous = tabs.querySelector('[aria-selected="true"]');
+    const top = body.scrollTop;
+    const panel = markSelfManaged(document.createElement('div'));
+    panel.setAttribute('data-ekd-ext-panel', view);
+    panel.setAttribute('role', 'tabpanel');
+    panel.setAttribute('aria-label', view === 'settings' ? 'KimiCode+' : '增强插件');
+    if (view === 'settings') {
+      const back = markSelfManaged(document.createElement('button'));
+      back.type = 'button';
+      back.className = 'ekd-ext-back';
+      back.textContent = '‹  返回' + (row?.isConnected ? '已安装插件' : '扩展');
+      back.addEventListener('click', () => { close(); (row ?? previous)?.focus?.(); });
+      const heading = markSelfManaged(document.createElement('div'));
+      heading.className = 'ekd-ext-heading';
+      const title = markSelfManaged(document.createElement('strong'));
+      title.textContent = 'KimiCode+ 设置';
+      heading.append(back, title);
+      panel.append(heading);
+    }
+    const host = markSelfManaged(document.createElement('div'));
+    host.setAttribute('data-ekd-ext-host', view);
+    panel.append(host);
+    body.append(panel);
+    try {
+      const handle = options.mount(host, view, close);
+      active = { view, body, panel, handle, previous, top };
+    } catch (error) {
+      panel.remove();
+      throw error;
+    }
+    if (view === 'settings-plugins') {
+      select(previous, false);
+      select(tab, true);
+    }
+    body.setAttribute('data-ekd-ext-view', view);
+    body.scrollTop = 0;
+    panel.querySelector('button')?.focus?.();
+    return true;
+  }
+  function nativeClick(event) {
+    const target = (event.target)?.closest('[role="tab"]');
+    if (target && target !== tab) close();
+  }
+  function navigate(event) {
+    if (!tabs || !tab || !['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return;
+    const buttons = Array.from(tabs.querySelectorAll('button[role="tab"]'));
+    const i = buttons.indexOf(event.target);
+    if (i < 0) return;
+    const dest = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
+      : (i + (event.key === 'ArrowRight' ? 1 : -1) + buttons.length) % buttons.length;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    buttons[dest]?.focus?.();
+    buttons[dest]?.click();
+  }
+  function refreshStatus() {
+    const info = row?.querySelector('small');
+    if (!info) return;
+    const label = options.status();
+    if (info.textContent !== label) info.textContent = label;
+  }
+  function onSearchKey(event) {
+    if (event.key !== 'Enter' || event.isComposing || !result?.isConnected || !(event.target).matches('.ext-search input')) return;
+    if (result.parentElement?.querySelector('.ext-search__suggestion')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    result.click();
+  }
+  function syncRow() {
+    const kind = page?.querySelector('.ext-kind-tabs .ext-kind-tab');
+    const list = page?.querySelector('.ext-scroll--list .ext-container--list');
+    const input = page?.querySelector('.ext-search input');
+    const query = input?.value.trim().toLowerCase().replace(/\s+/g, '');
+    const matches = list && kind?.getAttribute('aria-selected') === 'true'
+      && (!query || 'kimicode+核心设置增强插件'.includes(query));
+    const menu = matches && query ? page?.querySelector('.ext-search__menu') : null;
+    if (result && result.parentElement !== menu) {
+      result.remove();
+      result = null;
+    }
+    if (menu && !result) {
+      result = markSelfManaged(document.createElement('button'));
+      result.type = 'button';
+      result.setAttribute('role', 'option');
+      result.setAttribute('data-ekd-core-result', '');
+      result.textContent = 'KimiCode+ · 核心设置与更新';
+      result.addEventListener('mousedown', event => event.preventDefault());
+      result.addEventListener('click', () => { input?.blur?.(); show('settings'); });
+      menu.append(result);
+    }
+    if (!list || !matches) {
+      row?.remove();
+      row = null;
+      return;
+    }
+    if (!row) {
+      row = markSelfManaged(document.createElement('button'));
+      row.type = 'button';
+      row.setAttribute('data-ekd-core-row', '');
+      row.innerHTML = '<svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><rect x="1" y="1" width="30" height="30" rx="9" fill="currentColor" opacity=".07"/><path d="M9 9v14m0-6 8-8m-5 5 6 9m4-14v7m-3.5-3.5h7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span><strong>KimiCode+</strong><small></small></span><span class="ekd-core-action">设置 ›</span>';
+      row.addEventListener('click', () => show('settings'));
+    }
+    refreshStatus();
+    if (row.parentElement !== list) list.insertBefore(row, list.firstElementChild);
+  }
+  function detach() {
+    close();
+    tabs?.removeEventListener('click', nativeClick, true);
+    tabs?.removeEventListener('keydown', navigate, true);
+    tab?.remove();
+    tab = null;
+    tabs = null;
+    result?.remove();
+    result = null;
+    row?.remove();
+    row = null;
+  }
+  function dispose() {
+    detach();
+    stop?.();
+    stop = undefined;
+    page?.removeEventListener('input', syncRow);
+    page?.removeEventListener('keydown', onSearchKey, true);
+    page = null;
+  }
+  function sync() {
+    const next = document.querySelector('.ext-page');
+    if (next !== page) {
+      dispose();
+      page = next;
+      if (page) {
+        page.addEventListener('input', syncRow);
+        page.addEventListener('keydown', onSearchKey, true);
+        stop = options.observer.observe({ target: page, attributes: true, attributeFilter: ['style'] }, options.ensure);
+      }
+    }
+    if (!page || page.style.display === 'none') {
+      if (tabs || row || result) detach();
+      return;
+    }
+    const target = page.querySelector('.ext-body .ext-header .ui-page-tabs');
+    if (target !== tabs || (tab && !tab.isConnected)) detach();
+    if (!target) return;
+    if (!tab) {
+      const template = target.querySelector('button[role="tab"]');
+      if (!template) return;
+      tabs = target;
+      tab = markSelfManaged(template.cloneNode(false));
+      tab.setAttribute('data-ekd-ext-tab', 'plugins-ekd');
+      tab.textContent = '增强插件';
+      select(tab, false);
+      tab.addEventListener('click', () => show('settings-plugins'));
+      tabs.addEventListener('click', nativeClick, true);
+      tabs.addEventListener('keydown', navigate, true);
+      tabs.append(tab);
+    }
+    if (active && (!active.panel.isConnected || (active.view === 'settings-plugins' && tabs?.querySelector('[aria-selected="true"]') !== tab))) close();
+    syncRow();
+  }
+  function settingsLink(dialog) {
+    return dialog.querySelector('button[data-settings-link="extensions"], [data-settings-link="extensions"] button');
+  }
+  function supported(dialog) {
+    const root = document.querySelector('.ext-page');
+    return Boolean(root && (dialog ? settingsLink(dialog) : root.style.display !== 'none' || document.querySelector('button.extensions-entry'))
+      && root.querySelector('.ext-body .ext-header .ui-page-tabs button[role="tab"], .ext-body--details .plugin-details__back'));
+  }
+  async function open(view, current, link) {
+    if (link) {
+      close();
+      link.click();
+    } else if (document.querySelector('.ext-page')?.style.display === 'none') {
+      const entry = document.querySelector('button.extensions-entry');
+      if (!entry) throw new Error('请先从侧边栏打开「扩展」');
+      entry.click();
+    }
+    await Promise.resolve();
+    if (!current()) return false;
+    document.querySelector('.ext-page .ext-body--details .plugin-details__back')?.click();
+    const deadline = Date.now() + 2500;
+    while (current()) {
+      sync();
+      if (!link?.isConnected && show(view)) return true;
+      if (Date.now() >= deadline) throw new Error('扩展页面暂不可用，请重新打开「扩展」');
+      await new Promise(resolve => setTimeout(resolve, 40));
+    }
+    return false;
+  }
+  return { sync, dispose, open, supported, settingsLink, refreshStatus, onExtensionsLink };
+}
+
 const BROWSER_EXT_NOTICE_ID = "v0.2.30-browser-ext";
 const FEATURE_NOTICE_DISMISS_KEY = "ekd.featureNoticeDismissed";
 const NOTICE_SEEN_EVENT = "ekd:feature-notice-seen";
@@ -532,6 +780,7 @@ const FAULT_IDENTITY_SYMBOL = Symbol.for('ekdp.faultIdentity');
 
 const SETTINGS_ICON = 'm12 3 2.5 5 5.5 1-4 4 .8 5.5L12 16l-4.8 2.5L8 13 4 9l5.5-1L12 3Z';
 const CACHE_ICON = 'M4 19V5 M4 19h16 M8 16v-4 M12 16V8 M16 16v-6';
+const PLUGINS_ICON = 'M9 3v5m6-5v5M5 8h14m-2 0v4a5 5 0 0 1-10 0V8m5 9v4';
 const ENTRY_ICONS = {
   split: 'M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z M12 4v16',
 };
@@ -542,6 +791,11 @@ const UPDATE_ICON = '<svg class="upd-pill-icon" width="12" height="12" viewBox="
 
 
 const FEATURE_NOTICES = [
+  {
+    id: 'v0.2.39-context-images', minVersion: '0.2.39', title: '图片侧边预览已预装',
+    description: '新装或升级时，首次安装的图片侧边预览会默认启用，可读取会话中的工具图片。你可以在「增强插件」中停用或卸载。已停用或卸载的选择会保留。',
+    action: '管理图片预览', tab: 'plugins-ekd', pluginId: 'kimicode-plus.context-images',
+  },
   {
     id: 'v0.2.38-cache-fork', minVersion: '0.2.38', title: '缓存保活',
     description: '官方 K3.2 Flash 在临时副本中发送保活请求，原会话里不会多出消息。保活会消耗额度。「效果与记录」显示副本读取的缓存比例，原会话能命中多少要看下次提问。',
@@ -578,9 +832,9 @@ const FEATURE_NOTICES = [
     action: '查看外观插件', tab: 'plugins-ekd', pluginId: 'kimicode-plus.tweaks',
   },
   {
-    id: 'v0.2.37-context-images', minVersion: '0.2.37', title: '图片侧边预览',
-    description: '新增官方扩展插件：把工具结果里被折叠或隐藏的图片以缩略图显示在对应工具行或折叠组右侧，支持悬停预览、大图切换、复制和保存。插件默认关闭，安装并开启后生效。',
-    action: '去开启插件', tab: 'plugins-ekd', pluginId: 'kimicode-plus.context-images',
+    id: 'v0.2.37-context-images', minVersion: '0.2.37', beforeVersion: '0.2.39', title: '图片侧边预览',
+    description: '启用后，工具行或折叠组右侧会显示图片缩略图，支持悬停预览、大图切换、复制和保存。',
+    action: '管理图片预览', tab: 'plugins-ekd', pluginId: 'kimicode-plus.context-images',
   },
   {
     id: BROWSER_EXT_NOTICE_ID, minVersion: '0.2.30', title: '浏览器扩展',
@@ -610,7 +864,7 @@ function compareSemver(a, b) {
   return 0;
 }
 
-const NATIVE_RENDERER_STYLES = `
+const NATIVE_RENDERER_STYLES = `${EXTENSION_STYLES}
     /* light-dark() resolves from the element's color-scheme property, not from
        the host's data attribute. A standalone window is about:blank, so nothing
        else declares it there and every light-dark() fallback painted white in
@@ -990,6 +1244,7 @@ function resolveHostSettingsSlotTarget(
   const probeDisabled = probeId && (evaluation ?? state.contracts)?.byId[probeId]?.status === 'disabled';
   if (probeDisabled) {
     const fallbackHost = state.settingsHost?.shadowRoot?.querySelector('[data-ekd-settings-slot-fallback]')
+      ?? doc.querySelector('[data-ekd-ext-host="settings"]')?.shadowRoot?.querySelector('[data-ekd-settings-slot-fallback]')
       ?? doc.querySelector('[data-ekd-settings-slot-fallback]');
     return fallbackHost ? { container: fallbackHost, anchor: null, fallback: true } : null;
   }
@@ -1576,7 +1831,7 @@ function createSlotEngine(deps) {
     state.sessionSidebarRelease = null;
   }
   async function mountSessions(extraIds) {
-    if (!state.features.multiSession) throw new Error('会话并排已关闭，请先在「插件 → KimiCode+」中开启');
+    if (!state.features.multiSession) throw new Error('请先在 KimiCode+ 设置中开启「会话并排」');
     const chat = document.querySelector('.chat');
     const composer = document.querySelector('.composer');
     const container = composer?.closest('.chat-main') || chat?.closest('.chat-main');
@@ -1862,6 +2117,7 @@ function createSlotEngine(deps) {
   function detachSettings() {
     state.officialPluginsTabPending = false;
     if (state.settingsDialog) {
+      state.settingsDialog.removeEventListener('click', extensions.onExtensionsLink, true);
       clearFeatureError();
       ++settingsNavigation;
       try { window.sessionStorage.removeItem(PENDING_PLUGIN_FOCUS_KEY); } catch {}
@@ -1885,10 +2141,14 @@ function createSlotEngine(deps) {
   }
   async function activateSettings(kind = 'kimicode-plus') {
     if (!state.settingsBody) return;
-    const resolvedKind = kind === 'cache' && hasCacheSettingsSlot() ? 'cache' : 'kimicode-plus';
+    const resolvedKind = kind === 'plugins-ekd' && state.settingsTabs.has(kind) ? kind
+      : kind === 'cache' && hasCacheSettingsSlot() ? 'cache' : 'kimicode-plus';
     const alreadyActive = state.settingsActiveTab === resolvedKind
       && (resolvedKind === 'cache' ? Boolean(state.settingsHost?.isConnected) : Boolean(state.settingsHandle));
-    if (alreadyActive) return;
+    if (alreadyActive) {
+      if (resolvedKind === 'plugins-ekd') window.dispatchEvent(new CustomEvent('ekd:plugins-tab-reselect'));
+      return;
+    }
     unmountAllOfficialSections();
     unmountHandle(state.settingsHandle);
     state.settingsHandle = null;
@@ -1908,19 +2168,66 @@ function createSlotEngine(deps) {
     state.settingsHost = element;
     if (resolvedKind !== 'cache') {
       const host = makeHost(() => deactivateSettings());
-      state.settingsHandle = mount(element, 'settings', host);
+      state.settingsHandle = resolvedKind === 'plugins-ekd'
+        ? mount(element, 'settings-plugins', host)
+        : mount(element, 'settings', host, {
+          openPlugins: (id) => openSettings('plugins-ekd', id),
+          standalonePlugins: state.settingsTabs.has('plugins-ekd'),
+        });
     }
     pluginHooks.triggerSlotIfAvailable('settings');
     pluginHooks.triggerSlotIfAvailable('settings-slot');
     if (state.contracts) pluginHooks.syncPluginSettingsSlots(state.contracts);
   }
+  const extensions = createExtensionsPage({
+    observer: domObserver,
+    ensure: () => ensure(true),
+    status: () => [state.updateStatus?.currentVersion && `v${state.updateStatus.currentVersion}`,
+      state.safeMode ? '安全模式' : '核心设置与更新'].filter(Boolean).join(' · '),
+    mount: (node, view, close) => {
+      pluginHooks.triggerSlotIfAvailable('settings');
+      pluginHooks.triggerSlotIfAvailable('settings-slot');
+      return mount(node, view, makeHost(close), {
+        standalonePlugins: true,
+        openPlugins: (id) => openSettings('plugins-ekd', id),
+      });
+    },
+    unmount: handle => {
+      unmountHandle(handle);
+      try { window.sessionStorage.removeItem(PENDING_PLUGIN_FOCUS_KEY); } catch {}
+    },
+  });
   let settingsNavigation = 0;
   async function openSettings(tab, pluginId) {
-    const navigation = ++settingsNavigation;
     clearFeatureError();
     state.officialPluginsTabPending = false;
     try { window.sessionStorage.removeItem(PENDING_PLUGIN_FOCUS_KEY); } catch {}
-    if (!module.findSettingsDialogParts(document)) {
+    const parts = module.findSettingsDialogParts(document);
+    const plugins = tab === 'plugins-ekd' || tab === 'plugins';
+    const useExtensions = (!tab || tab === 'kimicode-plus' || plugins)
+      && (!parts || parts.standalonePlugins) && extensions.supported(parts?.dialog);
+    if (useExtensions && state.settingsDialog) {
+      deactivateSettings();
+      detachSettings();
+    }
+    const navigation = ++settingsNavigation;
+    const focusPlugin = () => {
+      if (!pluginId) return;
+      try { window.sessionStorage.setItem(PENDING_PLUGIN_FOCUS_KEY, pluginId); } catch {}
+      window.dispatchEvent(new CustomEvent('ekd:focus-plugin', { detail: { id: pluginId } }));
+    };
+    if (useExtensions) {
+      const link = parts && extensions.settingsLink(parts.dialog);
+      const current = () => navigation === settingsNavigation && !state.removed;
+      try {
+        if (await extensions.open(plugins ? 'settings-plugins' : 'settings', current, link) && current()) focusPlugin();
+      } catch (error) {
+        if (current()) syncSettingsTab();
+        throw error;
+      }
+      return;
+    }
+    if (!parts) {
       const button = document.querySelector('button.side-footer-settings');
       if (!button) throw new Error('官方设置入口未就绪');
       button.click();
@@ -1929,14 +2236,22 @@ function createSlotEngine(deps) {
     const targetOfficialTab = tab === 'plugins-ekd' ? 'plugins' : tab;
     const wantOfficial = typeof targetOfficialTab === 'string' && officialTabs.has(targetOfficialTab);
     const findOfficialTab = (key) => module.findOfficialSettingsTab(document, key);
-    const ready = () => Boolean(state.settingsBody) && state.settingsTabs.size > 0;
+    const standalone = () => targetOfficialTab === 'plugins' && state.settingsTabs.has('plugins-ekd');
+    const ready = () => state.settingsBody?.isConnected && state.settingsList?.isConnected
+      && (!wantOfficial || standalone() || findOfficialTab(targetOfficialTab));
     const deadline = Date.now() + 10000;
-    while (!ready() || (wantOfficial && !findOfficialTab(targetOfficialTab))) {
+    while (!ready()) {
       if (navigation !== settingsNavigation || state.removed) return;
       syncSettingsTab();
-      if (ready() && (!wantOfficial || findOfficialTab(targetOfficialTab))) break;
+      if (ready()) break;
       if (Date.now() >= deadline) throw new Error('官方设置对话框契约未就绪');
       await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    if (navigation !== settingsNavigation || state.removed) return;
+    if (standalone()) {
+      await activateSettings('plugins-ekd');
+      if (navigation === settingsNavigation && state.settingsActiveTab === 'plugins-ekd') focusPlugin();
+      return;
     }
     if (wantOfficial) {
       if (state.settingsActiveTab) deactivateSettings();
@@ -1962,10 +2277,7 @@ function createSlotEngine(deps) {
             if (state.settingsActiveTab || findOfficialTab('plugins')?.getAttribute('aria-selected') === 'false') return;
             const host = state.officialSections.get('plugins')?.hostEl;
             if (panel && host?.isConnected && panel.contains(host) && !host.hidden && (!state.officialPluginsSeg || state.officialPluginsTabActive)) {
-              if (pluginId) {
-                try { window.sessionStorage.setItem(PENDING_PLUGIN_FOCUS_KEY, pluginId); } catch {}
-                window.dispatchEvent(new CustomEvent('ekd:focus-plugin', { detail: { id: pluginId } }));
-              }
+              focusPlugin();
               return;
             }
             if (!state.officialPluginsTabPending && !state.officialPluginsTabActive) return;
@@ -2019,6 +2331,7 @@ function createSlotEngine(deps) {
       deactivateSettings();
       detachSettings();
       state.settingsDialog = dialog;
+      dialog.addEventListener('click', extensions.onExtensionsLink, true);
       attachSettingsObserver(dialog);
     }
     if (state.settingsList !== list) {
@@ -2035,14 +2348,17 @@ function createSlotEngine(deps) {
       }
     }
     const wantCacheTab = hasCacheSettingsSlot();
-    if (!wantCacheTab && state.settingsActiveTab === 'cache') {
+    const integrated = parts.standalonePlugins && extensions.supported(dialog);
+    const expectedKinds = wantCacheTab ? ['cache'] : [];
+    if (!integrated) expectedKinds.push('kimicode-plus');
+    if (parts.standalonePlugins && !integrated) expectedKinds.push('plugins-ekd');
+    if (state.settingsActiveTab && !expectedKinds.includes(state.settingsActiveTab)) {
       deactivateSettings();
     }
     if (state.settingsActiveTab) {
       body.setAttribute('data-ekd-containment', 'settings');
       if (state.settingsHost && state.settingsHost.parentElement !== body) body.append(state.settingsHost);
     }
-    const expectedKinds = wantCacheTab ? ['cache', 'kimicode-plus'] : ['kimicode-plus'];
     const injected = [...state.settingsTabs.values()];
     if (
       state.settingsTabs.size === expectedKinds.length
@@ -2077,7 +2393,8 @@ function createSlotEngine(deps) {
       return button;
     };
     if (wantCacheTab) makeTab('cache', '缓存与用量', replaceCacheIcon);
-    makeTab('kimicode-plus', 'KimiCode+', replaceIcon);
+    if (!integrated) makeTab('kimicode-plus', 'KimiCode+', replaceIcon);
+    if (expectedKinds.includes('plugins-ekd')) makeTab('plugins-ekd', '增强插件', button => paintIcon(button, PLUGINS_ICON));
     if (state.settingsActiveTab) markSettingsActive();
   }
 
@@ -2107,6 +2424,7 @@ function createSlotEngine(deps) {
     if (!version) return [];
     const release = noticeRelease();
     return FEATURE_NOTICES.filter(item => !seenFeatures.has(item.id) && compareSemver(version, item.minVersion) >= 0 &&
+      (!item.beforeVersion || compareSemver(version, item.beforeVersion) < 0) &&
       (release ? (item.minVersion !== release) === earlier : !earlier));
   }
   function readFeature(item) {
@@ -2858,6 +3176,7 @@ function createSlotEngine(deps) {
       return;
     }
     state.updateStatus = status;
+    extensions.refreshStatus();
     syncUpdatePill();
   }
   function applyPluginUpdates(items) {
@@ -3345,6 +3664,7 @@ function createSlotEngine(deps) {
     if (evaluation.byId['dom.sidebar_footer']?.status === 'disabled') {
       for (const anchor of document.querySelectorAll('[data-ekdp-sidebar-anchor]')) anchor.remove();
     }
+    extensions.sync();
     if (evaluation.byId['dom.settings_dialog']?.status === 'disabled') {
       deactivateSettings();
       detachSettings();
@@ -3699,6 +4019,7 @@ function createSlotEngine(deps) {
       clearTimeout(state.contractReportTimer ?? undefined);
       state.contractReportTimer = null;
       state.picker?.close();
+      extensions.dispose();
       deactivateSettings();
       detachSettings();
       closeSessions();
@@ -4873,7 +5194,7 @@ function createPluginHost(deps) {
       || state.settingsBody
       || state.settingsHost
       || state.pluginSettings.size > 0
-      || document.querySelector('.ekd-settings-mount, [data-ekd-settings-slot-fallback]'),
+      || document.querySelector('.ekd-settings-mount, [data-ekd-ext-host], [data-ekd-settings-slot-fallback]'),
     );
     const hasComposer = Boolean(document.querySelector('.composer-card, .composer'));
     const hasProviderForm = Boolean(
@@ -5185,7 +5506,7 @@ function createPluginHost(deps) {
         openSettings: async (tab) => { await openSettings(tab || ''); },
         openSessionBeside: options.surface === 'host' && deps.mountSessions ? async (id, source) => {
           if (state.removed || isStale() || state.safeMode || activeSession() !== source) throw new Error('当前会话不可用，请重新选择');
-          if (!state.features.multiSession) throw new Error('请先在「插件 → KimiCode+」开启会话并排');
+          if (!state.features.multiSession) throw new Error('请先在 KimiCode+ 设置中开启「会话并排」');
           if (!state.sessionHandle) return deps.mountSessions([id]);
           if (!state.addBeside) throw new Error('并排会话尚未就绪');
           state.addBeside(id);

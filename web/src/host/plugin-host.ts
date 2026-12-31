@@ -1192,7 +1192,7 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
       || state.settingsBody
       || state.settingsHost
       || state.pluginSettings.size > 0
-      || document.querySelector('.ekd-settings-mount, [data-ekd-settings-slot-fallback]'),
+      || document.querySelector('.ekd-settings-mount, [data-ekd-ext-host], [data-ekd-settings-slot-fallback]'),
     );
     const hasComposer = Boolean(document.querySelector('.composer-card, .composer'));
     const hasProviderForm = Boolean(
@@ -1510,7 +1510,7 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
         openSettings: async (tab?: string) => { await openSettings(tab || ''); },
         openSessionBeside: options.surface === 'host' && deps.mountSessions ? async (id: string, source: string) => {
           if (state.removed || isStale() || state.safeMode || activeSession() !== source) throw new Error('当前会话不可用，请重新选择');
-          if (!state.features.multiSession) throw new Error('请先在「插件 → KimiCode+」开启会话并排');
+          if (!state.features.multiSession) throw new Error('请先在 KimiCode+ 设置中开启「会话并排」');
           if (!state.sessionHandle) return deps.mountSessions!([id]);
           if (!state.addBeside) throw new Error('并排会话尚未就绪');
           state.addBeside(id);

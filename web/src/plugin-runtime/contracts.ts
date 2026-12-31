@@ -36,6 +36,7 @@ export interface SettingsDialogParts {
   tabList: Element | null;
   body: Element | null;
   officialTabs: Element[];
+  standalonePlugins: boolean;
 }
 
 const ENTRY_ATTRIBUTE = "data-ekd-entry";
@@ -268,8 +269,11 @@ export function findSettingsDialogParts(document: Document): SettingsDialogParts
   if (!tabList) {
     tabList = Array.from(dialog.querySelectorAll("[role]")).find(node => node.getAttribute("role") === "tablist") ?? null;
   }
-  const body = dialog.querySelector("section.settings-region .body")
-    ?? dialog.querySelector(".settings-region .body")
+  const layout = tabList?.closest(".settings-tabs")?.parentElement;
+  const body = dialog.querySelector(".settings-region .body")
+    ?? (layout?.classList.contains("sd") && dialog.contains(layout)
+      ? Array.from(layout.children).find(child => child.classList.contains("body"))
+      : null)
     ?? null;
   const officialTabs = tabList
     ? Array.from(tabList.querySelectorAll("button")).filter(button => {
@@ -277,7 +281,9 @@ export function findSettingsDialogParts(document: Document): SettingsDialogParts
       return button.getAttribute("role") === "tab" || button.classList.contains("tab");
     })
     : [];
-  return { dialog, tabList, body, officialTabs };
+  const standalonePlugins = Boolean(body && officialTabs.length && tabList?.querySelector('[data-settings-link="extensions"]'))
+    && !matchOfficialSettingsTab(document, officialTabs, "plugins");
+  return { dialog, tabList, body, officialTabs, standalonePlugins };
 }
 
 export function findChatHeaderTail(document: Document): Element | null {
@@ -294,9 +300,12 @@ export function findChatHeaderTail(document: Document): Element | null {
 
 export function findOfficialSettingsTab(document: Document, key: OfficialSettingsTabKey): Element | null {
   const parts = findSettingsDialogParts(document);
-  if (!parts) return null;
+  return parts ? matchOfficialSettingsTab(document, parts.officialTabs, key) : null;
+}
+
+function matchOfficialSettingsTab(document: Document, tabs: Element[], key: OfficialSettingsTabKey): Element | null {
   const labels = resolveOfficialTexts(document, `settings.tabs.${key}`);
-  for (const tab of parts.officialTabs) {
+  for (const tab of tabs) {
     if (
       matchesAnyLabel(elementText(tab), labels) ||
       matchesAnyLabel(tab.getAttribute("aria-label"), labels) ||
@@ -366,7 +375,7 @@ export function hasActiveSettingsSubpage(container: Element | null): boolean {
 export function findOfficialSettingsPanel(document: Document, key: Exclude<OfficialSettingsTabKey, "archived">): Element | null {
   const parts = findSettingsDialogParts(document);
   if (!parts?.body) return null;
-  const tab = findOfficialSettingsTab(document, key);
+  const tab = matchOfficialSettingsTab(document, parts.officialTabs, key);
   if (!isOfficialSettingsTabSelected(tab)) return null;
   if (key === "providers") {
     return firstVisibleCandidate(parts.body, [".pf", ".ap", ".panel-sections", ".panel"]);
@@ -640,7 +649,13 @@ export function evaluateDOMContracts(document: Document, previous?: DOMContractS
         push(meta.id, meta.label, "disabled", reason);
         continue;
       }
-      const tab = findOfficialSettingsTab(document, key);
+      if (key === "plugins" && settings.standalonePlugins) {
+        state.seen[meta.id] = true;
+        delete state.disabledReasons[meta.id];
+        push(meta.id, "KimiCode+ 增强插件", "available", undefined, "增强插件使用独立标签，核心设置从已安装插件列表打开");
+        continue;
+      }
+      const tab = matchOfficialSettingsTab(document, settings.officialTabs, key);
       if (!tab) {
         const reason = `设置标签栏中未找到「${meta.title}」标签`;
         state.disabledReasons[meta.id] = reason;

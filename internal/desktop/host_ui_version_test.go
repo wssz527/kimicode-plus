@@ -78,8 +78,8 @@ func TestAttachWithoutRuntimeVersionChecksActualCore(t *testing.T) {
 }
 
 func TestHostUIEmbeddedVersionSelection(t *testing.T) {
-	if webassets.EmbeddedHostUIVersion != "0.2.43" {
-		t.Fatalf("embedded Host UI version = %q, want 0.2.43", webassets.EmbeddedHostUIVersion)
+	if webassets.EmbeddedHostUIVersion != "0.2.44" {
+		t.Fatalf("embedded Host UI version = %q, want 0.2.44", webassets.EmbeddedHostUIVersion)
 	}
 	pub, priv, err := ed25519.GenerateKey(nil)
 	if err != nil {
@@ -104,6 +104,7 @@ func TestHostUIEmbeddedVersionSelection(t *testing.T) {
 		{"previous runtime", "0.2.31", "embedded", true},
 		{"previous signed provider bridge", "0.2.36", "embedded", true},
 		{"previous browser-only notice", "0.2.38", "embedded", true},
+		{"before standalone settings plugins", "0.2.43", "embedded", true},
 		{"same version", webassets.EmbeddedHostUIVersion, "embedded", true},
 		{"same release prerelease", webassets.EmbeddedHostUIVersion + "-rc.1", "embedded", true},
 		{"newer prerelease", "0.9.1-rc.1", "hot-update", false},

@@ -1637,7 +1637,7 @@ function buildComposerEffectCss(effect) {
 :where(html[data-ekdp-composer-effect="snow"]:is([data-color-scheme="dark"],[data-theme="dark"],.dark,.theme-dark),html[data-ekdp-composer-effect="snow"][data-ekdp-effective-scheme="dark"]){--ekdp-snow-core:rgba(241,245,249,.94);--ekdp-snow-halo:rgba(226,232,240,.36);}
 html[data-ekdp-composer-effect="snow"] :where(.composer-card,.composer,[data-ekds-region="composer"]){position:relative!important;overflow:visible!important;}
 [data-ekdp-composer-fx="snow"]{position:absolute;left:24px;right:24px;bottom:calc(100% + 2px);height:108px;pointer-events:none;overflow:hidden;z-index:2;contain:strict;isolation:isolate;background:transparent;}
-.ekdp-cfx-flake{position:absolute;top:-6px;left:var(--cfx-x,50%);width:var(--cfx-s,2.2px);height:var(--cfx-s,2.2px);border-radius:999px;pointer-events:none;will-change:transform;opacity:var(--cfx-o,.46);background:var(--ekdp-snow-core,rgba(241,245,249,.92));animation:ekdp-cfx-drift-a var(--cfx-d,9s) linear var(--cfx-delay,0s) infinite;}
+.ekdp-cfx-flake{position:absolute;top:-6px;left:clamp(12px,var(--cfx-x,50%),calc(100% - 32px));width:var(--cfx-s,3px);height:var(--cfx-s,3px);border-radius:999px;pointer-events:none;will-change:transform;opacity:var(--cfx-o,.46);background:var(--ekdp-snow-core,rgba(241,245,249,.92));animation:ekdp-cfx-drift-a var(--cfx-d,9s) linear var(--cfx-delay,0s) infinite;}
 .ekdp-cfx-flake.is-far{opacity:var(--cfx-o,.26);animation-name:ekdp-cfx-drift-a;}
 .ekdp-cfx-flake.is-mid{opacity:var(--cfx-o,.44);animation-name:ekdp-cfx-drift-b;}
 .ekdp-cfx-flake.is-near{opacity:var(--cfx-o,.62);animation-name:ekdp-cfx-drift-c;}
@@ -5171,7 +5171,7 @@ function createThumbnails(ctx) {
 }
 
 // plugins/tweaks-src/src/styles/floating.css
-var floating_default = '.ekdp-skin-floating{position:fixed;inset:0;pointer-events:none;font-family:var(--ekdp-font-ui,system-ui,-apple-system,sans-serif)}\n.ekdp-skin-floating [hidden]{display:none!important}\n/* Single freeze semantics: data-ekdp-motion-frozen pauses every ambient\n   animation. Static layers (overlay/sticker) stay rendered with zero cost;\n   particle layers are additionally hidden by JS (setLayerPaused). */\nhtml[data-ekdp-motion-frozen="1"] :is(.ekdp-skin-particles,.ekdp-skin-ambient-overlay,.ekdp-skin-sticker){animation-play-state:paused!important}\n.ekdp-skin-particles,.ekdp-skin-ambient-overlay{position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:1;contain:strict;isolation:isolate}\n.ekdp-skin-particle{position:absolute;top:-18px;pointer-events:none;will-change:transform;opacity:var(--ekdp-p-opacity,.45);animation:var(--ekdp-p-dur,14s) linear var(--ekdp-p-delay,0s) infinite}\n.ekdp-skin-particles[data-paused="1"] .ekdp-skin-particle{animation-play-state:paused}\n.ekdp-skin-particle.is-sakura{width:var(--ekdp-p-size,8px);height:calc(var(--ekdp-p-size,8px)*.58);border-radius:70% 30% 65% 35%;background:#f9a8d4;animation-name:ekdp-particle-fall-a}\n.ekdp-skin-particle.is-sakura:nth-child(even){animation-name:ekdp-particle-fall-b}\n.ekdp-skin-particle.is-snow{width:var(--ekdp-p-size,4px);height:var(--ekdp-p-size,4px);border-radius:999px;background:#e2eeff;animation-name:ekdp-particle-fall-a}\n.ekdp-skin-particle.is-snow:nth-child(even){animation-name:ekdp-particle-fall-b}\n.ekdp-skin-particle.is-stardust{top:auto;bottom:-14px;width:var(--ekdp-p-size,3.5px);height:var(--ekdp-p-size,3.5px);border-radius:999px;background:#93c5fd;animation-name:ekdp-particle-rise-a}\n.ekdp-skin-particle.is-stardust:nth-child(even){animation-name:ekdp-particle-rise-b}\n@keyframes ekdp-particle-fall-a{0%{transform:translate3d(0,-16px,0) rotate(0deg)}100%{transform:translate3d(-56px,1120px,0) rotate(240deg)}}\n@keyframes ekdp-particle-fall-b{0%{transform:translate3d(0,-16px,0) rotate(0deg)}100%{transform:translate3d(-92px,1120px,0) rotate(210deg)}}\n@keyframes ekdp-particle-rise-a{0%{transform:translate3d(0,16px,0)}100%{transform:translate3d(28px,-1120px,0)}}\n@keyframes ekdp-particle-rise-b{0%{transform:translate3d(0,16px,0)}100%{transform:translate3d(-24px,-1120px,0)}}\n.ekdp-skin-ambient-overlay[data-effect="scanlines"]{background-image:repeating-linear-gradient(0deg,rgba(0,0,0,var(--ekdp-ambient-alpha,.12)) 0 1px,transparent 1px 3px)}\n.ekdp-skin-ambient-overlay[data-effect="aurora-glow"]{box-shadow:inset 0 0 64px color-mix(in srgb,var(--color-accent,#3b82f6) 24%,transparent),inset 0 0 120px color-mix(in srgb,var(--color-accent,#3b82f6) 10%,transparent);animation:ekdp-skin-breathe 8s ease-in-out infinite}\n@keyframes ekdp-skin-breathe{0%,100%{opacity:.45}50%{opacity:.9}}\n@media(prefers-reduced-motion:reduce){.ekdp-skin-particle{animation:none!important;display:none}.ekdp-skin-ambient-overlay[data-effect="aurora-glow"]{animation:none;opacity:.55}}\n.ekdp-skin-sticker{position:fixed;pointer-events:none;z-index:2;object-fit:contain;user-select:none;filter:drop-shadow(0 8px 18px rgba(0,0,0,.22))}\n.ekdp-skin-sticker[data-pos="bottom-right"]{right:18px;bottom:22px}\n.ekdp-skin-sticker[data-pos="bottom-left"]{left:18px;bottom:22px}\n.ekdp-skin-sticker[data-pos="welcome-top"]{left:50%;top:72px;transform:translateX(-50%)}\nhtml[data-ekds-route="chat"] .ekdp-skin-sticker[data-pos="welcome-top"]{display:none}\n.ekdp-skin-quick-wrap{position:fixed;right:16px;top:56px;z-index:5;pointer-events:auto;display:flex;flex-direction:column;align-items:flex-end;gap:6px;max-width:calc(100vw - 20px)}\n.ekdp-skin-quick-pill{display:inline-flex;align-items:center;gap:6px;max-width:min(220px,calc(100vw - 28px));height:28px;padding:0 11px 0 8px;border-radius:999px;border:1px solid var(--ekdp-line,var(--color-line,rgba(128,128,128,.24)));background:var(--ekdp-surface-elevated,var(--color-surface-raised,#1e222c));color:var(--ekdp-text,var(--color-text,inherit));font-size:11.5px;font-weight:500;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.16);transition:transform .14s,border-color .14s,opacity .14s}\n.ekdp-skin-quick-pill>span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.ekdp-skin-quick-notice{max-width:min(264px,calc(100vw - 24px));padding:6px 10px;border-radius:9px;border:1px solid color-mix(in srgb,var(--ekdp-accent,#1783ff) 36%,transparent);background:color-mix(in srgb,var(--ekdp-accent,#1783ff) 14%,var(--ekdp-surface-elevated,var(--color-surface-raised,#1e222c)));color:var(--ekdp-text,var(--color-text,inherit));font-size:11.5px;line-height:1.4;box-shadow:0 8px 22px rgba(0,0,0,.22);cursor:pointer}\n.ekdp-skin-quick-notice.is-error{border-color:color-mix(in srgb,#e11d48 48%,transparent);background:color-mix(in srgb,#e11d48 14%,var(--ekdp-surface-elevated,var(--color-surface-raised,#1e222c)))}\n.ekdp-skin-quick-pill:hover{border-color:var(--ekdp-accent,#1783ff)}\n.ekdp-skin-quick-pill:focus-visible{outline:2px solid var(--ekdp-accent,#1783ff);outline-offset:2px}\n.ekdp-skin-quick-pill.is-dot{width:20px;height:20px;padding:0;justify-content:center;opacity:.78}\n.ekdp-skin-quick-pill.is-dot:hover{opacity:1;transform:scale(1.1)}\n.ekdp-skin-quick-swatch{width:9px;height:9px;border-radius:999px;flex-shrink:0;box-shadow:inset 0 0 0 1px rgba(255,255,255,.35)}\n.ekdp-skin-quick-menu{width:min(236px,calc(100vw - 20px));max-height:min(380px,65vh);overflow-y:auto;padding:8px;border-radius:12px;border:1px solid var(--ekdp-line,var(--color-line,rgba(128,128,128,.24)));background:var(--ekdp-surface-elevated,var(--color-surface-raised,#1e222c));color:var(--ekdp-text,var(--color-text,inherit));box-shadow:0 14px 36px rgba(0,0,0,.26);display:flex;flex-direction:column;gap:6px}\n.ekdp-skin-quick-menu__head{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:2px 4px 6px;border-bottom:1px solid var(--ekdp-line,rgba(128,128,128,.16));font-size:12px;font-weight:600}\n.ekdp-skin-quick-close{border:0;background:transparent;color:var(--ekdp-text-secondary,#888);font-size:11px;padding:2px 6px;border-radius:6px;cursor:pointer}\n.ekdp-skin-quick-close:hover{background:var(--ekdp-hover,rgba(128,128,128,.12));color:var(--ekdp-text,inherit)}\n.ekdp-skin-quick-list{display:flex;flex-direction:column;gap:2px}\n.ekdp-skin-quick-item{display:flex;align-items:center;gap:8px;width:100%;padding:6px 8px;border:1px solid transparent;border-radius:8px;background:transparent;color:inherit;font-size:12px;text-align:left;cursor:pointer}\n.ekdp-skin-quick-item:hover{background:var(--ekdp-hover,rgba(128,128,128,.1))}\n.ekdp-skin-quick-item:focus-visible,.ekdp-skin-quick-foot button:focus-visible,.ekdp-skin-quick-close:focus-visible{outline:2px solid var(--ekdp-accent,#1783ff);outline-offset:1px}\n.ekdp-skin-quick-item.is-active{background:color-mix(in srgb,var(--ekdp-accent,#1783ff) 14%,transparent);font-weight:600}\n.ekdp-skin-quick-item__name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.ekdp-skin-quick-item__tag{font-size:10px;color:var(--ekdp-text-muted,#888);flex-shrink:0}\n.ekdp-skin-quick-foot{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;padding-top:6px;border-top:1px solid var(--ekdp-line,rgba(128,128,128,.16))}\n.ekdp-skin-quick-foot button{height:26px;padding:0 8px;border-radius:7px;border:0;background:var(--ekdp-hover,rgba(128,128,128,.1));color:inherit;font-size:11px;cursor:pointer}\n.ekdp-skin-quick-foot button:hover:not(:disabled){background:color-mix(in srgb,var(--ekdp-accent,#1783ff) 16%,transparent)}\n.ekdp-skin-quick-foot button:disabled{opacity:.48;cursor:not-allowed}\n.ekdp-skin-quick-prev{grid-column:1 / -1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n@media(max-width:640px){\n.ekdp-skin-sticker{max-width:30vw;max-height:30vh}\n.ekdp-skin-quick-pill{max-width:min(176px,calc(100vw - 24px))}\n}\n@media(max-height:480px){\n.ekdp-skin-sticker{max-height:28vh;max-width:28vw}\n.ekdp-skin-quick-menu{max-height:calc(100vh - 76px)}\n}\n';
+var floating_default = '.ekdp-skin-floating{position:fixed;inset:0;pointer-events:none;font-family:var(--ekdp-font-ui,system-ui,-apple-system,sans-serif)}\n.ekdp-skin-floating [hidden]{display:none!important}\n/* Single freeze semantics: data-ekdp-motion-frozen pauses every ambient\n   animation. Static layers (overlay/sticker) stay rendered with zero cost;\n   particle layers are additionally hidden by JS (setLayerPaused). */\nhtml[data-ekdp-motion-frozen="1"] :is(.ekdp-skin-particles,.ekdp-skin-ambient-overlay,.ekdp-skin-sticker){animation-play-state:paused!important}\n.ekdp-skin-particles,.ekdp-skin-ambient-overlay{position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:1;contain:strict;isolation:isolate}\n.ekdp-skin-particle{position:absolute;top:-18px;pointer-events:none;will-change:transform;opacity:var(--ekdp-p-opacity,.45);animation:var(--ekdp-p-dur,14s) linear var(--ekdp-p-delay,0s) infinite}\n.ekdp-skin-particles[data-paused="1"] .ekdp-skin-particle{animation-play-state:paused}\n.ekdp-skin-particle.is-sakura{width:var(--ekdp-p-size,8px);height:calc(var(--ekdp-p-size,8px)*.58);border-radius:70% 30% 65% 35%;background:#f9a8d4;animation-name:ekdp-particle-fall-a}\n.ekdp-skin-particle.is-sakura:nth-child(even){animation-name:ekdp-particle-fall-b}\n.ekdp-skin-particle.is-snow{width:var(--ekdp-p-size,4px);height:var(--ekdp-p-size,4px);border-radius:999px;background:#e2eeff;box-shadow:0 0 2px 1px rgba(75,113,169,.38);animation-name:ekdp-particle-fall-a}\n.ekdp-skin-particle.is-snow:nth-child(even){animation-name:ekdp-particle-fall-b}\n.ekdp-skin-particle.is-stardust{top:auto;bottom:-14px;width:var(--ekdp-p-size,3.5px);height:var(--ekdp-p-size,3.5px);border-radius:999px;background:#93c5fd;animation-name:ekdp-particle-rise-a}\n.ekdp-skin-particle.is-stardust:nth-child(even){animation-name:ekdp-particle-rise-b}\n@keyframes ekdp-particle-fall-a{0%{transform:translate3d(0,-16px,0) rotate(0deg)}100%{transform:translate3d(-56px,1120px,0) rotate(240deg)}}\n@keyframes ekdp-particle-fall-b{0%{transform:translate3d(0,-16px,0) rotate(0deg)}100%{transform:translate3d(-92px,1120px,0) rotate(210deg)}}\n@keyframes ekdp-particle-rise-a{0%{transform:translate3d(0,16px,0)}100%{transform:translate3d(28px,-1120px,0)}}\n@keyframes ekdp-particle-rise-b{0%{transform:translate3d(0,16px,0)}100%{transform:translate3d(-24px,-1120px,0)}}\n.ekdp-skin-ambient-overlay[data-effect="scanlines"]{background-image:repeating-linear-gradient(0deg,rgba(0,0,0,var(--ekdp-ambient-alpha,.12)) 0 1px,transparent 1px 3px)}\n.ekdp-skin-ambient-overlay[data-effect="aurora-glow"]{box-shadow:inset 0 0 64px color-mix(in srgb,var(--color-accent,#3b82f6) 24%,transparent),inset 0 0 120px color-mix(in srgb,var(--color-accent,#3b82f6) 10%,transparent);animation:ekdp-skin-breathe 8s ease-in-out infinite}\n@keyframes ekdp-skin-breathe{0%,100%{opacity:.45}50%{opacity:.9}}\n@media(prefers-reduced-motion:reduce){.ekdp-skin-particle{animation:none!important;display:none}.ekdp-skin-ambient-overlay[data-effect="aurora-glow"]{animation:none;opacity:.55}}\n.ekdp-skin-sticker{position:fixed;pointer-events:none;z-index:2;object-fit:contain;user-select:none;filter:drop-shadow(0 8px 18px rgba(0,0,0,.22))}\n.ekdp-skin-sticker[data-pos="bottom-right"]{right:18px;bottom:22px}\n.ekdp-skin-sticker[data-pos="bottom-left"]{left:18px;bottom:22px}\n.ekdp-skin-sticker[data-pos="welcome-top"]{left:50%;top:72px;transform:translateX(-50%)}\nhtml[data-ekds-route="chat"] .ekdp-skin-sticker[data-pos="welcome-top"]{display:none}\n.ekdp-skin-quick-wrap{position:fixed;right:16px;top:56px;z-index:5;pointer-events:auto;display:flex;flex-direction:column;align-items:flex-end;gap:6px;max-width:calc(100vw - 20px)}\n.ekdp-skin-quick-pill{display:inline-flex;align-items:center;gap:6px;max-width:min(220px,calc(100vw - 28px));height:28px;padding:0 11px 0 8px;border-radius:999px;border:1px solid var(--ekdp-line,var(--color-line,rgba(128,128,128,.24)));background:var(--ekdp-surface-elevated,var(--color-surface-raised,#1e222c));color:var(--ekdp-text,var(--color-text,inherit));font-size:11.5px;font-weight:500;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.16);transition:transform .14s,border-color .14s,opacity .14s}\n.ekdp-skin-quick-pill>span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.ekdp-skin-quick-notice{max-width:min(264px,calc(100vw - 24px));padding:6px 10px;border-radius:9px;border:1px solid color-mix(in srgb,var(--ekdp-accent,#1783ff) 36%,transparent);background:color-mix(in srgb,var(--ekdp-accent,#1783ff) 14%,var(--ekdp-surface-elevated,var(--color-surface-raised,#1e222c)));color:var(--ekdp-text,var(--color-text,inherit));font-size:11.5px;line-height:1.4;box-shadow:0 8px 22px rgba(0,0,0,.22);cursor:pointer}\n.ekdp-skin-quick-notice.is-error{border-color:color-mix(in srgb,#e11d48 48%,transparent);background:color-mix(in srgb,#e11d48 14%,var(--ekdp-surface-elevated,var(--color-surface-raised,#1e222c)))}\n.ekdp-skin-quick-pill:hover{border-color:var(--ekdp-accent,#1783ff)}\n.ekdp-skin-quick-pill:focus-visible{outline:2px solid var(--ekdp-accent,#1783ff);outline-offset:2px}\n.ekdp-skin-quick-pill.is-dot{width:20px;height:20px;padding:0;justify-content:center;opacity:.78}\n.ekdp-skin-quick-pill.is-dot:hover{opacity:1;transform:scale(1.1)}\n.ekdp-skin-quick-swatch{width:9px;height:9px;border-radius:999px;flex-shrink:0;box-shadow:inset 0 0 0 1px rgba(255,255,255,.35)}\n.ekdp-skin-quick-menu{width:min(236px,calc(100vw - 20px));max-height:min(380px,65vh);overflow-y:auto;padding:8px;border-radius:12px;border:1px solid var(--ekdp-line,var(--color-line,rgba(128,128,128,.24)));background:var(--ekdp-surface-elevated,var(--color-surface-raised,#1e222c));color:var(--ekdp-text,var(--color-text,inherit));box-shadow:0 14px 36px rgba(0,0,0,.26);display:flex;flex-direction:column;gap:6px}\n.ekdp-skin-quick-menu__head{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:2px 4px 6px;border-bottom:1px solid var(--ekdp-line,rgba(128,128,128,.16));font-size:12px;font-weight:600}\n.ekdp-skin-quick-close{border:0;background:transparent;color:var(--ekdp-text-secondary,#888);font-size:11px;padding:2px 6px;border-radius:6px;cursor:pointer}\n.ekdp-skin-quick-close:hover{background:var(--ekdp-hover,rgba(128,128,128,.12));color:var(--ekdp-text,inherit)}\n.ekdp-skin-quick-list{display:flex;flex-direction:column;gap:2px}\n.ekdp-skin-quick-item{display:flex;align-items:center;gap:8px;width:100%;padding:6px 8px;border:1px solid transparent;border-radius:8px;background:transparent;color:inherit;font-size:12px;text-align:left;cursor:pointer}\n.ekdp-skin-quick-item:hover{background:var(--ekdp-hover,rgba(128,128,128,.1))}\n.ekdp-skin-quick-item:focus-visible,.ekdp-skin-quick-foot button:focus-visible,.ekdp-skin-quick-close:focus-visible{outline:2px solid var(--ekdp-accent,#1783ff);outline-offset:1px}\n.ekdp-skin-quick-item.is-active{background:color-mix(in srgb,var(--ekdp-accent,#1783ff) 14%,transparent);font-weight:600}\n.ekdp-skin-quick-item__name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.ekdp-skin-quick-item__tag{font-size:10px;color:var(--ekdp-text-muted,#888);flex-shrink:0}\n.ekdp-skin-quick-foot{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;padding-top:6px;border-top:1px solid var(--ekdp-line,rgba(128,128,128,.16))}\n.ekdp-skin-quick-foot button{height:26px;padding:0 8px;border-radius:7px;border:0;background:var(--ekdp-hover,rgba(128,128,128,.1));color:inherit;font-size:11px;cursor:pointer}\n.ekdp-skin-quick-foot button:hover:not(:disabled){background:color-mix(in srgb,var(--ekdp-accent,#1783ff) 16%,transparent)}\n.ekdp-skin-quick-foot button:disabled{opacity:.48;cursor:not-allowed}\n.ekdp-skin-quick-prev{grid-column:1 / -1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n@media(max-width:640px){\n.ekdp-skin-sticker{max-width:30vw;max-height:30vh}\n.ekdp-skin-quick-pill{max-width:min(176px,calc(100vw - 24px))}\n}\n@media(max-height:480px){\n.ekdp-skin-sticker{max-height:28vh;max-width:28vw}\n.ekdp-skin-quick-menu{max-height:calc(100vh - 76px)}\n}\n';
 
 // plugins/tweaks-src/src/ui/floating-layer.js
 var COMPOSER_FX_SELECTORS = Object.freeze([".composer-card", ".composer", '[data-ekds-region="composer"]']);
@@ -5181,11 +5181,20 @@ function createComposerEffectManager(docProvider = () => globalThis.document, { 
   let activeEffect = "none";
   let disposed = false;
   const doc = docProvider();
-  const stopMotion = doc ? watchMotionPreference(() => {
-    if (disposed || !isRootOwner(docProvider(), ownerId)) return;
-    if (activeEffect === "snow") sync(activeEffect);
-  }) : () => {
-  };
+  const flakes = [
+    [-0.18, 3, 10.8],
+    [0.12, 3.5, 9.4],
+    [0.42, 3.2, 11.6],
+    [-0.08, 4, 8.2],
+    [0.28, 4.5, 7.4],
+    [0.62, 4.2, 10.2],
+    [0.05, 5, 6.8],
+    [0.48, 6, 7.8]
+  ];
+  function styleFlake(flake, index) {
+    setCssVar(flake, "--cfx-s", `${flakes[index][1]}px`);
+    setCssVar(flake, "--cfx-o", (0.6 + index % 3 * 0.12).toFixed(2));
+  }
   function claimExisting() {
     const currentDoc = docProvider();
     if (!currentDoc) return null;
@@ -5193,6 +5202,7 @@ function createComposerEffectManager(docProvider = () => globalThis.document, { 
     if (existing?.isConnected) {
       fxEl = existing;
       fxEl.setAttribute?.(STYLE_OWNER_ATTR, ownerId);
+      Array.from(existing.children).slice(0, flakes.length).forEach(styleFlake);
       activeEffect = existing.getAttribute?.("data-ekdp-composer-fx") || "snow";
       return fxEl;
     }
@@ -5231,6 +5241,7 @@ function createComposerEffectManager(docProvider = () => globalThis.document, { 
     if (existing?.isConnected && existing.parentElement === composer) {
       fxEl = existing;
       fxEl.setAttribute?.(STYLE_OWNER_ATTR, ownerId);
+      Array.from(existing.children).slice(0, flakes.length).forEach(styleFlake);
       activeEffect = effect;
       setLayerPaused(fxEl, paused);
       return;
@@ -5242,27 +5253,16 @@ function createComposerEffectManager(docProvider = () => globalThis.document, { 
       [STYLE_OWNER_ATTR]: ownerId,
       "aria-hidden": "true"
     });
-    const flakes = [
-      [-0.18, 0.92, 10.8],
-      [0.12, 0.62, 9.4],
-      [0.42, 0.78, 11.6],
-      [-0.08, 0.42, 8.2],
-      [0.28, 0.55, 7.4],
-      [0.62, 0.7, 10.2],
-      [0.05, 0.25, 6.8],
-      [0.48, 0.34, 7.8]
-    ];
     for (let index = 0; index < flakes.length; index += 1) {
-      const [drift, size, duration] = flakes[index];
+      const [drift, , duration] = flakes[index];
       const flake = el(currentDoc, "span", { class: `ekdp-cfx-flake is-${index < 3 ? "far" : index < 6 ? "mid" : "near"}` });
       setCssVar(flake, "--cfx-x", `${8 + index * 12}%`);
-      setCssVar(flake, "--cfx-s", `${size}px`);
+      styleFlake(flake, index);
       setCssVar(flake, "--cfx-d", `${duration}s`);
       setCssVar(flake, "--cfx-delay", `${(-index * 1.37).toFixed(2)}s`);
       setCssVar(flake, "--cfx-drift", `${Math.round(drift * 80)}px`);
       setCssVar(flake, "--cfx-sway-a", `${index % 2 ? 7 : -7}px`);
       setCssVar(flake, "--cfx-sway-b", `${index % 2 ? -5 : 5}px`);
-      setCssVar(flake, "--cfx-o", (0.28 + index % 3 * 0.16).toFixed(2));
       layer.append(flake);
     }
     composer.append(layer);
@@ -5275,11 +5275,9 @@ function createComposerEffectManager(docProvider = () => globalThis.document, { 
     sync,
     stopMotion() {
       disposed = true;
-      stopMotion();
     },
     remove() {
       disposed = true;
-      stopMotion();
       removeLayer();
     }
   };
@@ -5345,7 +5343,7 @@ function seededUnit(seed) {
 }
 function buildCssParticles(container, doc, effect, intensity) {
   container.replaceChildren();
-  const count = Math.max(6, Math.min(12, Math.round((effect === "stardust" ? 18 : 14) * intensity / 120)));
+  const count = effect === "snow" ? Math.min(60, 20 + Math.round(intensity * 0.4)) : Math.max(6, Math.min(12, Math.round((effect === "stardust" ? 18 : 14) * intensity / 120)));
   for (let index = 0; index < count; index += 1) {
     const u1 = seededUnit(index * 7 + 1);
     const u2 = seededUnit(index * 7 + 2);
@@ -5359,7 +5357,7 @@ function buildCssParticles(container, doc, effect, intensity) {
     setCssVar(particle, "--ekdp-p-delay", `${(-u3 * duration).toFixed(2)}s`);
     setCssVar(particle, "--ekdp-p-drift", `${Math.round(effect === "sakura" ? -45 - u4 * 90 : (u4 - 0.5) * 70)}px`);
     setCssVar(particle, "--ekdp-p-size", `${(effect === "sakura" ? 6 + u5 * 5 : effect === "snow" ? 3 + u5 * 3.5 : 2.4 + u5 * 3.2).toFixed(1)}px`);
-    setCssVar(particle, "--ekdp-p-opacity", (0.28 + u5 * 0.44).toFixed(3));
+    setCssVar(particle, "--ekdp-p-opacity", (effect === "snow" ? 0.55 + u5 * 0.3 : 0.28 + u5 * 0.44).toFixed(3));
     container.append(particle);
   }
 }
@@ -9870,7 +9868,10 @@ async function activateTweaks(ctx) {
   }
   async function probeHostVibrancy() {
     try {
-      const fn = getDoc()?.defaultView?.kimiDesktop?.getVibrancy ?? globalThis?.kimiDesktop?.getVibrancy;
+      const view = getDoc()?.defaultView ?? globalThis;
+      const nav = view.navigator ?? globalThis.navigator;
+      if (!/^Mac/i.test(nav?.platform || nav?.userAgentData?.platform || "")) return;
+      const fn = view.kimiDesktop?.getVibrancy ?? globalThis.kimiDesktop?.getVibrancy;
       if (typeof fn !== "function") return;
       const next = Boolean(await fn());
       if (disposed || next === vibrancyActive) return;

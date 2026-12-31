@@ -39,7 +39,7 @@ type OfficialCatalogEntry struct {
 //
 //go:embed accounts/plugin.json browser-ext/plugin.json cache-guard/plugin.json cockpit/plugin.json
 //go:embed diagnostics/plugin.json guard/plugin.json ledger/plugin.json notifier/plugin.json
-//go:embed context-images/plugin.json pass/plugin.json pet/plugin.json planner/plugin.json profiles/plugin.json
+//go:embed agent-config/plugin.json pass/plugin.json pet/plugin.json planner/plugin.json profiles/plugin.json
 //go:embed relay/plugin.json scheduler/plugin.json snippets/plugin.json tweaks/plugin.json
 //go:embed worktree/plugin.json
 var catalogFS embed.FS
@@ -320,6 +320,7 @@ var historicalDigests = map[string][]struct{ version, digest string }{
 		{"2.0.4", "e5a9c2d39566c6852ff2f934671b2d3159aa9128fd0734b52c7adab4d3b3c74c"},
 		{"2.0.5", "ad84e18d3c16ab0c7965c39e75fef44b23414ed1358a2eb323ff7f44feb0886b"},
 		{"2.0.6", "5da3ebcaa07ddd3bf7d554b2756ec6d87e494a4532b4a9df1b6bd6e6517874bc"},
+		{"2.1.0", "01b6bef35e5560c1de1b9eb73ca39ad49855f011cc3a372cc7f7f79b5e870d28"},
 	},
 	"kimicode-plus.worktree": {
 		{"1.0.0", "163922680d9b6ece6e2a53693611cbb600a511109c857fbc23e606af08dee0c6"},
@@ -351,7 +352,7 @@ var CurrentOfficialDigests = map[string]string{
 	"kimicode-plus.relay":          "c489fe9463e99689fa910a34fcd803c0abf39c8a2a2534bbb50d1edf692c0f53",
 	"kimicode-plus.scheduler":      "589eec84ad609a5d91c767d3e75b5096dfacbaade617c1ee29e389f9b0bcf9ca",
 	"kimicode-plus.snippets":       "2354567e442bd51acdc664ab535ed9600a28257092293c1ebffa7bb986c10024",
-	"kimicode-plus.tweaks":         "01b6bef35e5560c1de1b9eb73ca39ad49855f011cc3a372cc7f7f79b5e870d28",
+	"kimicode-plus.tweaks":         "60ea608e1a386528f975fe03c7ab0027098453c47ec18fdad599dfd11018a6eb",
 	"kimicode-plus.worktree":       "dcbc5280b118f0b0668e6a9334c72d6e6a8548f9ad8981878a1aa2b5a7efa88e",
 }
 

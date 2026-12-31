@@ -1939,6 +1939,157 @@ function featureNoticeHarness(currentVersion: string) {
   return { harness, dom, chTail, deepText, pill, popup, click };
 }
 
+for (const linkTag of ["div", "button"]) test(`1.9 Extensions shows a single installed core entry and a separate plugin tab with notice navigation via ${linkTag}`, async () => {
+  const { harness, dom, pill, click } = featureNoticeHarness("0.2.38");
+  const { doc, settingsTabList } = dom;
+  const dialog = settingsTabList.parentElement!;
+  const add = (parent: typeof dialog, className: string, tag = "div") => {
+    const node = doc.createElement(tag);
+    node.className = className;
+    parent.append(node);
+    return node;
+  };
+  dom.tabs.plugins!.remove();
+  const link = add(settingsTabList, "tab tab--external", linkTag);
+  link.setAttribute("data-settings-link", "extensions");
+  const external = linkTag === "button" ? link : add(link, "", "button");
+  external.addEventListener("click", () => dialog.remove());
+  const page = add(doc.body, "ext-page");
+  const body = add(page, "ext-body");
+  const tabs = add(add(body, "ext-header"), "ui-page-tabs");
+  const market = add(tabs, "ui-page-tabs__tab", "button");
+  const installed = add(tabs, "ui-page-tabs__tab is-on", "button");
+  for (const button of [market, installed]) {
+    button.setAttribute("role", "tab");
+    button.setAttribute("aria-selected", String(button === installed));
+  }
+  const input = Object.assign(add(add(body, "ext-search"), "", "input"), { value: "" });
+  const search = add(body, "ext-search__menu");
+  const kind = add(add(body, "ext-kind-tabs"), "ext-kind-tab", "button");
+  kind.setAttribute("aria-selected", "true");
+  const list = add(add(body, "ext-scroll--list"), "ext-container--list");
+  const original = add(list, "pp-view");
+  const focused: string[] = [];
+  (harness.windowObj as unknown as Window).addEventListener("ekd:focus-plugin", event => focused.push((event as CustomEvent).detail.id));
+  const row = () => list.querySelector("[data-ekd-core-row]");
+  const panel = () => body.querySelector("[data-ekd-ext-panel]");
+  try {
+    await harness.install();
+    for (let i = 0; i < 50 && !(row() && pill()); i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.ok(row());
+    assert.equal(settingsTabList.querySelector("[data-ekd-settings-tab]"), null);
+    assert.equal(list.firstElementChild, row());
+    row()!.click();
+    assert.equal(harness.mountedSurfaces.at(-1), "settings");
+    panel()!.querySelector(".ekd-ext-back")!.click();
+    assert.equal(panel(), null);
+    input.value = "KimiCode+ 核心";
+    page.dispatchEvent({ type: "input", target: input, preventDefault() {}, stopPropagation() {} });
+    const result = search.querySelector("[data-ekd-core-result]")!;
+    let prevented = false;
+    result.dispatchEvent({ type: "mousedown", target: result, preventDefault() { prevented = true; }, stopPropagation() {} });
+    assert.equal(prevented, true);
+    result.click();
+    assert.equal(panel()?.getAttribute("data-ekd-ext-panel"), "settings");
+    dialog.dispatchEvent({ type: "click", target: external, preventDefault() {}, stopPropagation() {} });
+    assert.equal(panel(), null);
+    input.value = "other";
+    page.dispatchEvent({ type: "input", target: input, preventDefault() {}, stopPropagation() {} });
+    assert.equal(search.querySelector("[data-ekd-core-result]"), null);
+    assert.equal(row(), null);
+    input.value = "";
+    page.dispatchEvent({ type: "input", target: input, preventDefault() {}, stopPropagation() {} });
+    assert.ok(row());
+    const tab = tabs.querySelector("[data-ekd-ext-tab]")!;
+    tab.click();
+    assert.equal(harness.mountedSurfaces.at(-1), "settings-plugins");
+    assert.equal(installed.getAttribute("aria-selected"), "false");
+    assert.equal(tab.getAttribute("aria-selected"), "true");
+    tabs.dispatchEvent({ type: "click", target: installed, preventDefault() {}, stopPropagation() {} });
+    assert.equal(panel(), null);
+    assert.equal(installed.getAttribute("aria-selected"), "true");
+    kind.setAttribute("aria-selected", "false");
+    harness.triggerMutation();
+    for (let i = 0; i < 50 && row(); i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(row(), null);
+    pill()!.click();
+    click("任务接力");
+    click("查看任务接力插件");
+    for (let i = 0; i < 50 && !focused.length; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.deepEqual(focused, ["kimicode-plus.relay"]);
+    assert.equal(dialog.isConnected, false);
+    assert.equal(tabs.querySelectorAll("[data-ekd-ext-tab]").length, 1);
+    assert.equal(body.querySelectorAll("[data-ekd-ext-panel]").length, 1);
+  } finally { await harness.cleanup(); }
+  assert.equal(panel(), null);
+  assert.equal(tabs.querySelector("[data-ekd-ext-tab]"), null);
+  assert.equal(installed.getAttribute("aria-selected"), "true");
+  assert.equal(original.parentElement, list);
+});
+
+test("1.9 settings fall back to dialog tabs when the main Extensions page is missing", async () => {
+  const { harness, dom, pill, click } = featureNoticeHarness("0.2.38");
+  const { doc, settingsBody, settingsTabList } = dom;
+  const dialog = settingsTabList.parentElement!;
+  const layout = doc.createElement("div");
+  layout.className = "sd";
+  const nav = doc.createElement("nav");
+  nav.className = "settings-tabs";
+  nav.setAttribute("role", "tablist");
+  settingsTabList.removeAttribute("role");
+  const link = doc.createElement("div");
+  link.className = "tab tab--external";
+  link.setAttribute("data-settings-link", "extensions");
+  link.append(doc.createElement("button"));
+  settingsTabList.insertBefore(link, dom.tabs.plugins!);
+  dom.tabs.plugins!.remove();
+  settingsBody.parentElement!.remove();
+  nav.append(settingsTabList);
+  layout.append(nav, settingsBody);
+  dialog.append(layout);
+  const focused: string[] = [];
+  const win = harness.windowObj as unknown as Window;
+  win.addEventListener("ekd:focus-plugin", event => focused.push((event as CustomEvent).detail.id));
+  const standalone = () => settingsTabList.querySelector('[data-ekd-settings-tab="plugins-ekd"]');
+  try {
+    assert.equal(findSettingsDialogParts(doc as unknown as Document)?.body === (settingsBody as unknown as Element), true);
+    await harness.install();
+    const ui = harness.windowObj.__ekdNativeUI as { openSettings(tab: string): Promise<void> };
+    for (let n = 0; n < 50 && !(standalone() && pill()); n++) await new Promise(resolve => setTimeout(resolve, 10));
+    const plus = settingsTabList.querySelector('[data-ekd-settings-tab="kimicode-plus"]');
+    assert.ok(plus);
+    assert.ok(standalone());
+    assert.equal(findOfficialSettingsTab(doc as unknown as Document, "plugins"), null);
+    assert.equal(evaluateDOMContracts(doc as unknown as Document).byId["dom.settings_plugins"]?.status, "available");
+    plus.click();
+    assert.equal(harness.mountedSurfaces.at(-1), "settings");
+    standalone()!.click();
+    assert.equal(harness.mountedSurfaces.at(-1), "settings-plugins");
+    assert.equal(standalone()!.getAttribute("aria-selected"), "true");
+    assert.equal(plus.getAttribute("aria-selected"), "false");
+    let reselected = 0;
+    win.addEventListener("ekd:plugins-tab-reselect", () => { reselected++; });
+    standalone()!.click();
+    assert.equal(reselected, 1);
+    await ui.openSettings("account");
+    assert.equal(settingsBody.hasAttribute("data-ekd-containment"), false);
+    assert.equal(settingsBody.querySelector(".ekd-settings-mount"), null);
+    await ui.openSettings("plugins-ekd");
+    assert.equal(harness.mountedSurfaces.at(-1), "settings-plugins");
+    await ui.openSettings("kimicode-plus");
+    pill()!.click();
+    click("任务接力");
+    click("查看任务接力插件");
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.deepEqual(focused, ["kimicode-plus.relay"]);
+    assert.equal(settingsTabList.querySelectorAll('[data-ekd-settings-tab="plugins-ekd"]').length, 1);
+    assert.equal(settingsBody.querySelectorAll(".ekd-settings-mount").length, 1);
+    assert.equal(link.parentElement, settingsTabList);
+  } finally { await harness.cleanup(); }
+  assert.equal(standalone(), null);
+  assert.equal(settingsBody.hasAttribute("data-ekd-containment"), false);
+});
+
 for (const detailOpen of [false, true]) {
   test(`image notice on an unsegmented plugin panel ${detailOpen ? "shows a navigation error without hiding other notices" : "focuses the image plugin immediately"}`, async () => {
     const { harness, dom, deepText, pill, click } = featureNoticeHarness("0.2.37");
@@ -1959,7 +2110,7 @@ for (const detailOpen of [false, true]) {
       await new Promise(resolve => setTimeout(resolve, 40));
       pill()!.click();
       click("图片侧边预览");
-      click("去开启插件");
+      click("管理图片预览");
       await new Promise(resolve => setTimeout(resolve, 100));
       const alert = dom.doc.body.querySelector('[data-ekd-feature-error="true"]');
       if (detailOpen) {
@@ -2030,6 +2181,28 @@ test("feature details are read individually, including on outside close and afte
     assert.doesNotMatch(next.deepText(next.popup()), /往期|模型设置/);
   } finally {
     await next.harness.cleanup();
+  }
+});
+
+test("0.2.39 explains default image access once and preserves unread effort and cache topics", async () => {
+  const key = "ekd.featureNoticeDismissed";
+  for (const past of [[], ["v0.2.37-context-images"]]) {
+    const { harness, pill, popup, click, deepText } = featureNoticeHarness("0.2.39");
+    try {
+      harness.localStorageMap.set(key, JSON.stringify(past));
+      await harness.install();
+      for (let n = 0; n < 50 && !pill(); n++) await new Promise(resolve => setTimeout(resolve, 10));
+      assert.match(deepText(pill()), /新功能：图片侧边预览已预装/);
+      pill()!.click();
+      click("往期未读（8）");
+      assert.equal(deepText(popup()).split("图片侧边预览").length, 2);
+      assert.match(deepText(popup()), /缓存保活.*任务接力.*本地规划/);
+      click("图片侧边预览已预装");
+      assert.match(deepText(popup()), /默认启用.*读取会话中的工具图片.*停用或卸载/);
+      click("知道了");
+      assert.equal(pill(), null);
+      assert.deepEqual(JSON.parse(harness.localStorageMap.get(key)!), [...past, "v0.2.39-context-images"]);
+    } finally { await harness.cleanup(); }
   }
 });
 

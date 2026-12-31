@@ -674,8 +674,8 @@ func TestCoreUpdateTwoHopProcesses(t *testing.T) {
 	}
 	_ = putResp.Body.Close()
 
-	// Also customize plugin enablement intent (disable agent-config while keeping monitor enabled).
-	disReq, err := http.NewRequest(http.MethodPost, hopA.URL+"/enhance/v1/plugins/kimicode-plus.agent-config/disable", bytes.NewReader([]byte(`{}`)))
+	// Also customize plugin enablement intent (disable context-images while keeping monitor enabled).
+	disReq, err := http.NewRequest(http.MethodPost, hopA.URL+"/enhance/v1/plugins/kimicode-plus.context-images/disable", bytes.NewReader([]byte(`{}`)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -683,7 +683,7 @@ func TestCoreUpdateTwoHopProcesses(t *testing.T) {
 	disReq.Header.Set("Content-Type", "application/json")
 	disResp, err := client.Do(disReq)
 	if err != nil || disResp.StatusCode != http.StatusOK {
-		t.Fatalf("disable agent-config failed: resp=%v err=%v", disResp, err)
+		t.Fatalf("disable context-images failed: resp=%v err=%v", disResp, err)
 	}
 	_ = disResp.Body.Close()
 
@@ -719,7 +719,7 @@ func TestCoreUpdateTwoHopProcesses(t *testing.T) {
 		for _, item := range pluginsResp.Items {
 			states[item.ID] = item.State
 		}
-		if states["kimicode-plus.monitor"] != "ENABLED" || states["kimicode-plus.agent-config"] != "DISABLED" {
+		if states["kimicode-plus.monitor"] != "ENABLED" || states["kimicode-plus.context-images"] != "DISABLED" {
 			t.Fatalf("%s lost plugin enablement intents: %+v", label, states)
 		}
 	}
