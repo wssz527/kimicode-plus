@@ -59,7 +59,7 @@ type StubEl = {
   getBoundingClientRect(): { left: number; top: number; right: number; bottom: number; width: number; height: number };
 };
 
-const plugin: {
+const realPlugin: {
   activate(ctx: unknown): () => void;
   createContextImages(opts: Record<string, unknown>): {
     start(): void;
@@ -75,6 +75,39 @@ const plugin: {
     };
   };
 } = await import(pathToFileURL(resolve("../plugins/context-images/renderer.js")).href) as never;
+
+type NativeFixture = { getSid: () => string; gateError: unknown; gateCount: number; gateWait: Promise<void> | null; paneSidOverride: string | null };
+const fixtures = new WeakMap<object, NativeFixture>();
+const plugin = {
+  createContextImages(opts: Record<string, unknown>) {
+    const native = fixtures.get(opts.doc as object)!;
+    if (native) native.getSid = opts.getSessionId as () => string;
+    const action = opts.callAction as (action: string, payload: Record<string, unknown>) => Promise<unknown>;
+    return realPlugin.createContextImages({ ...opts, callAction: async (name: string, payload: Record<string, unknown>) => {
+      if (name === "sessions.contextMedia" && payload.size === 1) {
+        native.gateCount++;
+        if (native.gateWait) await native.gateWait;
+        if (native.gateError) throw native.gateError;
+        return { sessionId: payload.id };
+      }
+      return action(name, payload);
+    } });
+  },
+  activate(ctx: unknown) {
+    const c = ctx as { activeSessionId: () => string; core: { request: (name: string, payload: Record<string, unknown>) => Promise<unknown> } };
+    const fixture = fixtures.get(globalThis.document)!;
+    fixture.getSid = c.activeSessionId;
+    return realPlugin.activate({ ...c, core: { request: async (name: string, payload: Record<string, unknown>) => {
+      if (name === "sessions.contextMedia" && payload?.size === 1) {
+        fixture.gateCount++;
+        if (fixture.gateWait) await fixture.gateWait;
+        if (fixture.gateError) throw fixture.gateError;
+        return { sessionId: payload.id };
+      }
+      return c.core.request(name, payload);
+    } } });
+  },
+};
 
 function isCapture(opts?: boolean | { capture?: boolean }): boolean {
   return opts === true || Boolean(opts && typeof opts === "object" && opts.capture);
@@ -296,6 +329,16 @@ function makeEnv() {
   head.isConnected = true;
   documentElement.append(head, body);
 
+  type MediaInput = { media: Record<string, unknown>; images: Array<Record<string, unknown>>; imageIndex: number; originImg?: unknown };
+  const native = { calls: [] as MediaInput[], current: null as MediaInput | null, closes: 0, available: true, getSid: () => "s1", gateError: null as unknown, gateCount: 0, gateWait: null as Promise<void> | null, paneSidOverride: null as string | null };
+  const pane = { type: { __name: "ConversationPane" }, props: { get sessionId() { return native.paneSidOverride ?? native.getSid(); } }, subTree: { el: { contains: (el: StubEl) => el.isConnected } },
+    vnode: { props: { get ["session-id"]() { return native.paneSidOverride ?? native.getSid(); }, onOpenMedia: (input: MediaInput) => { native.calls.push(input); native.current = input; } } } };
+  const root = { get _vnode() { return { children: [
+    ...(native.available ? [{ component: pane }] : []),
+    ...(native.current ? [{ component: { type: { __name: "MediaLightbox" }, vnode: { props: {
+      media: native.current.media, onClose: () => { native.closes++; native.current = null; },
+    } } } }] : []),
+  ] } } };
   const doc = {
     documentElement,
     body,
@@ -305,7 +348,7 @@ function makeEnv() {
     get activeElement() { return activeElement; },
     set activeElement(v: StubEl | null) { activeElement = v; },
     createElement: makeEl,
-    querySelector: (sel: string) => body.querySelector(sel) || head.querySelector(sel),
+    querySelector: (sel: string) => sel === "#app" ? root as unknown as StubEl : body.querySelector(sel) || head.querySelector(sel),
     querySelectorAll: (sel: string) => [...body.querySelectorAll(sel), ...head.querySelectorAll(sel)],
     addEventListener(type: string, fn: Listener, opts?: boolean | { capture?: boolean }) {
       docListeners.push({ type, fn, capture: isCapture(opts) });
@@ -325,6 +368,7 @@ function makeEnv() {
     },
   };
 
+  fixtures.set(doc, native);
   const win = {
     innerWidth: 1200,
     innerHeight: 800,
@@ -357,7 +401,7 @@ function makeEnv() {
     }
   }
 
-  return { doc, documentElement, body, head, win, docListeners, winListeners, pumpRaf, clickedDownloads };
+  return { doc, documentElement, body, head, win, docListeners, winListeners, pumpRaf, clickedDownloads, native };
 }
 
 function mountChatShell(doc: ReturnType<typeof makeEnv>["doc"], body: StubEl, opts?: { scLeft?: number; scRight?: number; scTop?: number; scBottom?: number; chatLeft?: number; chatTop?: number }) {
@@ -433,8 +477,8 @@ function makeFakeEvt(type: string, extra: Partial<FakeEvt> = {}): FakeEvt {
   };
 }
 
-test("activate uses ctx.activeSessionId (never falls back to last session on home), mounts in .chat, manages lightbox focus, and cleans everything on dispose", async () => {
-  const { doc, body, head, win, docListeners, winListeners, pumpRaf } = makeEnv();
+test("activate uses ctx.activeSessionId (never falls back to last session on home), mounts in .chat, delegates native viewing without hijacking focus, and cleans everything on dispose", async () => {
+  const { native, doc, body, head, win, docListeners, winListeners, pumpRaf } = makeEnv();
   const { chat } = mountChatShell(doc, body);
   const blockList = doc.createElement("div");
   blockList.className = "block-list";
@@ -504,29 +548,23 @@ test("activate uses ctx.activeSessionId (never falls back to last session on hom
     assert.ok(btn.querySelector("img")!.src.startsWith("data:image/jpeg"), "thumbnail loaded");
 
     btn.click();
-    const lb = body.querySelector(".ekd-img-lb")!;
-    assert.ok(lb, "lightbox opened in body float root");
-    assert.equal(docBubbleClicks, 0, "clicks inside the inline strip never bubble to document");
-    assert.equal(doc.activeElement, lb.querySelector(".lb-close"), "lightbox moves focus to close button");
-
+    await new Promise(r => setTimeout(r, 5));
+    assert.equal(body.querySelector(".ekd-img-lb"), null, "no custom overlay");
+    assert.equal(native.calls.length, 1);
+    assert.equal(native.calls[0]!.media.fileId, "f_one");
+    assert.equal(native.calls[0]!.media.sessionId, "s1");
+    assert.equal(native.calls[0]!.originImg, undefined, "thumbnail not passed as original");
+    assert.equal(docBubbleClicks, 0, "thumbnail click does not toggle tool row");
+    assert.equal(doc.activeElement, triggerBefore, "plugin does not hijack focus");
     const tabEvt = makeFakeEvt("keydown", { key: "Tab" });
     win.dispatchEvent(tabEvt);
-    assert.equal(tabEvt._defaultPrevented, true, "Tab trapped inside lightbox");
-    assert.equal(tabEvt._stopped, true, "Tab stops propagation");
-
-    const arrowEvt = makeFakeEvt("keydown", { key: "ArrowRight" });
-    win.dispatchEvent(arrowEvt);
-    assert.equal(arrowEvt._stopped, true, "ArrowRight stops propagation");
-
-    win.dispatchEvent(makeFakeEvt("keydown", { key: "Escape" }));
-    assert.equal(body.querySelector(".ekd-img-lb"), null, "Escape closes lightbox");
-    assert.equal(doc.activeElement, triggerBefore, "closing lightbox restores previous focus");
-
+    assert.notEqual(tabEvt._defaultPrevented, true, "native owns keyboard");
     // Navigate to home page (empty activeSessionId while location.pathname still looks like /sessions/s1):
     // must NOT fall back to previous session or location.pathname.
     activeSid = "";
     win.dispatchEvent(makeFakeEvt("ekd:active-session"));
     assert.equal(chat.querySelectorAll(".ekd-side-strip").length, 0, "home page empty sessionId clears all strips without falling back");
+    assert.equal(native.current, null, "plugin-owned native preview closed on switch");
 
     deactivate();
     assert.equal(chat.querySelector(".ekd-ctx-layer"), null, "no layer left in .chat");
@@ -546,7 +584,7 @@ test("activate uses ctx.activeSessionId (never falls back to last session on hom
 });
 
 test("multi-turn data-turn-id binding separates same-name activity-run-0, handles uuid:0 & msg_, supports single-block turn, respects nextElementSibling boundary, and never guesses unloaded turns", async () => {
-  const { doc, body, win } = makeEnv();
+  const { native, doc, body, win } = makeEnv();
   const { chat } = mountChatShell(doc, body);
 
   // Turn 1: explicit t1, activity-run-0 bounded by text-2 (must NOT include item 3)
@@ -660,7 +698,7 @@ test("multi-turn data-turn-id binding separates same-name activity-run-0, handle
 });
 
 test("activity offsets start at the assistant item, keeping the last screenshot before each text block", async () => {
-  const { doc, body, win } = makeEnv();
+  const { native, doc, body, win } = makeEnv();
   const { chat } = mountChatShell(doc, body);
   const anchor = doc.createElement("div");
   anchor.setAttribute("data-turn-id", "answer:0");
@@ -703,7 +741,7 @@ test("activity offsets start at the assistant item, keeping the last screenshot 
 });
 
 test("collapsed activity indexes span consecutive notification turns, including notification-only turns and open siblings", async () => {
-  const { doc, body, win } = makeEnv();
+  const { native, doc, body, win } = makeEnv();
   const { chat } = mountChatShell(doc, body);
   const bl = doc.createElement("div");
   bl.className = "block-list";
@@ -760,7 +798,7 @@ test("collapsed activity indexes span consecutive notification turns, including 
 });
 
 test("a reply skips its user item and stops counting at a new user, missing or duplicate ordinal, or separate reply", async () => {
-  const { doc, body, win } = makeEnv();
+  const { native, doc, body, win } = makeEnv();
   const { chat } = mountChatShell(doc, body);
   const groups = [0, 10, 20, 30, 40].map(n => {
     const bl = doc.createElement("div");
@@ -801,8 +839,8 @@ test("a reply skips its user item and stops counting at a new user, missing or d
   }
 });
 
-test("collapsed group and expanded rows are mutually exclusive, reuse DOM, and dynamically update veil & lightbox across 5 -> 6 -> 8 -> 5 images", async () => {
-  const { doc, body, win, pumpRaf } = makeEnv();
+test("collapsed group and expanded rows are mutually exclusive, reuse DOM, and dynamically update veil & native gallery across 5 -> 6 -> 8 -> 5 images", async () => {
+  const { native, doc, body, win, pumpRaf } = makeEnv();
   const { chat } = mountChatShell(doc, body);
   const blockList = doc.createElement("div");
   blockList.className = "block-list";
@@ -877,13 +915,11 @@ test("collapsed group and expanded rows are mutually exclusive, reuse DOM, and d
       assert.equal(fifthBtn.querySelector(".st-veil")?.textContent, "+2", "5 -> 6 creates +2 veil");
       assert.match(fifthBtn.getAttribute("aria-label") || "", /共 6 张/);
 
-      // Clicking reused 5th button opens lightbox with all 6 images and navigates to #6
       fifthBtn.click();
-      const lb6 = body.querySelector(".ekd-img-lb")!;
-      assert.equal(lb6.querySelector(".lb-pos")?.textContent, "第 5 / 6 张");
-      win.dispatchEvent(makeFakeEvt("keydown", { key: "ArrowRight" }));
-      assert.equal(lb6.querySelector(".lb-pos")?.textContent, "第 6 / 6 张");
-      win.dispatchEvent(makeFakeEvt("keydown", { key: "Escape" }));
+    await new Promise(r => setTimeout(r, 5));
+      assert.equal(native.calls.at(-1)!.imageIndex, 4);
+      assert.equal(native.calls.at(-1)!.images.length, 6);
+      native.current = null;
 
       // Grow 6 -> 8 images
       currentItems = [
@@ -905,8 +941,10 @@ test("collapsed group and expanded rows are mutually exclusive, reuse DOM, and d
       assert.equal(fifthBtn.querySelector(".st-veil"), null, "8 -> 5 removes +N veil");
       assert.match(fifthBtn.getAttribute("aria-label") || "", /第 5 \/ 5 张/);
       fifthBtn.click();
-      assert.equal(body.querySelector(".ekd-img-lb .lb-pos")?.textContent, "第 5 / 5 张");
-      win.dispatchEvent(makeFakeEvt("keydown", { key: "Escape" }));
+    await new Promise(r => setTimeout(r, 5));
+      assert.equal(native.calls.at(-1)!.imageIndex, 4);
+      assert.equal(native.calls.at(-1)!.images.length, 5);
+      native.current = null;
     } finally {
       Date.now = realNow;
     }
@@ -916,7 +954,7 @@ test("collapsed group and expanded rows are mutually exclusive, reuse DOM, and d
 });
 
 test("inline strips rebind after a host repaint, coalesce actual row changes, and isolate tool controls", async () => {
-  const { doc, body, win, pumpRaf } = makeEnv();
+  const { native, doc, body, win, pumpRaf } = makeEnv();
   const { chat, scroller } = mountChatShell(doc, body);
   const row = makeToolRow(doc, "call_1", 120);
   chat.append(row);
@@ -990,7 +1028,7 @@ test("inline strips rebind after a host repaint, coalesce actual row changes, an
 });
 
 test("scroll dismisses an active or pending hover without remeasuring row positions", async () => {
-  const { doc, body, win, winListeners } = makeEnv();
+  const { native, doc, body, win, winListeners } = makeEnv();
   const { chat } = mountChatShell(doc, body);
   const row = makeToolRow(doc, "call_hover", 120);
   const details = doc.createElement("div");
@@ -1032,7 +1070,7 @@ test("scroll dismisses an active or pending hover without remeasuring row positi
 });
 
 test("native Read / ReadMediaFile suppresses on open/aria-expanded, stays hidden during collapse, and restores cleanly even with 1px residual .tl-body", async () => {
-  const { doc, body, win } = makeEnv();
+  const { native, doc, body, win } = makeEnv();
   const { chat } = mountChatShell(doc, body);
   const row = makeToolRow(doc, "call_read", 120);
   const mediaRow = makeToolRow(doc, "call_media", 160);
@@ -1061,20 +1099,28 @@ test("native Read / ReadMediaFile suppresses on open/aria-expanded, stays hidden
     row.classList.add("open");
     mediaRow.querySelector(".tl-head")!.setAttribute("aria-expanded", "true");
     ctl.sync();
-    assert.equal(ctl.stats().strips, 1, "both Read and ReadMediaFile hidden; kimi-cu stays visible");
+    assert.equal(ctl.stats().strips, 3, "opened but unrendered native images keep strip");
+    const addNativeImage = (r: StubEl) => {
+      const b = doc.createElement("div"); b.className = "tl-body";
+      const nativeButton = doc.createElement("button"); nativeButton.className = "media-image-button";
+      const image = doc.createElement("img") as StubEl & { naturalWidth: number }; image.naturalWidth = 240;
+      nativeButton.append(image); b.append(nativeButton); r.append(b); return b;
+    };
+    const bodyEl = addNativeImage(row);
+    addNativeImage(mediaRow);
+    ctl.sync();
+    assert.equal(ctl.stats().strips, 1, "both visible decoded native images suppress duplicates");
 
     // Start closing Read with 30px animated .tl-body
     row.classList.remove("open");
-    const bodyEl = doc.createElement("div");
-    bodyEl.className = "tl-body";
     bodyEl.rect = { left: 260, top: 142, right: 800, bottom: 172, width: 540, height: 30 };
-    row.append(bodyEl);
     ctl.sync();
     assert.equal(ctl.stats().strips, 1, "still suppressed while collapse animation height > 2px");
 
     // Collapse finishes leaving a 1px border residual .tl-body
     bodyEl.rect = { left: 260, top: 142, right: 800, bottom: 143, width: 540, height: 1 };
     mediaRow.querySelector(".tl-head")!.setAttribute("aria-expanded", "false");
+    mediaRow.querySelector(".tl-body")?.remove();
     ctl.sync();
     assert.equal(ctl.stats().strips, 3, "strips restore cleanly with 1px residual .tl-body");
 
@@ -1086,8 +1132,8 @@ test("native Read / ReadMediaFile suppresses on open/aria-expanded, stays hidden
   }
 });
 
-test("session switch isolates same fileId caches, drops queued stale requests, closes lightbox, clears spare, and dispose revokes late full-image Blob URLs", async () => {
-  const { doc, body, win } = makeEnv();
+test("session switch isolates same fileId caches, drops queued stale requests, closes only plugin-owned native viewer, clears spare, and never fetches full image", async () => {
+  const { native, doc, body, win } = makeEnv();
   const { chat } = mountChatShell(doc, body);
   for (let i = 0; i < 8; i++) {
     chat.append(makeToolRow(doc, `c_${i}`, 100 + i * 30));
@@ -1096,14 +1142,6 @@ test("session switch isolates same fileId caches, drops queued stale requests, c
   let currentSid = "s1";
   const mediaCalls: Array<{ id: string; fileId: string; thumb: boolean }> = [];
   const pendingS1: Array<() => void> = [];
-  let releaseLateFull!: () => void;
-  const createdUrls: string[] = [];
-  const revokedUrls: string[] = [];
-  const origCreateObj = URL.createObjectURL;
-  const origRevokeObj = URL.revokeObjectURL;
-  let seqUrl = 0;
-  URL.createObjectURL = () => { const u = `blob:test/${++seqUrl}`; createdUrls.push(u); return u; };
-  URL.revokeObjectURL = (u: string) => { revokedUrls.push(u); };
 
   const ctl = plugin.createContextImages({
     doc, win, getSessionId: () => currentSid, pollMs: 100000,
@@ -1128,9 +1166,6 @@ test("session switch isolates same fileId caches, drops queued stale requests, c
       if (payload.id === "s1" && payload.thumb === true && payload.fileId !== "f_shared") {
         await new Promise<void>(r => pendingS1.push(r));
       }
-      if (payload.id === "s2" && payload.thumb === false) {
-        await new Promise<void>(r => { releaseLateFull = r; });
-      }
       return { mimeType: "image/png", base64: Buffer.from(`${payload.id}:${payload.fileId}`).toString("base64") };
     },
   });
@@ -1140,12 +1175,13 @@ test("session switch isolates same fileId caches, drops queued stale requests, c
     await new Promise(r => setTimeout(r, 25));
     const strip0 = chat.querySelectorAll(".ekd-side-strip").find(c => c.getAttribute("data-ekd-ctx-key") === "row:c_0")!;
     strip0.children[0]!.click();
-    assert.ok(body.querySelector(".ekd-img-lb"), "lightbox opened in s1");
+    await new Promise(r => setTimeout(r, 5));
+    assert.equal(native.calls.at(-1)?.media.sessionId, "s1");
 
     // Switch to s2 while s1 has queued/in-flight media calls
     currentSid = "s2";
     ctl.sync();
-    assert.equal(body.querySelector(".ekd-img-lb"), null, "lightbox closed on session switch");
+    assert.equal(native.current, null, "our native viewer closed on session switch");
     assert.equal(ctl.stats().spare, 0, "spare pool cleared on session switch");
 
     // Unblock s1 requests and let s2 settle
@@ -1165,22 +1201,23 @@ test("session switch isolates same fileId caches, drops queued stale requests, c
       "same fileId in s2 must not receive s1 cached thumbnail",
     );
 
-    // Trigger full image load in s2, then dispose BEFORE it resolves -> zero leaked Blob URLs
     s2Strip.children[0]!.click();
-    await new Promise(r => setTimeout(r, 10));
+    await new Promise(r => setTimeout(r, 5));
+    assert.equal(native.calls.at(-1)?.media.sessionId, "s2");
+    assert.equal(native.calls.at(-1)?.media.fileId, "f_shared");
+    // A different viewer, even for same file and session, must remain open.
+    native.current = { media: { fileId: "f_shared", sessionId: "s2" }, images: [], imageIndex: 0 };
     ctl.dispose();
-    releaseLateFull();
-    await new Promise(r => setTimeout(r, 20));
-    assert.deepEqual(new Set(revokedUrls), new Set(createdUrls), "every created Blob URL revoked even on late resolution after dispose");
+    await Promise.resolve();
+    assert.ok(native.current, "ordinary native viewer not closed");
+    assert.equal(mediaCalls.some(c => !c.thumb), false, "plugin never requests full image");
   } finally {
     ctl.dispose();
-    URL.createObjectURL = origCreateObj;
-    URL.revokeObjectURL = origRevokeObj;
   }
 });
 
-test("failed thumbnail shows error badge while still opening original in lightbox, and inline data images allowlist safe rasters only", async () => {
-  const { doc, body, win } = makeEnv();
+test("failed thumbnail shows error badge while still delegating original to native viewer, and inline data images allowlist safe rasters only", async () => {
+  const { native, doc, body, win } = makeEnv();
   const { chat } = mountChatShell(doc, body);
   const rowFail = makeToolRow(doc, "call_fail", 120);
   const rowSvg = makeToolRow(doc, "call_svg", 160);
@@ -1235,107 +1272,46 @@ test("failed thumbnail shows error badge while still opening original in lightbo
 
     failBtn.click();
     await new Promise(r => setTimeout(r, 20));
-    const lbImg = body.querySelector(".ekd-img-lb .lb-img")!;
-    assert.equal(lbImg.src, "blob:test/full-ok", "clicking failed thumbnail still loads original image in lightbox");
+    assert.equal(native.calls.at(-1)?.media.fileId, "f_fail", "failed thumb delegates original");
+    assert.equal(native.calls.at(-1)?.media.sessionId, "s1");
+    assert.equal(native.calls.at(-1)?.media.url, "");
+    native.current = null;
+    dupStrip.children[1]!.click();
+    await new Promise(r => setTimeout(r, 5));
+    assert.equal(native.calls.at(-1)?.media.url, pngB);
+    assert.equal(native.calls.at(-1)?.images.length, 2);
+    native.current = null;
+    native.available = false;
+    failBtn.click();
+    assert.match(body.querySelector(".ekd-ctx-preview-notice")!.textContent, /不支持/);
+    assert.equal(body.querySelector(".ekd-img-lb"), null);
+    native.available = true;
+    native.paneSidOverride = "other-session";
+    const before = native.calls.length;
+    failBtn.click();
+    assert.equal(native.calls.length, before);
+    native.paneSidOverride = null;
+    let release!: () => void;
+    native.gateWait = new Promise<void>(r => { release = r; });
+    const gates = native.gateCount;
+    failBtn.click();
+    dupStrip.children[1]!.click();
+    assert.equal(native.gateCount, gates + 1, "rapid clicks limited while fresh permission check pending");
+    release();
+    await new Promise(r => setTimeout(r, 5));
+    assert.equal(native.calls.length, before + 1);
+    assert.equal(native.calls.at(-1)?.media.fileId, "f_fail");
+    native.current = null;
+    native.gateWait = null;
+    native.gateError = Object.assign(new Error("denied"), { code: "PLUGIN_CAPABILITY_DENIED" });
+    failBtn.click();
+    await new Promise(r => setTimeout(r, 5));
+    assert.equal(native.calls.length, before + 1, "revoked grant cannot open official viewer");
+    assert.equal(ctl.stats().strips, 0, "revoked grant removes cached entries");
   } finally {
     ctl.dispose();
     URL.createObjectURL = origCreateObj;
     URL.revokeObjectURL = origRevokeObj;
-  }
-});
-
-test("lightbox blocks out-of-order async overwrite, copyCur reports failure & closes bitmap, and saveCur uses real MIME extension", async () => {
-  const { doc, body, win, clickedDownloads } = makeEnv();
-  const { chat } = mountChatShell(doc, body);
-  chat.append(makeToolRow(doc, "call_lb", 120));
-
-  let resolveSlow!: (v: { mimeType: string; base64: string }) => void;
-  let urlIdx = 0;
-  const origCreateObj = URL.createObjectURL;
-  const origRevokeObj = URL.revokeObjectURL;
-  const origFetch = globalThis.fetch;
-  const origCreateBitmap = (globalThis as Record<string, unknown>).createImageBitmap;
-  const origCreateEl = doc.createElement.bind(doc);
-
-  let bitmapClosed = false;
-  URL.createObjectURL = () => `blob:test/img-${++urlIdx}`;
-  URL.revokeObjectURL = () => {};
-  (globalThis as Record<string, unknown>).fetch = async () => ({
-    blob: async () => ({ type: "image/jpeg" }),
-  });
-  (globalThis as Record<string, unknown>).createImageBitmap = async () => ({
-    width: 10,
-    height: 10,
-    close() { bitmapClosed = true; },
-  });
-  doc.createElement = (tag: string) => {
-    const el = origCreateEl(tag) as StubEl & { width?: number; height?: number; getContext?: () => unknown; toBlob?: (cb: (b: unknown) => void) => void };
-    if (tag === "canvas") {
-      el.getContext = () => ({ drawImage() {} });
-      el.toBlob = (cb: (b: unknown) => void) => cb(null); // force PNG conversion failure
-    }
-    return el;
-  };
-
-  const ctl = plugin.createContextImages({
-    doc, win, getSessionId: () => "s1", pollMs: 100000,
-    callAction: async (action: string, payload: Record<string, unknown>) => {
-      if (action === "sessions.contextMedia") {
-        return fakePage([{
-          turnId: "t1", ordinal: 1,
-          items: [{
-            index: 0, id: "call_lb", type: "tool_call", name: "tool.v1/bad:name",
-            media: [{ kind: "image", file_id: "f_slow" }, { kind: "image", file_id: "f_fast" }],
-          }],
-        }]);
-      }
-      if (payload.thumb === true) return { mimeType: "image/jpeg", base64: "AAAA" };
-      if (payload.fileId === "f_slow") {
-        return await new Promise(r => { resolveSlow = r; });
-      }
-      return { mimeType: "image/jpeg", base64: "BBBB" };
-    },
-  });
-
-  try {
-    ctl.start();
-    await new Promise(r => setTimeout(r, 25));
-    const strip = chat.querySelector(".ekd-side-strip")!;
-    strip.children[0]!.click(); // starts f_slow (seq 1)
-    await new Promise(r => setTimeout(r, 10));
-
-    // Switch immediately to f_fast (seq 2)
-    win.dispatchEvent(makeFakeEvt("keydown", { key: "ArrowRight" }));
-    await new Promise(r => setTimeout(r, 15));
-    const lbImg = body.querySelector(".ekd-img-lb .lb-img")!;
-    const fastSrc = lbImg.src;
-    assert.equal(fastSrc, "blob:test/img-1", "fast image displayed first");
-
-    // Resolve slow image late -> must NOT overwrite fast image
-    resolveSlow({ mimeType: "image/png", base64: "AAAA" });
-    await new Promise(r => setTimeout(r, 20));
-    assert.equal(lbImg.src, fastSrc, "stale slow image must not overwrite current lightbox image");
-    assert.equal(body.querySelector(".ekd-img-lb .lb-pos")?.textContent, "第 2 / 2 张");
-
-    // Copy with failed PNG conversion must show 复制失败 (never 已复制) and close ImageBitmap
-    const copyBtn = body.querySelector('.ekd-img-lb [data-act="copy"]')!;
-    copyBtn.click();
-    await new Promise(r => setTimeout(r, 20));
-    assert.equal(bitmapClosed, true, "ImageBitmap.close() called on non-PNG copy");
-    assert.equal(copyBtn.textContent, "复制失败", "null pngBlob must report failure, never 已复制");
-
-    // Save JPEG uses .jpg extension and sanitized filename (not .png or .v1)
-    const saveBtn = body.querySelector('.ekd-img-lb [data-act="save"]')!;
-    saveBtn.click();
-    await new Promise(r => setTimeout(r, 20));
-    assert.equal(clickedDownloads.length, 1);
-    assert.equal(clickedDownloads[0]!.download, "tool.v1_bad_name.jpg");
-  } finally {
-    ctl.dispose();
-    URL.createObjectURL = origCreateObj;
-    URL.revokeObjectURL = origRevokeObj;
-    globalThis.fetch = origFetch;
-    (globalThis as Record<string, unknown>).createImageBitmap = origCreateBitmap;
   }
 });
 
@@ -1425,14 +1401,14 @@ test("inline strips stay in flow without measuring or tracking scroll and respec
     const builtBundle = readFileSync(resolve("../plugins/context-images/renderer.js"), "utf8");
     assert.doesNotMatch(builtBundle, /ekd-ctx-layer|positionAll|trackFrame/);
     assert.match(builtBundle, /\.ekd-ctx-float-root\{display:contents/, "a fixed wrapper would trap the lightbox even with auto z-index");
-    assert.match(builtBundle, /\.ekd-img-lb\{[^}]*z-index:9560/, "lightbox z-index sits above host modals");
+    assert.doesNotMatch(builtBundle, /ekd-img-lb|lb-close/, "no custom lightbox or window-caption close");
   } finally {
     ctl.dispose();
   }
 });
 
 test("msg_ synthetic data-turn-id fallback binds unique unclaimed turn only when all pages loaded, refuses ties/unloaded, and fast s1->s2->s1 rejects stale fetchPages", async () => {
-  const { doc, body, win } = makeEnv();
+  const { native, doc, body, win } = makeEnv();
   const { chat } = mountChatShell(doc, body);
 
   // Two blocks with synthetic msg_* ids (not present anywhere in KAP turns/items):
@@ -1536,7 +1512,7 @@ test("msg_ synthetic data-turn-id fallback binds unique unclaimed turn only when
 });
 
 test("fallback MutationObserver ignores self-managed mutations and unrelated animations do not trigger modal scan storm", async () => {
-  const { doc, body, win } = makeEnv();
+  const { native, doc, body, win } = makeEnv();
   const { chat } = mountChatShell(doc, body);
   chat.append(makeToolRow(doc, "call_1", 120));
 
@@ -1597,7 +1573,7 @@ test("fallback MutationObserver ignores self-managed mutations and unrelated ani
 });
 
 test("incremental page diff updates same-count replacements (file_id, tool name, item id, same-length inline data), cleans stale base/removed entries, updates turnBaseMap, and protects older pages", async () => {
-  const { doc, body, win } = makeEnv();
+  const { native, doc, body, win } = makeEnv();
   const { chat } = mountChatShell(doc, body);
 
   const blOld = doc.createElement("div");
@@ -1716,7 +1692,7 @@ test("incremental page diff updates same-count replacements (file_id, tool name,
     // 2) Changed tool name (mcp__kimi-cu__js -> Read) takes effect immediately on open
     rowRenamed.classList.add("open");
     ctl.sync();
-    assert.equal(stripOf("row:call_b__1"), undefined, "tool name updated to native Read suppresses when open");
+    assert.ok(stripOf("row:call_b__1"), "tool name alone does not hide absent native image");
     rowRenamed.classList.remove("open");
     ctl.sync();
     assert.ok(stripOf("row:call_b__1"), "restores when closed");
@@ -1745,8 +1721,8 @@ test("incremental page diff updates same-count replacements (file_id, tool name,
   }
 });
 
-test("fast A->B->A isolates inflight thumb/full rejections by epoch, and page fetch mutex prevents duplicate reads while retrying initial failure for nextBefore", async () => {
-  const { doc, body, win } = makeEnv();
+test("fast A->B->A isolates inflight thumb rejections by epoch, and page fetch mutex prevents duplicate reads while retrying initial failure for nextBefore", async () => {
+  const { native, doc, body, win } = makeEnv();
   const { chat } = mountChatShell(doc, body);
   chat.append(makeToolRow(doc, "call_shared", 120));
   chat.append(makeToolRow(doc, "call_p1", 160));
@@ -1754,9 +1730,7 @@ test("fast A->B->A isolates inflight thumb/full rejections by epoch, and page fe
 
   let currentSid = "sA";
   let rejectThumbEpoch1!: (e: Error) => void;
-  let rejectFullEpoch1!: (e: Error) => void;
   let resolveThumbEpoch3!: (v: { mimeType: string; base64: string }) => void;
-  let resolveFullEpoch3!: (v: { mimeType: string; base64: string }) => void;
   let sAThumbCalls = 0;
   let sAFullCalls = 0;
 
@@ -1803,8 +1777,7 @@ test("fast A->B->A isolates inflight thumb/full rejections by epoch, and page fe
           return await new Promise(res => { resolveThumbEpoch3 = res; });
         }
         sAFullCalls++;
-        if (sAFullCalls === 1) return await new Promise((_, rej) => { rejectFullEpoch1 = rej; });
-        return await new Promise(res => { resolveFullEpoch3 = res; });
+        throw new Error("unexpected plugin full image request");
       }
       return { mimeType: "image/jpeg", base64: "AAAA" };
     },
@@ -1814,14 +1787,14 @@ test("fast A->B->A isolates inflight thumb/full rejections by epoch, and page fe
   let fakeNow = realNow();
   Date.now = () => fakeNow;
   try {
-    // Part A: fast A -> B -> A with epoch 1 inflight thumb + full rejecting late
+    // Part A: fast A -> B -> A with epoch 1 inflight thumb rejecting late
     ctl.start();
     await new Promise(r => setTimeout(r, 20));
     const stripEpoch1 = chat.querySelectorAll(".ekd-side-strip").find(c => c.getAttribute("data-ekd-ctx-key") === "row:call_shared")!;
-    stripEpoch1.children[0]!.click(); // starts epoch 1 full request
+    stripEpoch1.children[0]!.click(); // delegates native viewer
     await new Promise(r => setTimeout(r, 15));
     assert.equal(sAThumbCalls, 1);
-    assert.equal(sAFullCalls, 1);
+    assert.equal(sAFullCalls, 0);
 
     // Rapid switch sA -> sB -> sA (epoch 1 -> 2 -> 3)
     currentSid = "sB";
@@ -1831,26 +1804,23 @@ test("fast A->B->A isolates inflight thumb/full rejections by epoch, and page fe
     await new Promise(r => setTimeout(r, 20));
 
     const stripEpoch3 = chat.querySelectorAll(".ekd-side-strip").find(c => c.getAttribute("data-ekd-ctx-key") === "row:call_shared")!;
-    stripEpoch3.children[0]!.click(); // starts epoch 3 full request
+    stripEpoch3.children[0]!.click(); // delegates native viewer
     await new Promise(r => setTimeout(r, 15));
     assert.equal(sAThumbCalls, 2, "epoch 3 thumb must not share epoch 1 inflight");
-    assert.equal(sAFullCalls, 2, "epoch 3 full must not share epoch 1 inflight");
+    assert.equal(sAFullCalls, 0, "native owns all full image requests");
 
     // Late rejections from epoch 1 arrive BEFORE epoch 3 resolves
     rejectThumbEpoch1(new Error("late-epoch1-thumb-fail"));
-    rejectFullEpoch1(new Error("late-epoch1-full-fail"));
     await new Promise(r => setTimeout(r, 20));
 
     // Resolve epoch 3 cleanly
     resolveThumbEpoch3({ mimeType: "image/jpeg", base64: Buffer.from("epoch3-thumb").toString("base64") });
-    resolveFullEpoch3({ mimeType: "image/png", base64: Buffer.from("epoch3-full").toString("base64") });
     await new Promise(r => setTimeout(r, 25));
 
     const btn3 = stripEpoch3.children[0]!;
     assert.notEqual(btn3.getAttribute("data-thumb-failed"), "1", "late epoch 1 thumb rejection must not poison epoch 3");
     assert.equal(btn3.querySelector("img")!.src, "data:image/jpeg;base64," + Buffer.from("epoch3-thumb").toString("base64"));
-    const lbImg = body.querySelector(".ekd-img-lb .lb-img")!;
-    assert.equal(lbImg.src, "blob:test/epoch-1", "late epoch 1 full rejection must not kill epoch 3 lightbox");
+    assert.equal(native.calls.at(-1)?.media.sessionId, "sA");
 
     // Part B: initial fetchPages failure retries and obtains nextBefore; mutex prevents duplicate before:30 read
     currentSid = "sC";
@@ -1894,139 +1864,8 @@ test("fast A->B->A isolates inflight thumb/full rejections by epoch, and page fe
   }
 });
 
-test("loadFull prefers Uint8Array.fromBase64 with atob fallback, enforces byte-budgeted LRU eviction, and protects active lightbox image from late requests", async () => {
-  const { doc, body, win } = makeEnv();
-  const { chat } = mountChatShell(doc, body);
-  chat.append(makeToolRow(doc, "call_cache", 120));
-
-  const b64_60 = (ch: string) => Buffer.alloc(60, ch).toString("base64");
-  const b64_150 = Buffer.alloc(150, "H").toString("base64");
-
-  const createdUrls: string[] = [];
-  const revokedUrls: string[] = [];
-  let urlSeq = 0;
-  const origCreateObj = URL.createObjectURL;
-  const origRevokeObj = URL.revokeObjectURL;
-  URL.createObjectURL = () => { const u = `blob:test/lru-${++urlSeq}`; createdUrls.push(u); return u; };
-  URL.revokeObjectURL = (u: string) => { revokedUrls.push(u); };
-
-  const u8Ctor = Uint8Array as unknown as { fromBase64?: (s: string) => Uint8Array };
-  const origFromBase64 = u8Ctor.fromBase64;
-  let fromBase64Calls = 0;
-  u8Ctor.fromBase64 = (s: string) => {
-    fromBase64Calls++;
-    return new Uint8Array(Buffer.from(s, "base64"));
-  };
-
-  let deferF1 = false;
-  let resolveDeferredF1: ((v: { mimeType: string; base64: string }) => void) | null = null;
-
-  const ctl = plugin.createContextImages({
-    doc, win, getSessionId: () => "s1", pollMs: 100000,
-    fullCacheMaxEntries: 24,
-    fullCacheMaxBytes: 100, // 60 + 60 = 120 > 100 forces byte-budget eviction well below 24 entries
-    callAction: async (action: string, payload: Record<string, unknown>) => {
-      if (action === "sessions.contextMedia") {
-        return fakePage([{
-          turnId: "t1", ordinal: 1,
-          items: [{
-            index: 0, id: "call_cache", type: "tool_call", name: "mcp__kimi-cu__js",
-            media: [
-              { kind: "image", file_id: "f_1" },
-              { kind: "image", file_id: "f_2" },
-              { kind: "image", file_id: "f_3" },
-              { kind: "image", file_id: "f_huge" },
-            ],
-          }],
-        }], false, null);
-      }
-      if (payload.thumb === true) return { mimeType: "image/jpeg", base64: "AAAA" };
-      if (payload.fileId === "f_1") {
-        if (deferF1) return await new Promise(r => { resolveDeferredF1 = r; });
-        return { mimeType: "image/png", base64: b64_60("1") };
-      }
-      if (payload.fileId === "f_2") return { mimeType: "image/png", base64: b64_60("2") };
-      if (payload.fileId === "f_3") return { mimeType: "image/png", base64: b64_60("3") };
-      return { mimeType: "image/png", base64: b64_150 };
-    },
-  });
-
-  try {
-    ctl.start();
-    await new Promise(r => setTimeout(r, 25));
-    const strip = chat.querySelector(".ekd-side-strip")!;
-
-    // 1) Prefers Uint8Array.fromBase64 when available
-    strip.children[0]!.click(); // f_1 (60B) -> blob:test/lru-1
-    await new Promise(r => setTimeout(r, 20));
-    assert.equal(fromBase64Calls, 1, "Uint8Array.fromBase64 called when supported");
-    assert.equal(body.querySelector(".ekd-img-lb .lb-img")!.src, "blob:test/lru-1");
-
-    // 2) Fallback to atob when Uint8Array.fromBase64 is unavailable + byte-budget LRU evicts f_1 (60+60 > 100)
-    delete u8Ctor.fromBase64;
-    win.dispatchEvent(makeFakeEvt("keydown", { key: "ArrowRight" })); // f_2 (60B) -> blob:test/lru-2
-    await new Promise(r => setTimeout(r, 20));
-    assert.equal(fromBase64Calls, 1, "fallback decoded without Uint8Array.fromBase64");
-    assert.equal(body.querySelector(".ekd-img-lb .lb-img")!.src, "blob:test/lru-2");
-    assert.ok(revokedUrls.includes("blob:test/lru-1"), "byte-budget LRU evicted oldest 60B entry when total exceeded 100B");
-    assert.equal(revokedUrls.includes("blob:test/lru-2"), false, "active lightbox image stays valid");
-    win.dispatchEvent(makeFakeEvt("keydown", { key: "Escape" }));
-
-    // 3) Late/expired lightbox request (f_1) resolving after switching to f_3 must NOT decode/create/evict active f_3
-    deferF1 = true;
-    strip.children[0]!.click(); // f_1 starts & hangs
-    await new Promise(r => setTimeout(r, 15));
-    win.dispatchEvent(makeFakeEvt("keydown", { key: "ArrowRight" })); // f_2
-    win.dispatchEvent(makeFakeEvt("keydown", { key: "ArrowRight" })); // f_3 (60B) -> blob:test/lru-3
-    await new Promise(r => setTimeout(r, 20));
-    const activeSrc = body.querySelector(".ekd-img-lb .lb-img")!.src;
-    assert.equal(activeSrc, "blob:test/lru-3");
-    const createdBeforeLate = createdUrls.length;
-
-    // Resolve stale f_1 now -> aborted via anyWanted() before creating Blob URL or touching active f_3
-    resolveDeferredF1!({ mimeType: "image/png", base64: b64_60("1") });
-    await new Promise(r => setTimeout(r, 20));
-    assert.equal(createdUrls.length, createdBeforeLate, "abandoned lightbox request must not allocate Blob URL or evict cache");
-    assert.equal(revokedUrls.includes(activeSrc), false, "active lightbox image must never be revoked by stale request");
-
-    // 4) Even if an earlier slide's save action keeps f_1 alive while user switches to f_3, active f_3 is STILL protected until lightbox closes!
-    win.dispatchEvent(makeFakeEvt("keydown", { key: "Escape" }));
-    resolveDeferredF1 = null;
-    strip.children[0]!.click(); // f_1 hangs again
-    await new Promise(r => setTimeout(r, 10));
-    body.querySelector('.ekd-img-lb [data-act="save"]')!.click(); // keeps f_1 wanted via saveCur
-    win.dispatchEvent(makeFakeEvt("keydown", { key: "ArrowRight" })); // f_2
-    win.dispatchEvent(makeFakeEvt("keydown", { key: "ArrowRight" })); // f_3 (cached as activeSrc)
-    await new Promise(r => setTimeout(r, 15));
-    assert.equal(body.querySelector(".ekd-img-lb .lb-img")!.src, activeSrc);
-
-    resolveDeferredF1!({ mimeType: "image/png", base64: b64_60("1") });
-    await new Promise(r => setTimeout(r, 25));
-    assert.equal(revokedUrls.includes(activeSrc), false, "activeLbCacheKey protects displayed image even when over byte budget");
-
-    // Closing lightbox immediately reclaims over-budget entry
-    win.dispatchEvent(makeFakeEvt("keydown", { key: "Escape" }));
-    assert.ok(revokedUrls.includes(activeSrc), "closing lightbox evicts over-budget LRU entry");
-
-    // 5) Oversized single image (> fullCacheMaxBytes) renders as ephemeral URL and revokes on close
-    strip.children[3]!.click(); // f_huge (150B > 100B)
-    await new Promise(r => setTimeout(r, 20));
-    const hugeSrc = body.querySelector(".ekd-img-lb .lb-img")!.src;
-    assert.ok(hugeSrc.startsWith("blob:test/lru-"), "oversized image still displays in lightbox");
-    assert.equal(revokedUrls.includes(hugeSrc), false);
-    win.dispatchEvent(makeFakeEvt("keydown", { key: "Escape" }));
-    assert.ok(revokedUrls.includes(hugeSrc), "ephemeral URL revoked immediately on lightbox close");
-  } finally {
-    ctl.dispose();
-    if (origFromBase64 === undefined) delete u8Ctor.fromBase64;
-    else u8Ctor.fromBase64 = origFromBase64;
-    URL.createObjectURL = origCreateObj;
-    URL.revokeObjectURL = origRevokeObj;
-  }
-});
-
 test("fallback derives origin past leading user_message, unwrapped .activity-run honors sibling boundary, and multi-assistant turn avoids key collision & range bleed", async () => {
-  const { doc, body, win } = makeEnv();
+  const { native, doc, body, win } = makeEnv();
   const { chat } = mountChatShell(doc, body);
 
   // 1) Fallback synthetic msg_* turn with leading user_message at index 0 -> origin derived as 1
@@ -2162,7 +2001,7 @@ test("fallback derives origin past leading user_message, unwrapped .activity-run
 });
 
 test("live new tool row refreshes promptly out of 15s idle throttle without storming on permanently missing rows", async () => {
-  const { doc, body, win } = makeEnv();
+  const { native, doc, body, win } = makeEnv();
   const { chat } = mountChatShell(doc, body);
   chat.append(makeToolRow(doc, "call_init", 120));
 
@@ -2236,7 +2075,7 @@ test("live new tool row refreshes promptly out of 15s idle throttle without stor
 });
 
 test("stale epoch page failure does not block new session paging, persistent failures back off with cap & reset on success, and PLUGIN_CAPABILITY_DENIED stops repeated requests", async () => {
-  const { doc, body, win } = makeEnv();
+  const { native, doc, body, win } = makeEnv();
   const { chat } = mountChatShell(doc, body);
   chat.append(makeToolRow(doc, "call_s2_p3", 120));
 

@@ -138,6 +138,9 @@ func CheckOfficialIDSet(loaded map[string]map[string][]byte) error {
 // Keep one version-pinned history per plugin. When a package changes, move
 // its previous version and digest here. Never accept a hash for another version.
 var historicalDigests = map[string][]struct{ version, digest string }{
+	"kimicode-plus.context-images": {
+		{"1.0.5", "cfe8abfef37a730196e1e20a1f868346fa7e05795d98132504ce88c3adabe1f7"},
+	},
 	"kimicode-plus.accounts": {
 		{"1.1.0", "1131df902e18e31bfea060729499db82104bc3dc1b36c4c650605c20459acdab"},
 		{"1.1.1", "f8f422518d0a254de7769423fd186506cf4696b81d39f62e2d01bbfccaf5d32e"},
@@ -336,7 +339,7 @@ var CurrentOfficialDigests = map[string]string{
 	"kimicode-plus.agent-config":   "0b9ac0eefd5afee53465f4eed937d2b290072a7f7957c9d22d224d0ecdb50d58",
 	"kimicode-plus.browser-ext":    "04b146a1259c6155ec6dddd09168835a1a2a317a37e76b0543ace189a7bdc9dd",
 	"kimicode-plus.cache-guard":    "815c61a774945523503fc753b16906862bb7b1b0468089e9d4a585ed2e2ebc43",
-	"kimicode-plus.context-images": "cfe8abfef37a730196e1e20a1f868346fa7e05795d98132504ce88c3adabe1f7",
+	"kimicode-plus.context-images": "3c2ed4b997dcdf992fb106c4644991a101f60487034c1c84d81ae4cd95a9d83d",
 	"kimicode-plus.cockpit":        "43c86ecf330bcb7adf5a1c69d425db8470d5fb6baba6f268a244c98e81b316ce",
 	"kimicode-plus.diagnostics":    "8ab38443885bf0a0895914a7dddc6040c13ea7fc1d2f5ba80fab26736d31a5cb",
 	"kimicode-plus.guard":          "28bad8f91a7e1c13da46aa38af8724d60b9404db5caf6f4662c8ac5355899e4f",

@@ -1,31 +1,19 @@
 /* 由 plugins/context-images-src/build/bundle.mjs 生成 */
 
 // plugins/context-images-src/src/styles/context-images.css
-var context_images_default = ".ekd-side-strip{display:flex;align-items:center;gap:4px;flex:0 1 auto;min-width:0;max-width:45%;margin-inline-start:auto;height:20px;line-height:1;cursor:default}\n:is(.tool-line,.activity-run):has(> .ekd-side-strip){display:grid;grid-template-columns:minmax(0,1fr) fit-content(45%);column-gap:8px;align-items:center}\n:is(.tool-line,.activity-run):has(> .ekd-side-strip)>:not(.tl-head,.ar-head,.ar-top,.ekd-side-strip){grid-column:1/-1}\n:is(.tool-line,.activity-run)>.ekd-side-strip{grid-column:2;grid-row:1;max-width:100%}\n.ekd-side-strip .st-thumb{position:relative;display:block;box-sizing:border-box;padding:0;min-width:0;height:20px;border:1px solid var(--color-line,rgba(128,128,128,.3));border-radius:4px;overflow:hidden;background:var(--color-surface-sunken,rgba(128,128,128,.14));cursor:zoom-in;flex:0 1 auto}\n.ekd-side-strip .st-thumb:hover{border-color:var(--color-accent,#2563eb)}\n.ekd-side-strip .st-thumb:focus-visible{outline:none;box-shadow:0 0 0 2px color-mix(in srgb,var(--color-accent,#2563eb) 60%,transparent)}\n.ekd-side-strip .st-thumb img{display:block;width:100%;height:100%;object-fit:cover;object-position:top center}\n.ekd-side-strip .st-thumb.is-error{border-color:var(--color-danger,#c64b52)}\n.ekd-side-strip .st-thumb.is-error img{opacity:.25}\n.ekd-side-strip .st-err{position:absolute;top:2px;right:2px;min-width:13px;height:13px;padding:0 3px;border-radius:999px;background:var(--color-danger,#c64b52);color:#fff;font:700 9px/13px var(--font-ui,system-ui);text-align:center;pointer-events:none;z-index:2}\n.ekd-side-strip .st-single{width:36px}\n.ekd-side-strip .st-item{width:30px}\n.ekd-side-strip .st-veil{position:absolute;inset:0;background:rgba(15,17,21,.64);color:#fff;font-size:10px;font-weight:600;display:flex;align-items:center;justify-content:center;line-height:1;z-index:1}\n.ekd-ctx-float-root{display:contents;pointer-events:none}\n.ekd-hover-card{position:fixed;z-index:9570;width:256px;padding:5px;background:var(--color-surface-raised,var(--color-bg,#222));border:1px solid var(--color-line,rgba(128,128,128,.35));border-radius:9px;box-shadow:0 10px 30px rgba(0,0,0,.28);pointer-events:none;display:none}\n.ekd-hover-card img{display:block;width:100%;max-height:min(320px,45vh);object-fit:contain;border-radius:5px}\n.ekd-hover-card .cap{font:11px/1.4 var(--font-ui,system-ui);color:var(--color-text-muted,#999);padding:4px 2px 0;display:flex;justify-content:space-between;gap:8px}\n.ekd-img-lb{position:fixed;inset:0;z-index:9560;background:rgba(12,12,15,.86);display:flex;align-items:center;justify-content:center;pointer-events:auto;-webkit-app-region:no-drag;outline:none}\n.ekd-img-lb .lb-stage{width:88vw;height:76vh;display:flex;align-items:center;justify-content:center;position:relative}\n.ekd-img-lb .lb-img{max-width:100%;max-height:100%;object-fit:contain;border-radius:8px;box-shadow:0 18px 60px rgba(0,0,0,.45);background:#151518}\n.ekd-img-lb .lb-status{color:rgba(255,255,255,.78);font:13px/1.5 var(--font-ui,system-ui);padding:8px 14px;border-radius:8px;background:rgba(32,33,38,.88)}\n.ekd-img-lb .lb-bar{position:fixed;top:16px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:10px;background:rgba(32,33,38,.94);border:1px solid rgba(255,255,255,.14);border-radius:999px;padding:6px 12px;color:#eee;font:12.5px/1.4 var(--font-ui,system-ui)}\n.ekd-img-lb .lb-btn{border:1px solid rgba(255,255,255,.18);background:rgba(48,49,56,.95);color:#fff;border-radius:999px;padding:5px 11px;font-size:12px;cursor:pointer}\n.ekd-img-lb .lb-btn:hover{background:rgba(72,74,84,.95)}\n.ekd-img-lb .lb-btn:focus-visible{outline:none;box-shadow:0 0 0 2px var(--color-accent,#2563eb)}\n.ekd-img-lb .lb-close{position:fixed;top:16px;right:20px}\n.ekd-img-lb .lb-arrow{position:fixed;top:50%;transform:translateY(-50%);width:38px;height:38px;padding:0;border-radius:50%;font-size:20px}\n.ekd-img-lb .lb-prev{left:20px}.ekd-img-lb .lb-next{right:20px}\n.ekd-img-lb .lb-cap{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);color:rgba(255,255,255,.85);font:12px/1.4 var(--font-ui,system-ui);max-width:80vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.ekd-img-lb .lb-hint{position:fixed;bottom:38px;left:50%;transform:translateX(-50%);color:rgba(255,255,255,.55);font:11px/1.4 var(--font-ui,system-ui)}\n";
+var context_images_default = ".ekd-side-strip{display:flex;align-items:center;gap:4px;flex:0 1 auto;min-width:0;max-width:45%;margin-inline-start:auto;height:20px;line-height:1;cursor:default}\n:is(.tool-line,.activity-run):has(> .ekd-side-strip){display:grid;grid-template-columns:minmax(0,1fr) fit-content(45%);column-gap:8px;align-items:center}\n:is(.tool-line,.activity-run):has(> .ekd-side-strip)>:not(.tl-head,.ar-head,.ar-top,.ekd-side-strip){grid-column:1/-1}\n:is(.tool-line,.activity-run)>.ekd-side-strip{grid-column:2;grid-row:1;max-width:100%}\n.ekd-side-strip .st-thumb{position:relative;display:block;box-sizing:border-box;padding:0;min-width:0;height:20px;border:1px solid var(--color-line,rgba(128,128,128,.3));border-radius:4px;overflow:hidden;background:var(--color-surface-sunken,rgba(128,128,128,.14));cursor:zoom-in;flex:0 1 auto}\n.ekd-side-strip .st-thumb:hover{border-color:var(--color-accent,#2563eb)}\n.ekd-side-strip .st-thumb:focus-visible{outline:none;box-shadow:0 0 0 2px color-mix(in srgb,var(--color-accent,#2563eb) 60%,transparent)}\n.ekd-side-strip .st-thumb img{display:block;width:100%;height:100%;object-fit:cover;object-position:top center}\n.ekd-side-strip .st-thumb.is-error{border-color:var(--color-danger,#c64b52)}\n.ekd-side-strip .st-thumb.is-error img{opacity:.25}\n.ekd-side-strip .st-err{position:absolute;top:2px;right:2px;min-width:13px;height:13px;padding:0 3px;border-radius:999px;background:var(--color-danger,#c64b52);color:#fff;font:700 9px/13px var(--font-ui,system-ui);text-align:center;pointer-events:none;z-index:2}\n.ekd-side-strip .st-single{width:36px}\n.ekd-side-strip .st-item{width:30px}\n.ekd-side-strip .st-veil{position:absolute;inset:0;background:rgba(15,17,21,.64);color:#fff;font-size:10px;font-weight:600;display:flex;align-items:center;justify-content:center;line-height:1;z-index:1}\n.ekd-ctx-float-root{display:contents;pointer-events:none}\n.ekd-hover-card{position:fixed;z-index:9570;width:256px;padding:5px;background:var(--color-surface-raised,var(--color-bg,#222));border:1px solid var(--color-line,rgba(128,128,128,.35));border-radius:9px;box-shadow:0 10px 30px rgba(0,0,0,.28);pointer-events:none;display:none}\n.ekd-hover-card img{display:block;width:100%;max-height:min(320px,45vh);object-fit:contain;border-radius:5px}\n.ekd-hover-card .cap{font:11px/1.4 var(--font-ui,system-ui);color:var(--color-text-muted,#999);padding:4px 2px 0;display:flex;justify-content:space-between;gap:8px}\n.ekd-ctx-preview-notice{position:fixed;z-index:9570;max-width:280px;padding:8px 10px;border:1px solid var(--color-line,#777);border-radius:7px;background:var(--color-surface-raised,#222);color:var(--color-text,#eee);font:12px/1.4 var(--font-ui,system-ui);box-shadow:0 3px 12px #0004;pointer-events:none}\n";
 
 // plugins/context-images-src/src/ui/controller.js
 var NATIVE_IMAGE_TOOL_RE = /^read(?:[_-]?media(?:[_-]?file)?)?$/i;
 var SAFE_DATA_IMAGE_RE = /^data:(image\/(?:png|jpeg|jpg|gif|webp|bmp|avif));base64,/i;
-var KNOWN_IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|bmp|avif)$/i;
 var SPARE_LIMIT = 80;
 var REFRESH_MIN_MS = 5e3;
 var REFRESH_IDLE_MS = 15e3;
 var LIVE_REFRESH_MIN_MS = 1500;
 var INIT_RETRY_MS = 1500;
 var FAIL_BACKOFF_MAX_MS = 6e4;
-var DEFAULT_FULL_CACHE_ENTRIES = 24;
-var DEFAULT_FULL_CACHE_BYTES = 64 * 1024 * 1024;
 var DOM_OBSERVER_KEY = /* @__PURE__ */ Symbol.for("ekdp.dom-observer.v1");
 var AMBIGUOUS_TURN = /* @__PURE__ */ Symbol("ambiguous-turn");
-var MIME_EXT_MAP = {
-  "image/png": ".png",
-  "image/jpeg": ".jpg",
-  "image/jpg": ".jpg",
-  "image/webp": ".webp",
-  "image/gif": ".gif",
-  "image/bmp": ".bmp",
-  "image/avif": ".avif"
-};
 function isNativeImageTool(name) {
   const n = String(name || "").trim();
   return NATIVE_IMAGE_TOOL_RE.test(n) || n === "mcp__desktop_browser__run";
@@ -84,19 +72,6 @@ function parseSafeDataImage(url) {
   return { url, mimeType: mime };
 }
 var inlineRevision = 0;
-function decodeBase64Bytes(b64) {
-  if (typeof Uint8Array.fromBase64 === "function") {
-    try {
-      return Uint8Array.fromBase64(b64);
-    } catch {
-    }
-  }
-  const bin = atob(b64);
-  const len = bin.length;
-  const bytes = new Uint8Array(len);
-  for (let i = 0; i < len; i++) bytes[i] = bin.charCodeAt(i);
-  return bytes;
-}
 function itemImages(it, previous) {
   if (!it) return [];
   if (Array.isArray(it._imgs)) return it._imgs;
@@ -153,15 +128,6 @@ function groupIsOpen(ar, head) {
     ar.classList && ar.classList.contains("open") || head && (head.getAttribute("aria-expanded") === "true" || head.classList && head.classList.contains("open"))
   );
 }
-function sanitizeDownloadName(label, mimeType) {
-  const ext = MIME_EXT_MAP[String(mimeType || "").toLowerCase()] || ".png";
-  const cleaned = String(label || "image").trim().replace(/[\\/:*?"<>|\x00-\x1f]+/g, "_").replace(/^\.+/, "");
-  const base = cleaned || "image";
-  if (KNOWN_IMAGE_EXT_RE.test(base)) {
-    return base.replace(KNOWN_IMAGE_EXT_RE, ext);
-  }
-  return base + ext;
-}
 function hasManagedNode(node) {
   for (let cur = node; cur; cur = cur.parentNode || cur.parentElement) {
     if (typeof cur.getAttribute === "function" && cur.getAttribute("data-ekdp-managed") === "true") {
@@ -185,8 +151,6 @@ function createContextImages(opts = {}) {
   const doc = opts.doc || document;
   const win = opts.win || window;
   const pollMs = opts.pollMs ?? 800;
-  const fullCacheMaxEntries = opts.fullCacheMaxEntries ?? DEFAULT_FULL_CACHE_ENTRIES;
-  const fullCacheMaxBytes = opts.fullCacheMaxBytes ?? DEFAULT_FULL_CACHE_BYTES;
   const getSessionId = opts.getSessionId || (() => parseSessionIdFromWindow(win));
   const callAction = opts.callAction;
   let floatLayer = null;
@@ -202,12 +166,10 @@ function createContextImages(opts = {}) {
   const turnBaseMap = /* @__PURE__ */ new Map();
   const turnIndex = /* @__PURE__ */ new Map();
   const domTurnCache = /* @__PURE__ */ new Map();
-  const fullCache = /* @__PURE__ */ new Map();
   const thumbDataUrls = /* @__PURE__ */ new Map();
   const inflight = /* @__PURE__ */ new Map();
   const wasOpenRows = /* @__PURE__ */ new WeakSet();
   let latestPageTurnIds = /* @__PURE__ */ new Set();
-  let fullCacheBytes = 0;
   const mediaQueue = [];
   let mediaActive = 0;
   function makeStaleError() {
@@ -273,14 +235,11 @@ function createContextImages(opts = {}) {
   let hoverImg = null;
   let hoverTimer = null;
   let hoverAnchorBtn = null;
-  let lbEl = null;
-  let lbItems = [];
-  let lbIdx = 0;
-  let lbSeq = 0;
-  let lbPrevFocus = null;
-  let activeLbCacheKey = "";
-  let lbEphemeralUrl = "";
-  let lbLoaded = null;
+  const nativeOwner = /* @__PURE__ */ Symbol("context-images.preview");
+  let ownedNative = null;
+  let pendingNative = null;
+  let noticeEl = null;
+  let noticeTimer = null;
   let lastHoverKey = "";
   let modalOpen = false;
   let modalTimer = null;
@@ -364,7 +323,6 @@ function createContextImages(opts = {}) {
     for (const el of Array.from(doc.querySelectorAll(
       '.ui-dialog__overlay, .wizard, dialog[open], [role="dialog"][aria-modal="true"], [role="alertdialog"]'
     ))) {
-      if (el.classList && el.classList.contains("ekd-img-lb")) continue;
       if (el.closest && el.closest(".ekd-ctx-float-root")) continue;
       if (isBoxVisible(el)) return true;
     }
@@ -378,7 +336,7 @@ function createContextImages(opts = {}) {
     for (const entry of strips.values()) entry.el.style.visibility = open ? "hidden" : "";
     if (open) {
       hideHover();
-      closeLightbox();
+      clearPreviewNotice();
     } else if (!fromSync) {
       sync();
     }
@@ -398,15 +356,6 @@ function createContextImages(opts = {}) {
       const v = map.get(k);
       map.delete(k);
       if (v !== void 0 && onEvict) onEvict(v);
-    }
-  }
-  function evictFullCache(protectedKey = "") {
-    for (const [k, v] of fullCache) {
-      if (fullCache.size <= fullCacheMaxEntries && fullCacheBytes <= fullCacheMaxBytes) break;
-      if (k === activeLbCacheKey || k === protectedKey) continue;
-      fullCache.delete(k);
-      fullCacheBytes = Math.max(0, fullCacheBytes - (v && v.bytes || 0));
-      if (v && v.url) URL.revokeObjectURL(v.url);
     }
   }
   async function loadThumb(item, sid, epoch) {
@@ -433,86 +382,11 @@ function createContextImages(opts = {}) {
     inflight.set(iKey, p);
     try {
       return await p;
+    } catch (err) {
+      if (epoch === sessionEpoch && isPermissionDeniedError(err)) denyMedia();
+      throw err;
     } finally {
       if (inflight.get(iKey) === p) inflight.delete(iKey);
-    }
-  }
-  async function loadFull(item, sid, epoch, isStillWanted = null) {
-    if (item.dataUrl) {
-      return { url: item.dataUrl, mimeType: item.mimeType || "image/png", bytes: 0, ephemeral: false };
-    }
-    if (!sid || !item.fileId) throw new Error("missing-media-id");
-    const cKey = cacheKey(sid, item.key);
-    if (fullCache.has(cKey)) {
-      const v = fullCache.get(cKey);
-      fullCache.delete(cKey);
-      fullCache.set(cKey, v);
-      return v;
-    }
-    const iKey = `${epoch}\0${cKey}:f`;
-    const wantCheck = typeof isStillWanted === "function" ? isStillWanted : () => true;
-    const finalize = (raw) => {
-      if (!raw || !raw.ephemeral) return raw;
-      if (disposed || epoch !== sessionEpoch || !wantCheck()) throw makeStaleError();
-      const url = URL.createObjectURL(new Blob([raw.bytesBuf], { type: raw.mimeType }));
-      if (disposed || epoch !== sessionEpoch || !wantCheck()) {
-        URL.revokeObjectURL(url);
-        throw makeStaleError();
-      }
-      return { url, mimeType: raw.mimeType, bytes: raw.bytes, ephemeral: true };
-    };
-    const existing = inflight.get(iKey);
-    if (existing && existing.promise) {
-      existing.waiters.add(wantCheck);
-      try {
-        return finalize(await existing.promise);
-      } finally {
-        existing.waiters.delete(wantCheck);
-      }
-    }
-    const waiters = /* @__PURE__ */ new Set([wantCheck]);
-    const anyWanted = () => {
-      for (const fn of waiters) {
-        try {
-          if (fn()) return true;
-        } catch {
-        }
-      }
-      return false;
-    };
-    const p = (async () => {
-      const res = await withMediaSlot(epoch, () => {
-        if (disposed || epoch !== sessionEpoch || !anyWanted()) throw makeStaleError();
-        return callAction("sessions.mediaImage", { id: sid, fileId: item.fileId, thumb: false });
-      });
-      if (disposed || epoch !== sessionEpoch || !anyWanted()) throw makeStaleError();
-      const mime = String(res && res.mimeType || "image/png").toLowerCase();
-      const b64 = String(res && res.base64 || "");
-      if (!b64) throw new Error("empty-image");
-      const bytes = decodeBase64Bytes(b64);
-      if (disposed || epoch !== sessionEpoch || !anyWanted()) throw makeStaleError();
-      const byteLen = bytes.byteLength;
-      if (byteLen > fullCacheMaxBytes) {
-        return { url: "", bytesBuf: bytes, mimeType: mime, bytes: byteLen, ephemeral: true };
-      }
-      const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
-      if (disposed || epoch !== sessionEpoch || !anyWanted()) {
-        URL.revokeObjectURL(url);
-        throw makeStaleError();
-      }
-      const value = { url, mimeType: mime, bytes: byteLen, ephemeral: false };
-      fullCache.set(cKey, value);
-      fullCacheBytes += byteLen;
-      evictFullCache(cKey);
-      return value;
-    })();
-    const record = { promise: p, waiters };
-    inflight.set(iKey, record);
-    try {
-      return finalize(await p);
-    } finally {
-      waiters.delete(wantCheck);
-      if (inflight.get(iKey) === record) inflight.delete(iKey);
     }
   }
   function thumbTitle(item, idx, total, veil, failed) {
@@ -605,7 +479,7 @@ function createContextImages(opts = {}) {
       hideHover();
       const curImgs = entry.imgs;
       if (!curImgs || !curImgs.length) return;
-      openLightbox(curImgs, Math.min(slotIdx, curImgs.length - 1));
+      void openNativePreview(curImgs, Math.min(slotIdx, curImgs.length - 1), btn, () => entry.imgs);
     });
     btn.addEventListener("mouseenter", () => {
       const curImgs = entry.imgs;
@@ -663,8 +537,12 @@ function createContextImages(opts = {}) {
   function rowNativeSuppressed(row, it) {
     if (!isNativeImageTool(it && it.name)) return false;
     if (isRowOpen(row) || row.querySelector(":scope > .tl-body.open")) {
-      wasOpenRows.add(row);
-      return true;
+      const body = row.querySelector(":scope > .tl-body");
+      const images = Array.from(body?.querySelectorAll(".media-image-button img") || []);
+      const represented = itemImages(it).length === 1 && images.length === 1 && images[0].naturalWidth > 0 && isBoxVisible(images[0]);
+      if (represented) wasOpenRows.add(row);
+      else wasOpenRows.delete(row);
+      return represented;
     }
     if (!wasOpenRows.has(row)) return false;
     if (rowBodyHeight(row) > 2) return true;
@@ -716,8 +594,10 @@ function createContextImages(opts = {}) {
   }
   function clearSessionState(nextSid) {
     sessionEpoch++;
+    pendingNative = null;
     loadingSession = nextSid;
-    closeLightbox();
+    closeOwnedNative();
+    clearPreviewNotice();
     hideHover();
     flushStaleQueue();
     for (const entry of strips.values()) entry.el.remove();
@@ -898,9 +778,15 @@ function createContextImages(opts = {}) {
     }
     return { turn, index };
   }
+  function denyMedia() {
+    capabilityDenied = true;
+    clearSessionState(loadingSession);
+    thumbDataUrls.clear();
+    inflight.clear();
+  }
   function recordPageFailure(err) {
     if (isPermissionDeniedError(err)) {
-      capabilityDenied = true;
+      denyMedia();
       return;
     }
     pageFailCount++;
@@ -908,7 +794,7 @@ function createContextImages(opts = {}) {
   }
   function recordLatestFailure(err) {
     if (isPermissionDeniedError(err)) {
-      capabilityDenied = true;
+      denyMedia();
       return;
     }
     latestFailCount++;
@@ -1384,258 +1270,116 @@ function createContextImages(opts = {}) {
     hoverAnchorBtn = null;
     if (hoverEl) hoverEl.style.display = "none";
   }
-  function openLightbox(items, index) {
-    closeLightbox();
-    if (!items || !items.length) return;
-    ensureFloatLayer();
-    lbItems = items.slice();
-    lbIdx = Math.max(0, Math.min(index, lbItems.length - 1));
-    lbPrevFocus = doc.activeElement || null;
-    lbEl = mark(doc.createElement("div"));
-    lbEl.className = "ekd-img-lb";
-    lbEl.tabIndex = -1;
-    lbEl.setAttribute("role", "dialog");
-    lbEl.setAttribute("aria-modal", "true");
-    lbEl.setAttribute("aria-label", "图片预览");
-    const mkLbBtn = (cls, act, text, ariaLabel) => {
-      const b = mark(doc.createElement("button"));
-      b.type = "button";
-      b.className = cls;
-      b.setAttribute("data-act", act);
-      b.textContent = text;
-      if (ariaLabel) b.setAttribute("aria-label", ariaLabel);
-      return b;
-    };
-    const bar = mark(doc.createElement("div"));
-    bar.className = "lb-bar";
-    const posEl = mark(doc.createElement("span"));
-    posEl.className = "lb-pos";
-    bar.append(
-      mkLbBtn("lb-btn", "copy", "复制图片"),
-      mkLbBtn("lb-btn", "save", "保存到本地"),
-      posEl
-    );
-    const closeBtn = mkLbBtn("lb-btn lb-close", "close", "关闭 Esc");
-    const prevBtn = mkLbBtn("lb-btn lb-arrow lb-prev", "prev", "‹", "上一张");
-    const stage = mark(doc.createElement("div"));
-    stage.className = "lb-stage";
-    const lbImg = mark(doc.createElement("img"));
-    lbImg.className = "lb-img";
-    lbImg.alt = "";
-    lbImg.style.display = "none";
-    const lbStatus = mark(doc.createElement("div"));
-    lbStatus.className = "lb-status";
-    lbStatus.style.display = "none";
-    stage.append(lbImg, lbStatus);
-    const nextBtn = mkLbBtn("lb-btn lb-arrow lb-next", "next", "›", "下一张");
-    const hintEl = mark(doc.createElement("div"));
-    hintEl.className = "lb-hint";
-    hintEl.textContent = "← → 切换图片 · Esc 关闭";
-    const capEl = mark(doc.createElement("div"));
-    capEl.className = "lb-cap";
-    lbEl.append(bar, closeBtn, prevBtn, stage, nextBtn, hintEl, capEl);
-    lbEl.addEventListener("click", (ev) => {
-      if (ev.target === lbEl) {
-        closeLightbox();
-        return;
+  function nativeComponents(name) {
+    const root = doc.querySelector("#app")?._vnode;
+    const out = [], seen = /* @__PURE__ */ new Set();
+    const stack = [root];
+    while (stack.length && seen.size < 2e4) {
+      const v = stack.pop();
+      if (!v || typeof v !== "object" || seen.has(v)) continue;
+      seen.add(v);
+      if (Array.isArray(v)) {
+        for (const child of v) stack.push(child);
+        continue;
       }
-      const target = ev.target && ev.target.closest ? ev.target.closest("[data-act]") : null;
-      const act = target && target.getAttribute && target.getAttribute("data-act") || (target && target.dataset ? target.dataset.act : null);
-      if (act === "close") closeLightbox();
-      else if (act === "prev") step(-1);
-      else if (act === "next") step(1);
-      else if (act === "copy" && target) void copyCur(target);
-      else if (act === "save") saveCur();
-    });
-    floatLayer.append(lbEl);
-    win.addEventListener("keydown", onKey, true);
-    if (typeof closeBtn.focus === "function") closeBtn.focus();
-    else if (typeof lbEl.focus === "function") lbEl.focus();
-    void updateLb();
+      const c = v.component;
+      if (c && !c.isUnmounted && !c.isDeactivated) {
+        if ((c.type?.__name || c.type?.name) === name) out.push(c);
+        stack.push(c.subTree);
+      }
+      if (Array.isArray(v.children)) stack.push(v.children);
+      if (v.suspense?.activeBranch) stack.push(v.suspense.activeBranch);
+    }
+    return out;
   }
-  function closeLightbox() {
-    lbSeq++;
-    win.removeEventListener("keydown", onKey, true);
-    if (lbEl) {
-      lbEl.remove();
-      lbEl = null;
+  function clearPreviewNotice() {
+    if (noticeTimer !== null) {
+      clearTimeout(noticeTimer);
+      noticeTimer = null;
     }
-    lbItems = [];
-    lbIdx = 0;
-    if (lbEphemeralUrl) {
-      URL.revokeObjectURL(lbEphemeralUrl);
-      lbEphemeralUrl = "";
-    }
-    activeLbCacheKey = "";
-    lbLoaded = null;
-    evictFullCache("");
-    const prev = lbPrevFocus;
-    lbPrevFocus = null;
-    if (prev && prev.isConnected !== false && typeof prev.focus === "function") {
+    noticeEl?.remove();
+    noticeEl = null;
+  }
+  function previewUnavailable(btn, reason) {
+    clearPreviewNotice();
+    ensureFloatLayer();
+    noticeEl = mark(doc.createElement("div"));
+    noticeEl.className = "ekd-ctx-preview-notice";
+    noticeEl.setAttribute("role", "status");
+    noticeEl.textContent = reason;
+    floatLayer.append(noticeEl);
+    const rect = btn.getBoundingClientRect();
+    noticeEl.style.left = Math.max(8, Math.min((win.innerWidth || 1200) - 290, rect.left)) + "px";
+    noticeEl.style.top = Math.max(8, rect.bottom + 4) + "px";
+    noticeTimer = setTimeout(clearPreviewNotice, 4e3);
+  }
+  function closeOwnedNative() {
+    const owner = ownedNative;
+    ownedNative = null;
+    if (!owner) return;
+    const close = () => {
       try {
-        prev.focus();
+        const matches = nativeComponents("MediaLightbox").filter((c) => c.vnode?.props?.media?.[nativeOwner] === owner);
+        if (matches.length === 1 && typeof matches[0].vnode.props.onClose === "function") {
+          matches[0].vnode.props.onClose();
+        }
       } catch {
       }
-    }
+    };
+    close();
+    Promise.resolve().then(close);
   }
-  function step(d) {
-    if (!lbItems.length) return;
-    lbIdx = (lbIdx + d + lbItems.length) % lbItems.length;
-    void updateLb();
-  }
-  async function updateLb() {
-    const box = lbEl;
-    if (!box || !lbItems[lbIdx]) return;
-    const seq = ++lbSeq;
-    const sid = loadingSession;
-    const epoch = sessionEpoch;
-    const item = lbItems[lbIdx];
-    const cKey = cacheKey(sid, item.key);
-    if (lbEphemeralUrl) {
-      URL.revokeObjectURL(lbEphemeralUrl);
-      lbEphemeralUrl = "";
-    }
-    activeLbCacheKey = cKey;
-    lbLoaded = null;
-    evictFullCache(cKey);
-    const pos = box.querySelector(".lb-pos");
-    const cap = box.querySelector(".lb-cap");
-    const img = box.querySelector(".lb-img");
-    const status = box.querySelector(".lb-status");
-    if (pos) pos.textContent = `第 ${lbIdx + 1} / ${lbItems.length} 张`;
-    if (cap) cap.textContent = item.label;
-    if (img) {
-      img.style.display = "none";
-      img.src = "";
-    }
-    if (status) {
-      status.textContent = "加载原图中…";
-      status.style.display = "block";
-    }
-    const stillCurrent = () => !disposed && lbEl === box && box.isConnected && lbSeq === seq && epoch === sessionEpoch;
+  async function openNativePreview(items, index, btn, getItems) {
+    const sid = loadingSession, epoch = sessionEpoch;
+    const current = () => !disposed && !capabilityDenied && sid && epoch === sessionEpoch && String(getSessionId() || "").trim() === sid && btn.isConnected && items.length === getItems().length && items.every((it, i) => it.key === getItems()[i]?.key);
+    if (!current() || pendingNative || checkModal(true)) return;
+    const findPane = () => {
+      const matches = nativeComponents("ConversationPane").filter((c) => c.props?.sessionId === sid && c.vnode?.props?.["session-id"] === sid && (c.subTree?.el?.contains?.(btn) || c.vnode?.el?.contains?.(btn)) && typeof c.vnode?.props?.onOpenMedia === "function");
+      return matches.length === 1 ? matches[0] : null;
+    };
+    let pane;
     try {
-      const loaded = await loadFull(item, sid, epoch, stillCurrent);
-      if (!stillCurrent()) {
-        if (loaded && loaded.ephemeral && loaded.url) URL.revokeObjectURL(loaded.url);
-        return;
-      }
-      if (loaded.ephemeral) {
-        lbEphemeralUrl = loaded.url;
-        activeLbCacheKey = "";
-      } else {
-        activeLbCacheKey = cKey;
-      }
-      lbLoaded = { key: cKey, url: loaded.url, mimeType: loaded.mimeType, ephemeral: Boolean(loaded.ephemeral) };
-      if (img) {
-        img.src = loaded.url;
-        img.style.display = "block";
-      }
-      if (status) status.style.display = "none";
+      if (nativeComponents("MediaLightbox").length) return;
+      pane = findPane();
+      if (!pane) throw new Error("native-viewer-unavailable");
     } catch {
-      if (!stillCurrent()) return;
-      if (status) {
-        status.textContent = "图片加载失败";
-        status.style.display = "block";
-      }
+      previewUnavailable(btn, "当前官方客户端不支持此图片预览入口，请升级 Kimi Code 或展开工具结果查看。");
+      return;
     }
-  }
-  async function copyCur(btn) {
-    const item = lbItems[lbIdx];
-    if (!item) return;
-    const sid = loadingSession;
-    const epoch = sessionEpoch;
-    const cKey = cacheKey(sid, item.key);
-    let ownedEphemeralUrl = "";
-    try {
-      const loaded = lbLoaded && lbLoaded.key === cKey ? lbLoaded : await loadFull(item, sid, epoch);
-      if (loaded !== lbLoaded && loaded.ephemeral && loaded.url) ownedEphemeralUrl = loaded.url;
-      if (disposed || epoch !== sessionEpoch) return;
-      const blob = await (await fetch(loaded.url)).blob();
-      const pngBlob = blob.type === "image/png" ? blob : await new Promise((resolve) => {
-        createImageBitmap(blob).then((bmp) => {
-          try {
-            const c = doc.createElement("canvas");
-            c.width = bmp.width;
-            c.height = bmp.height;
-            const ctx2d = c.getContext("2d");
-            if (ctx2d) ctx2d.drawImage(bmp, 0, 0);
-            c.toBlob((b) => resolve(b), "image/png");
-          } finally {
-            if (typeof bmp.close === "function") bmp.close();
-          }
-        }).catch(() => resolve(null));
-      });
-      if (!pngBlob) throw new Error("png-convert-failed");
-      if (!navigator || !navigator.clipboard || typeof navigator.clipboard.write !== "function" || typeof ClipboardItem !== "function") {
-        throw new Error("clipboard-unavailable");
+    const owner = /* @__PURE__ */ Symbol("native-preview-instance");
+    const images = items.map((item) => {
+      if (item.fileId && /^[A-Za-z0-9_-]{3,160}$/.test(item.fileId)) {
+        return { kind: "image", url: "", name: item.label, fileId: item.fileId, sessionId: sid, [nativeOwner]: owner };
       }
-      await navigator.clipboard.write([new ClipboardItem({ "image/png": pngBlob })]);
-      if (disposed || !btn.isConnected) return;
-      btn.textContent = "已复制";
-      setTimeout(() => {
-        if (!disposed && btn.isConnected) btn.textContent = "复制图片";
-      }, 1200);
-    } catch {
-      if (disposed || !btn.isConnected) return;
-      btn.textContent = "复制失败";
-      setTimeout(() => {
-        if (!disposed && btn.isConnected) btn.textContent = "复制图片";
-      }, 1200);
-    } finally {
-      if (ownedEphemeralUrl) URL.revokeObjectURL(ownedEphemeralUrl);
-    }
-  }
-  function saveCur() {
-    const item = lbItems[lbIdx];
-    if (!item) return;
-    const sid = loadingSession;
-    const epoch = sessionEpoch;
-    const cKey = cacheKey(sid, item.key);
-    const loadPromise = lbLoaded && lbLoaded.key === cKey ? Promise.resolve(lbLoaded) : loadFull(item, sid, epoch);
-    void loadPromise.then((loaded) => {
-      const ownedEphemeral = loaded !== lbLoaded && loaded.ephemeral && loaded.url ? loaded.url : "";
-      if (disposed || epoch !== sessionEpoch) {
-        if (ownedEphemeral) URL.revokeObjectURL(ownedEphemeral);
-        return;
-      }
-      const a = mark(doc.createElement("a"));
-      a.href = loaded.url;
-      a.download = sanitizeDownloadName(item.label, loaded.mimeType);
-      doc.body.append(a);
-      a.click();
-      a.remove();
-      if (ownedEphemeral) setTimeout(() => URL.revokeObjectURL(ownedEphemeral), 1e3);
-    }).catch(() => {
+      const safe = parseSafeDataImage(item.dataUrl);
+      if (safe) return { kind: "image", url: safe.url, name: item.label, mimeType: safe.mimeType, [nativeOwner]: owner };
+      return null;
     });
-  }
-  function onKey(ev) {
-    if (!lbEl) return;
-    if (ev.key === "Escape") {
-      ev.preventDefault();
-      ev.stopPropagation();
-      closeLightbox();
+    if (images.some((image) => !image) || !images[index]) {
+      previewUnavailable(btn, "图片引用无效，无法打开原图。");
       return;
     }
-    if (ev.key === "ArrowLeft") {
-      ev.preventDefault();
-      ev.stopPropagation();
-      step(-1);
-      return;
-    }
-    if (ev.key === "ArrowRight") {
-      ev.preventDefault();
-      ev.stopPropagation();
-      step(1);
-      return;
-    }
-    if (ev.key === "Tab") {
-      const buttons = Array.from(lbEl.querySelectorAll("button"));
-      if (!buttons.length) return;
-      const curIdx = buttons.indexOf(doc.activeElement);
-      const nextIdx = ev.shiftKey ? curIdx <= 0 ? buttons.length - 1 : curIdx - 1 : curIdx < 0 || curIdx >= buttons.length - 1 ? 0 : curIdx + 1;
-      ev.preventDefault();
-      ev.stopPropagation();
-      if (typeof buttons[nextIdx].focus === "function") buttons[nextIdx].focus();
+    pendingNative = owner;
+    try {
+      const gate = await callAction("sessions.contextMedia", { id: sid, size: 1 });
+      if (pendingNative !== owner || !current()) return;
+      if (gate?.sessionId !== sid) throw new Error("native-media-session-mismatch");
+      if (findPane() !== pane || nativeComponents("MediaLightbox").length || checkModal(true)) return;
+      clearPreviewNotice();
+      ownedNative = owner;
+      pane.vnode.props.onOpenMedia({ media: images[index], images, imageIndex: index });
+      await Promise.resolve();
+    } catch (err) {
+      if (epoch !== sessionEpoch || disposed) return;
+      if (isPermissionDeniedError(err)) {
+        denyMedia();
+        return;
+      }
+      if (!current()) return;
+      if (ownedNative === owner) closeOwnedNative();
+      previewUnavailable(btn, "官方图片预览打开失败，请展开工具结果查看。");
+    } finally {
+      if (pendingNative === owner) pendingNative = null;
     }
   }
   function attachObservers() {
@@ -1706,6 +1450,7 @@ function createContextImages(opts = {}) {
     dispose() {
       if (disposed) return;
       disposed = true;
+      pendingNative = null;
       sessionEpoch++;
       flushStaleQueue();
       if (pollTimer !== null) clearInterval(pollTimer);
@@ -1727,16 +1472,12 @@ function createContextImages(opts = {}) {
         doc.removeEventListener("transitionend", onTransitionEvent, true);
         doc.removeEventListener("animationend", onTransitionEvent, true);
       }
-      closeLightbox();
+      closeOwnedNative();
+      clearPreviewNotice();
       hideHover();
       for (const entry of strips.values()) entry.el.remove();
       strips.clear();
       spare.clear();
-      for (const cached of fullCache.values()) {
-        if (cached && cached.url) URL.revokeObjectURL(cached.url);
-      }
-      fullCache.clear();
-      fullCacheBytes = 0;
       thumbDataUrls.clear();
       inflight.clear();
       itemMap.clear();

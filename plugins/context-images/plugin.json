@@ -1,10 +1,10 @@
 {
   "id": "kimicode-plus.context-images",
   "name": "图片侧边预览",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "minCoreVersion": "0.2.37",
   "apiVersion": 2,
-  "description": "把工具结果里原本被折叠或过滤隐藏的图片以缩略图显示在对应工具行或折叠组右侧，悬停看预览卡，点击看大图、左右切换、复制或保存。",
+  "description": "把工具结果里原本被折叠或过滤隐藏的图片以缩略图显示在对应工具行或折叠组右侧，悬停看预览卡，点击交给官方图片预览。",
   "author": "KimiCode+",
   "license": "MIT",
   "hostVersions": [

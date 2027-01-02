@@ -1,26 +1,13 @@
 const NATIVE_IMAGE_TOOL_RE = /^read(?:[_-]?media(?:[_-]?file)?)?$/i;
 const SAFE_DATA_IMAGE_RE = /^data:(image\/(?:png|jpeg|jpg|gif|webp|bmp|avif));base64,/i;
-const KNOWN_IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|bmp|avif)$/i;
 const SPARE_LIMIT = 80;
 const REFRESH_MIN_MS = 5000;
 const REFRESH_IDLE_MS = 15000;
 const LIVE_REFRESH_MIN_MS = 1500;
 const INIT_RETRY_MS = 1500;
 const FAIL_BACKOFF_MAX_MS = 60000;
-const DEFAULT_FULL_CACHE_ENTRIES = 24;
-const DEFAULT_FULL_CACHE_BYTES = 64 * 1024 * 1024;
 const DOM_OBSERVER_KEY = Symbol.for("ekdp.dom-observer.v1");
 const AMBIGUOUS_TURN = Symbol("ambiguous-turn");
-
-const MIME_EXT_MAP = {
-  "image/png": ".png",
-  "image/jpeg": ".jpg",
-  "image/jpg": ".jpg",
-  "image/webp": ".webp",
-  "image/gif": ".gif",
-  "image/bmp": ".bmp",
-  "image/avif": ".avif",
-};
 
 function isNativeImageTool(name) {
   const n = String(name || "").trim();
@@ -91,19 +78,6 @@ function parseSafeDataImage(url) {
 
 let inlineRevision = 0;
 
-function decodeBase64Bytes(b64) {
-  if (typeof Uint8Array.fromBase64 === "function") {
-    try {
-      return Uint8Array.fromBase64(b64);
-    } catch {}
-  }
-  const bin = atob(b64);
-  const len = bin.length;
-  const bytes = new Uint8Array(len);
-  for (let i = 0; i < len; i++) bytes[i] = bin.charCodeAt(i);
-  return bytes;
-}
-
 function itemImages(it, previous) {
   if (!it) return [];
   if (Array.isArray(it._imgs)) return it._imgs;
@@ -169,19 +143,6 @@ function groupIsOpen(ar, head) {
   );
 }
 
-function sanitizeDownloadName(label, mimeType) {
-  const ext = MIME_EXT_MAP[String(mimeType || "").toLowerCase()] || ".png";
-  const cleaned = String(label || "image")
-    .trim()
-    .replace(/[\\/:*?"<>|\x00-\x1f]+/g, "_")
-    .replace(/^\.+/, "");
-  const base = cleaned || "image";
-  if (KNOWN_IMAGE_EXT_RE.test(base)) {
-    return base.replace(KNOWN_IMAGE_EXT_RE, ext);
-  }
-  return base + ext;
-}
-
 function hasManagedNode(node) {
   for (let cur = node; cur; cur = cur.parentNode || cur.parentElement) {
     if (typeof cur.getAttribute === "function" && cur.getAttribute("data-ekdp-managed") === "true") {
@@ -208,8 +169,6 @@ export function createContextImages(opts = {}) {
   const doc = opts.doc || document;
   const win = opts.win || window;
   const pollMs = opts.pollMs ?? 800;
-  const fullCacheMaxEntries = opts.fullCacheMaxEntries ?? DEFAULT_FULL_CACHE_ENTRIES;
-  const fullCacheMaxBytes = opts.fullCacheMaxBytes ?? DEFAULT_FULL_CACHE_BYTES;
   const getSessionId = opts.getSessionId || (() => parseSessionIdFromWindow(win));
   const callAction = opts.callAction;
 
@@ -226,12 +185,10 @@ export function createContextImages(opts = {}) {
   const turnBaseMap = new Map();
   const turnIndex = new Map();
   const domTurnCache = new Map();
-  const fullCache = new Map();
   const thumbDataUrls = new Map();
   const inflight = new Map();
   const wasOpenRows = new WeakSet();
   let latestPageTurnIds = new Set();
-  let fullCacheBytes = 0;
 
   const mediaQueue = [];
   let mediaActive = 0;
@@ -306,14 +263,11 @@ export function createContextImages(opts = {}) {
   let hoverImg = null;
   let hoverTimer = null;
   let hoverAnchorBtn = null;
-  let lbEl = null;
-  let lbItems = [];
-  let lbIdx = 0;
-  let lbSeq = 0;
-  let lbPrevFocus = null;
-  let activeLbCacheKey = "";
-  let lbEphemeralUrl = "";
-  let lbLoaded = null;
+  const nativeOwner = Symbol("context-images.preview");
+  let ownedNative = null;
+  let pendingNative = null;
+  let noticeEl = null;
+  let noticeTimer = null;
   let lastHoverKey = "";
   let modalOpen = false;
   let modalTimer = null;
@@ -401,7 +355,6 @@ export function createContextImages(opts = {}) {
     for (const el of Array.from(doc.querySelectorAll(
       '.ui-dialog__overlay, .wizard, dialog[open], [role="dialog"][aria-modal="true"], [role="alertdialog"]',
     ))) {
-      if (el.classList && el.classList.contains("ekd-img-lb")) continue;
       if (el.closest && el.closest(".ekd-ctx-float-root")) continue;
       if (isBoxVisible(el)) return true;
     }
@@ -416,7 +369,7 @@ export function createContextImages(opts = {}) {
     for (const entry of strips.values()) entry.el.style.visibility = open ? "hidden" : "";
     if (open) {
       hideHover();
-      closeLightbox();
+      clearPreviewNotice();
     } else if (!fromSync) {
       sync();
     }
@@ -438,16 +391,6 @@ export function createContextImages(opts = {}) {
       const v = map.get(k);
       map.delete(k);
       if (v !== undefined && onEvict) onEvict(v);
-    }
-  }
-
-  function evictFullCache(protectedKey = "") {
-    for (const [k, v] of fullCache) {
-      if (fullCache.size <= fullCacheMaxEntries && fullCacheBytes <= fullCacheMaxBytes) break;
-      if (k === activeLbCacheKey || k === protectedKey) continue;
-      fullCache.delete(k);
-      fullCacheBytes = Math.max(0, fullCacheBytes - ((v && v.bytes) || 0));
-      if (v && v.url) URL.revokeObjectURL(v.url);
     }
   }
 
@@ -475,84 +418,11 @@ export function createContextImages(opts = {}) {
     inflight.set(iKey, p);
     try {
       return await p;
+    } catch (err) {
+      if (epoch === sessionEpoch && isPermissionDeniedError(err)) denyMedia();
+      throw err;
     } finally {
       if (inflight.get(iKey) === p) inflight.delete(iKey);
-    }
-  }
-
-  async function loadFull(item, sid, epoch, isStillWanted = null) {
-    if (item.dataUrl) {
-      return { url: item.dataUrl, mimeType: item.mimeType || "image/png", bytes: 0, ephemeral: false };
-    }
-    if (!sid || !item.fileId) throw new Error("missing-media-id");
-    const cKey = cacheKey(sid, item.key);
-    if (fullCache.has(cKey)) {
-      const v = fullCache.get(cKey);
-      fullCache.delete(cKey);
-      fullCache.set(cKey, v);
-      return v;
-    }
-    const iKey = `${epoch}\0${cKey}:f`;
-    const wantCheck = typeof isStillWanted === "function" ? isStillWanted : () => true;
-    const finalize = raw => {
-      if (!raw || !raw.ephemeral) return raw;
-      if (disposed || epoch !== sessionEpoch || !wantCheck()) throw makeStaleError();
-      const url = URL.createObjectURL(new Blob([raw.bytesBuf], { type: raw.mimeType }));
-      if (disposed || epoch !== sessionEpoch || !wantCheck()) {
-        URL.revokeObjectURL(url);
-        throw makeStaleError();
-      }
-      return { url, mimeType: raw.mimeType, bytes: raw.bytes, ephemeral: true };
-    };
-    const existing = inflight.get(iKey);
-    if (existing && existing.promise) {
-      existing.waiters.add(wantCheck);
-      try {
-        return finalize(await existing.promise);
-      } finally {
-        existing.waiters.delete(wantCheck);
-      }
-    }
-    const waiters = new Set([wantCheck]);
-    const anyWanted = () => {
-      for (const fn of waiters) {
-        try { if (fn()) return true; } catch {}
-      }
-      return false;
-    };
-    const p = (async () => {
-      const res = await withMediaSlot(epoch, () => {
-        if (disposed || epoch !== sessionEpoch || !anyWanted()) throw makeStaleError();
-        return callAction("sessions.mediaImage", { id: sid, fileId: item.fileId, thumb: false });
-      });
-      if (disposed || epoch !== sessionEpoch || !anyWanted()) throw makeStaleError();
-      const mime = String((res && res.mimeType) || "image/png").toLowerCase();
-      const b64 = String((res && res.base64) || "");
-      if (!b64) throw new Error("empty-image");
-      const bytes = decodeBase64Bytes(b64);
-      if (disposed || epoch !== sessionEpoch || !anyWanted()) throw makeStaleError();
-      const byteLen = bytes.byteLength;
-      if (byteLen > fullCacheMaxBytes) {
-        return { url: "", bytesBuf: bytes, mimeType: mime, bytes: byteLen, ephemeral: true };
-      }
-      const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
-      if (disposed || epoch !== sessionEpoch || !anyWanted()) {
-        URL.revokeObjectURL(url);
-        throw makeStaleError();
-      }
-      const value = { url, mimeType: mime, bytes: byteLen, ephemeral: false };
-      fullCache.set(cKey, value);
-      fullCacheBytes += byteLen;
-      evictFullCache(cKey);
-      return value;
-    })();
-    const record = { promise: p, waiters };
-    inflight.set(iKey, record);
-    try {
-      return finalize(await p);
-    } finally {
-      waiters.delete(wantCheck);
-      if (inflight.get(iKey) === record) inflight.delete(iKey);
     }
   }
 
@@ -651,7 +521,7 @@ export function createContextImages(opts = {}) {
       hideHover();
       const curImgs = entry.imgs;
       if (!curImgs || !curImgs.length) return;
-      openLightbox(curImgs, Math.min(slotIdx, curImgs.length - 1));
+      void openNativePreview(curImgs, Math.min(slotIdx, curImgs.length - 1), btn, () => entry.imgs);
     });
     btn.addEventListener("mouseenter", () => {
       const curImgs = entry.imgs;
@@ -712,8 +582,15 @@ export function createContextImages(opts = {}) {
   function rowNativeSuppressed(row, it) {
     if (!isNativeImageTool(it && it.name)) return false;
     if (isRowOpen(row) || row.querySelector(":scope > .tl-body.open")) {
-      wasOpenRows.add(row);
-      return true;
+      const body = row.querySelector(":scope > .tl-body");
+      // A tool name alone does not establish that the native result has an
+      // image. Keep the entry during loading/failure and multi-media results.
+      const images = Array.from(body?.querySelectorAll(".media-image-button img") || []);
+      const represented = itemImages(it).length === 1 && images.length === 1 &&
+        images[0].naturalWidth > 0 && isBoxVisible(images[0]);
+      if (represented) wasOpenRows.add(row);
+      else wasOpenRows.delete(row);
+      return represented;
     }
     if (!wasOpenRows.has(row)) return false;
     if (rowBodyHeight(row) > 2) return true;
@@ -768,8 +645,10 @@ export function createContextImages(opts = {}) {
 
   function clearSessionState(nextSid) {
     sessionEpoch++;
+    pendingNative = null;
     loadingSession = nextSid;
-    closeLightbox();
+    closeOwnedNative();
+    clearPreviewNotice();
     hideHover();
     flushStaleQueue();
     for (const entry of strips.values()) entry.el.remove();
@@ -962,9 +841,16 @@ export function createContextImages(opts = {}) {
     return { turn, index };
   }
 
+  function denyMedia() {
+    capabilityDenied = true;
+    clearSessionState(loadingSession);
+    thumbDataUrls.clear();
+    inflight.clear();
+  }
+
   function recordPageFailure(err) {
     if (isPermissionDeniedError(err)) {
-      capabilityDenied = true;
+      denyMedia();
       return;
     }
     pageFailCount++;
@@ -973,7 +859,7 @@ export function createContextImages(opts = {}) {
 
   function recordLatestFailure(err) {
     if (isPermissionDeniedError(err)) {
-      capabilityDenied = true;
+      denyMedia();
       return;
     }
     latestFailCount++;
@@ -1477,257 +1363,129 @@ export function createContextImages(opts = {}) {
     if (hoverEl) hoverEl.style.display = "none";
   }
 
-  function openLightbox(items, index) {
-    closeLightbox();
-    if (!items || !items.length) return;
+  // Resolve only the mounted official Vue components, by semantic names and
+  // declared event props, never minified bindings or an arbitrary DOM callback.
+  // Feature detection is deliberately fail-closed on a changed host.
+  function nativeComponents(name) {
+    const root = doc.querySelector("#app")?._vnode;
+    const out = [], seen = new Set();
+    const stack = [root];
+    while (stack.length && seen.size < 20000) {
+      const v = stack.pop();
+      if (!v || typeof v !== "object" || seen.has(v)) continue;
+      seen.add(v);
+      if (Array.isArray(v)) { for (const child of v) stack.push(child); continue; }
+      const c = v.component;
+      if (c && !c.isUnmounted && !c.isDeactivated) {
+        if ((c.type?.__name || c.type?.name) === name) out.push(c);
+        stack.push(c.subTree);
+      }
+      if (Array.isArray(v.children)) stack.push(v.children);
+      if (v.suspense?.activeBranch) stack.push(v.suspense.activeBranch);
+    }
+    return out;
+  }
+
+  function clearPreviewNotice() {
+    if (noticeTimer !== null) { clearTimeout(noticeTimer); noticeTimer = null; }
+    noticeEl?.remove();
+    noticeEl = null;
+  }
+
+  function previewUnavailable(btn, reason) {
+    clearPreviewNotice();
     ensureFloatLayer();
-    lbItems = items.slice();
-    lbIdx = Math.max(0, Math.min(index, lbItems.length - 1));
-    lbPrevFocus = doc.activeElement || null;
-    lbEl = mark(doc.createElement("div"));
-    lbEl.className = "ekd-img-lb";
-    lbEl.tabIndex = -1;
-    lbEl.setAttribute("role", "dialog");
-    lbEl.setAttribute("aria-modal", "true");
-    lbEl.setAttribute("aria-label", "图片预览");
-    const mkLbBtn = (cls, act, text, ariaLabel) => {
-      const b = mark(doc.createElement("button"));
-      b.type = "button";
-      b.className = cls;
-      b.setAttribute("data-act", act);
-      b.textContent = text;
-      if (ariaLabel) b.setAttribute("aria-label", ariaLabel);
-      return b;
+    noticeEl = mark(doc.createElement("div"));
+    noticeEl.className = "ekd-ctx-preview-notice";
+    noticeEl.setAttribute("role", "status");
+    noticeEl.textContent = reason;
+    floatLayer.append(noticeEl);
+    const rect = btn.getBoundingClientRect();
+    noticeEl.style.left = Math.max(8, Math.min((win.innerWidth || 1200) - 290, rect.left)) + "px";
+    noticeEl.style.top = Math.max(8, rect.bottom + 4) + "px";
+    noticeTimer = setTimeout(clearPreviewNotice, 4000);
+  }
+
+  function closeOwnedNative() {
+    const owner = ownedNative;
+    ownedNative = null;
+    if (!owner) return;
+    const close = () => {
+      try {
+        // The original callback updates Vue asynchronously. Check identity on
+        // the official modal's media prop so a replacement native viewer is
+        // never closed even when it shows the same file.
+        const matches = nativeComponents("MediaLightbox").filter(c =>
+          c.vnode?.props?.media?.[nativeOwner] === owner);
+        if (matches.length === 1 && typeof matches[0].vnode.props.onClose === "function") {
+          matches[0].vnode.props.onClose();
+        }
+      } catch {}
     };
-    const bar = mark(doc.createElement("div"));
-    bar.className = "lb-bar";
-    const posEl = mark(doc.createElement("span"));
-    posEl.className = "lb-pos";
-    bar.append(
-      mkLbBtn("lb-btn", "copy", "复制图片"),
-      mkLbBtn("lb-btn", "save", "保存到本地"),
-      posEl,
-    );
-    const closeBtn = mkLbBtn("lb-btn lb-close", "close", "关闭 Esc");
-    const prevBtn = mkLbBtn("lb-btn lb-arrow lb-prev", "prev", "‹", "上一张");
-    const stage = mark(doc.createElement("div"));
-    stage.className = "lb-stage";
-    const lbImg = mark(doc.createElement("img"));
-    lbImg.className = "lb-img";
-    lbImg.alt = "";
-    lbImg.style.display = "none";
-    const lbStatus = mark(doc.createElement("div"));
-    lbStatus.className = "lb-status";
-    lbStatus.style.display = "none";
-    stage.append(lbImg, lbStatus);
-    const nextBtn = mkLbBtn("lb-btn lb-arrow lb-next", "next", "›", "下一张");
-    const hintEl = mark(doc.createElement("div"));
-    hintEl.className = "lb-hint";
-    hintEl.textContent = "← → 切换图片 · Esc 关闭";
-    const capEl = mark(doc.createElement("div"));
-    capEl.className = "lb-cap";
-    lbEl.append(bar, closeBtn, prevBtn, stage, nextBtn, hintEl, capEl);
-    lbEl.addEventListener("click", ev => {
-      if (ev.target === lbEl) { closeLightbox(); return; }
-      const target = ev.target && ev.target.closest ? ev.target.closest("[data-act]") : null;
-      const act = (target && target.getAttribute && target.getAttribute("data-act"))
-        || (target && target.dataset ? target.dataset.act : null);
-      if (act === "close") closeLightbox();
-      else if (act === "prev") step(-1);
-      else if (act === "next") step(1);
-      else if (act === "copy" && target) void copyCur(target);
-      else if (act === "save") saveCur();
+    close();
+    Promise.resolve().then(close);
+  }
+
+  async function openNativePreview(items, index, btn, getItems) {
+    const sid = loadingSession, epoch = sessionEpoch;
+    const current = () => !disposed && !capabilityDenied && sid && epoch === sessionEpoch &&
+      String(getSessionId() || "").trim() === sid && btn.isConnected &&
+      items.length === getItems().length && items.every((it, i) => it.key === getItems()[i]?.key);
+    if (!current() || pendingNative || checkModal(true)) return;
+    const findPane = () => {
+      const matches = nativeComponents("ConversationPane").filter(c =>
+        c.props?.sessionId === sid && c.vnode?.props?.["session-id"] === sid &&
+        (c.subTree?.el?.contains?.(btn) || c.vnode?.el?.contains?.(btn)) &&
+        typeof c.vnode?.props?.onOpenMedia === "function");
+      return matches.length === 1 ? matches[0] : null;
+    };
+    let pane;
+    try {
+      if (nativeComponents("MediaLightbox").length) return;
+      pane = findPane();
+      if (!pane) throw new Error("native-viewer-unavailable");
+    } catch {
+      previewUnavailable(btn, "当前官方客户端不支持此图片预览入口，请升级 Kimi Code 或展开工具结果查看。");
+      return;
+    }
+    const owner = Symbol("native-preview-instance");
+    const images = items.map(item => {
+      // File IDs come from sessions.contextMedia for this session only.
+      // Native getSessionMediaBlob owns fetch/abort/object URL and slide lazy
+      // loading. Never send a thumbnail as originImg or file URL.
+      if (item.fileId && /^[A-Za-z0-9_-]{3,160}$/.test(item.fileId)) {
+        return { kind: "image", url: "", name: item.label, fileId: item.fileId, sessionId: sid, [nativeOwner]: owner };
+      }
+      const safe = parseSafeDataImage(item.dataUrl);
+      if (safe) return { kind: "image", url: safe.url, name: item.label, mimeType: safe.mimeType, [nativeOwner]: owner };
+      return null;
     });
-    floatLayer.append(lbEl);
-    win.addEventListener("keydown", onKey, true);
-    if (typeof closeBtn.focus === "function") closeBtn.focus();
-    else if (typeof lbEl.focus === "function") lbEl.focus();
-    void updateLb();
-  }
-
-  function closeLightbox() {
-    lbSeq++;
-    win.removeEventListener("keydown", onKey, true);
-    if (lbEl) { lbEl.remove(); lbEl = null; }
-    lbItems = [];
-    lbIdx = 0;
-    if (lbEphemeralUrl) {
-      URL.revokeObjectURL(lbEphemeralUrl);
-      lbEphemeralUrl = "";
+    if (images.some(image => !image) || !images[index]) {
+      previewUnavailable(btn, "图片引用无效，无法打开原图。");
+      return;
     }
-    activeLbCacheKey = "";
-    lbLoaded = null;
-    evictFullCache("");
-    const prev = lbPrevFocus;
-    lbPrevFocus = null;
-    if (prev && prev.isConnected !== false && typeof prev.focus === "function") {
-      try { prev.focus(); } catch {}
-    }
-  }
-
-  function step(d) {
-    if (!lbItems.length) return;
-    lbIdx = (lbIdx + d + lbItems.length) % lbItems.length;
-    void updateLb();
-  }
-
-  async function updateLb() {
-    const box = lbEl;
-    if (!box || !lbItems[lbIdx]) return;
-    const seq = ++lbSeq;
-    const sid = loadingSession;
-    const epoch = sessionEpoch;
-    const item = lbItems[lbIdx];
-    const cKey = cacheKey(sid, item.key);
-    if (lbEphemeralUrl) {
-      URL.revokeObjectURL(lbEphemeralUrl);
-      lbEphemeralUrl = "";
-    }
-    activeLbCacheKey = cKey;
-    lbLoaded = null;
-    evictFullCache(cKey);
-    const pos = box.querySelector(".lb-pos");
-    const cap = box.querySelector(".lb-cap");
-    const img = box.querySelector(".lb-img");
-    const status = box.querySelector(".lb-status");
-    if (pos) pos.textContent = `第 ${lbIdx + 1} / ${lbItems.length} 张`;
-    if (cap) cap.textContent = item.label;
-    if (img) {
-      img.style.display = "none";
-      img.src = "";
-    }
-    if (status) {
-      status.textContent = "加载原图中…";
-      status.style.display = "block";
-    }
-    const stillCurrent = () => !disposed && lbEl === box && box.isConnected && lbSeq === seq && epoch === sessionEpoch;
+    // Acquire a fresh capability check rather than using the earlier thumbnail
+    // or cached list as authority after the grant may have been revoked.
+    // One lightweight page is sufficient; we don't ingest this response.
+    pendingNative = owner;
     try {
-      const loaded = await loadFull(item, sid, epoch, stillCurrent);
-      if (!stillCurrent()) {
-        if (loaded && loaded.ephemeral && loaded.url) URL.revokeObjectURL(loaded.url);
-        return;
-      }
-      if (loaded.ephemeral) {
-        lbEphemeralUrl = loaded.url;
-        activeLbCacheKey = "";
-      } else {
-        activeLbCacheKey = cKey;
-      }
-      lbLoaded = { key: cKey, url: loaded.url, mimeType: loaded.mimeType, ephemeral: Boolean(loaded.ephemeral) };
-      if (img) {
-        img.src = loaded.url;
-        img.style.display = "block";
-      }
-      if (status) status.style.display = "none";
-    } catch {
-      if (!stillCurrent()) return;
-      if (status) {
-        status.textContent = "图片加载失败";
-        status.style.display = "block";
-      }
-    }
-  }
-
-  async function copyCur(btn) {
-    const item = lbItems[lbIdx];
-    if (!item) return;
-    const sid = loadingSession;
-    const epoch = sessionEpoch;
-    const cKey = cacheKey(sid, item.key);
-    let ownedEphemeralUrl = "";
-    try {
-      const loaded = lbLoaded && lbLoaded.key === cKey
-        ? lbLoaded
-        : await loadFull(item, sid, epoch);
-      if (loaded !== lbLoaded && loaded.ephemeral && loaded.url) ownedEphemeralUrl = loaded.url;
-      if (disposed || epoch !== sessionEpoch) return;
-      const blob = await (await fetch(loaded.url)).blob();
-      const pngBlob = blob.type === "image/png" ? blob : await new Promise(resolve => {
-        createImageBitmap(blob).then(bmp => {
-          try {
-            const c = doc.createElement("canvas");
-            c.width = bmp.width;
-            c.height = bmp.height;
-            const ctx2d = c.getContext("2d");
-            if (ctx2d) ctx2d.drawImage(bmp, 0, 0);
-            c.toBlob(b => resolve(b), "image/png");
-          } finally {
-            if (typeof bmp.close === "function") bmp.close();
-          }
-        }).catch(() => resolve(null));
-      });
-      if (!pngBlob) throw new Error("png-convert-failed");
-      if (!navigator || !navigator.clipboard || typeof navigator.clipboard.write !== "function" || typeof ClipboardItem !== "function") {
-        throw new Error("clipboard-unavailable");
-      }
-      await navigator.clipboard.write([new ClipboardItem({ "image/png": pngBlob })]);
-      if (disposed || !btn.isConnected) return;
-      btn.textContent = "已复制";
-      setTimeout(() => { if (!disposed && btn.isConnected) btn.textContent = "复制图片"; }, 1200);
-    } catch {
-      if (disposed || !btn.isConnected) return;
-      btn.textContent = "复制失败";
-      setTimeout(() => { if (!disposed && btn.isConnected) btn.textContent = "复制图片"; }, 1200);
+      const gate = await callAction("sessions.contextMedia", { id: sid, size: 1 });
+      if (pendingNative !== owner || !current()) return;
+      if (gate?.sessionId !== sid) throw new Error("native-media-session-mismatch");
+      if (findPane() !== pane || nativeComponents("MediaLightbox").length || checkModal(true)) return;
+      clearPreviewNotice();
+      ownedNative = owner;
+      pane.vnode.props.onOpenMedia({ media: images[index], images, imageIndex: index });
+      // Await Vue's initial mount before releasing the synchronous click latch.
+      await Promise.resolve();
+    } catch (err) {
+      if (epoch !== sessionEpoch || disposed) return;
+      if (isPermissionDeniedError(err)) { denyMedia(); return; }
+      if (!current()) return;
+      if (ownedNative === owner) closeOwnedNative();
+      previewUnavailable(btn, "官方图片预览打开失败，请展开工具结果查看。");
     } finally {
-      if (ownedEphemeralUrl) URL.revokeObjectURL(ownedEphemeralUrl);
-    }
-  }
-
-  function saveCur() {
-    const item = lbItems[lbIdx];
-    if (!item) return;
-    const sid = loadingSession;
-    const epoch = sessionEpoch;
-    const cKey = cacheKey(sid, item.key);
-    const loadPromise = lbLoaded && lbLoaded.key === cKey
-      ? Promise.resolve(lbLoaded)
-      : loadFull(item, sid, epoch);
-    void loadPromise.then(loaded => {
-      const ownedEphemeral = loaded !== lbLoaded && loaded.ephemeral && loaded.url ? loaded.url : "";
-      if (disposed || epoch !== sessionEpoch) {
-        if (ownedEphemeral) URL.revokeObjectURL(ownedEphemeral);
-        return;
-      }
-      const a = mark(doc.createElement("a"));
-      a.href = loaded.url;
-      a.download = sanitizeDownloadName(item.label, loaded.mimeType);
-      doc.body.append(a);
-      a.click();
-      a.remove();
-      if (ownedEphemeral) setTimeout(() => URL.revokeObjectURL(ownedEphemeral), 1000);
-    }).catch(() => {});
-  }
-
-  function onKey(ev) {
-    if (!lbEl) return;
-    if (ev.key === "Escape") {
-      ev.preventDefault();
-      ev.stopPropagation();
-      closeLightbox();
-      return;
-    }
-    if (ev.key === "ArrowLeft") {
-      ev.preventDefault();
-      ev.stopPropagation();
-      step(-1);
-      return;
-    }
-    if (ev.key === "ArrowRight") {
-      ev.preventDefault();
-      ev.stopPropagation();
-      step(1);
-      return;
-    }
-    if (ev.key === "Tab") {
-      const buttons = Array.from(lbEl.querySelectorAll("button"));
-      if (!buttons.length) return;
-      const curIdx = buttons.indexOf(doc.activeElement);
-      const nextIdx = ev.shiftKey
-        ? (curIdx <= 0 ? buttons.length - 1 : curIdx - 1)
-        : (curIdx < 0 || curIdx >= buttons.length - 1 ? 0 : curIdx + 1);
-      ev.preventDefault();
-      ev.stopPropagation();
-      if (typeof buttons[nextIdx].focus === "function") buttons[nextIdx].focus();
+      if (pendingNative === owner) pendingNative = null;
     }
   }
 
@@ -1793,6 +1551,7 @@ export function createContextImages(opts = {}) {
     dispose() {
       if (disposed) return;
       disposed = true;
+      pendingNative = null;
       sessionEpoch++;
       flushStaleQueue();
       if (pollTimer !== null) clearInterval(pollTimer);
@@ -1811,16 +1570,12 @@ export function createContextImages(opts = {}) {
         doc.removeEventListener("transitionend", onTransitionEvent, true);
         doc.removeEventListener("animationend", onTransitionEvent, true);
       }
-      closeLightbox();
+      closeOwnedNative();
+      clearPreviewNotice();
       hideHover();
       for (const entry of strips.values()) entry.el.remove();
       strips.clear();
       spare.clear();
-      for (const cached of fullCache.values()) {
-        if (cached && cached.url) URL.revokeObjectURL(cached.url);
-      }
-      fullCache.clear();
-      fullCacheBytes = 0;
       thumbDataUrls.clear();
       inflight.clear();
       itemMap.clear();
